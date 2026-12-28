@@ -1,0 +1,40 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.93"
+license = "MIT"
+authors = ["Core Red Project"]
+repository = "https://github.com/core-red-project/lunitte"
+homepage = "https://github.com/core-red-project/lunitte"
+readme = "README.md"
+keywords = ["programming-language", "file-oriented", "binary", "format-registry"]
+categories = ["command-line-utilities", "development-tools"]
+
+[workspace.dependencies]
+lunitte-binary = { path = "crates/lunitte-binary", version = "0.1.0" }
+lunitte-core = { path = "crates/lunitte-core", version = "0.1.0" }
+lunitte-formats = { path = "crates/lunitte-formats", version = "0.1.0" }
+lunitte-host-memory = { path = "crates/lunitte-host-memory", version = "0.1.0" }
+lunitte-host-native = { path = "crates/lunitte-host-native", version = "0.1.0" }
+lunitte-syntax = { path = "crates/lunitte-syntax", version = "0.1.0" }
+lunitte-typecheck = { path = "crates/lunitte-typecheck", version = "0.1.0" }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = { level = "deny", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+unwrap_used = "warn"
+expect_used = "warn"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+
+[profile.release]
+strip = true
+lto = true
+codegen-units = 1

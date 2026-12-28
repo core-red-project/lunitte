@@ -1,0 +1,32 @@
+// PNG: signature, IHDR, then chunks up to and including IEND. Every CRC is verified.
+format Png {
+    mime: "image/png",
+    ext:  ["png"],
+
+    sig @0 { b"\x89PNG\r\n\x1a\n" }
+
+    layout @8 {
+        ihdr: chunk b"IHDR" {
+            data: struct {
+                width:       u32be,
+                height:      u32be,
+                bit_depth:   u8,
+                color_type:  u8,
+                compression: u8,
+                filter:      u8,
+                interlace:   u8,
+            },
+            crc: u32be verify CRC32 { covers: kind..data },
+        },
+
+        chunks: repeat chunk as current {
+            crc: u32be verify CRC32 { covers: kind..data },
+        } until current.kind == b"IEND",
+    }
+
+    meta {
+        width:     layout.ihdr.data.width,
+        height:    layout.ihdr.data.height,
+        bit_depth: layout.ihdr.data.bit_depth,
+    }
+}

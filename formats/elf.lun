@@ -1,0 +1,50 @@
+// 64-bit little-endian ELF: header and section header table.
+format Elf64 {
+    mime: "application/x-elf",
+
+    sig @0 { b"\x7FELF" }
+
+    layout @0 {
+        ident: struct {
+            magic:   [4]u8 == b"\x7FELF",
+            class:   u8 == 2,
+            endian:  u8 == 1,
+            version: u8 == 1,
+            osabi:   u8,
+            pad:     [8]u8,
+        },
+        header: struct {
+            e_type:      u16le,
+            e_machine:   u16le,
+            e_version:   u32le,
+            e_entry:     u64le,
+            e_phoff:     u64le,
+            e_shoff:     u64le,
+            e_flags:     u32le,
+            e_ehsize:    u16le,
+            e_phentsize: u16le,
+            e_phnum:     u16le,
+            e_shentsize: u16le,
+            e_shnum:     u16le,
+            e_shstrndx:  u16le,
+        },
+        sections @(header.e_shoff): [header.e_shnum]struct {
+            sh_name:      u32le,
+            sh_type:      u32le,
+            sh_flags:     u64le,
+            sh_addr:      u64le,
+            sh_offset:    u64le,
+            sh_size:      u64le,
+            sh_link:      u32le,
+            sh_info:      u32le,
+            sh_addralign: u64le,
+            sh_entsize:   u64le,
+        },
+    }
+
+    meta {
+        machine:  layout.header.e_machine,
+        entry:    layout.header.e_entry,
+        sections: layout.header.e_shnum,
+    }
+}

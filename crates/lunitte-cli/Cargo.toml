@@ -1,0 +1,23 @@
+[package]
+name = "lunitte-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "lunitte"
+path = "src/main.rs"
+
+[dependencies]
+lunitte-binary.workspace = true
+lunitte-core.workspace = true
+lunitte-formats.workspace = true
+lunitte-host-native.workspace = true
+lunitte-syntax.workspace = true
+lunitte-typecheck.workspace = true
+
+[lints]
+workspace = true

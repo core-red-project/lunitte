@@ -1,0 +1,45 @@
+# Task runner configuration
+
+set windows-shell := ["bash", "-cu"]
+
+default:
+    @just --list
+
+# Bootstrap toolchain components and install the git hooks
+install:
+    rustup component add rustfmt clippy
+
+# Run CLI against the syntax baseline example
+dev:
+    cargo run -p lunitte-cli -- lex example.txt
+
+# Produce build artifacts for all workspace crates
+build:
+    cargo build --workspace
+
+# Run complete test suite across all workspace crates
+test:
+    cargo test --workspace
+
+# Run correctness and type checking
+typecheck:
+    cargo check --workspace --all-targets
+
+# Run static analysis and linting
+lint:
+    cargo clippy --workspace --all-targets -- -D warnings
+
+# Apply automatic formatting
+format:
+    cargo fmt --all
+
+# Verify formatting without modifying files
+format-check:
+    cargo fmt --all --check
+
+# Run the complete quality gate (non-mutating)
+check: format-check lint typecheck test
+
+# Remove build artifacts and caches
+clean:
+    cargo clean

@@ -1,0 +1,15 @@
+[package]
+name = "lunitte-typecheck"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+lunitte-core.workspace = true
+lunitte-syntax.workspace = true
+
+[lints]
+workspace = true

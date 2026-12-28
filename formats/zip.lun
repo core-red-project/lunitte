@@ -1,0 +1,28 @@
+// ZIP local file entries, up to the central directory.
+// Not covered: the central directory, data descriptors (flag bit 3, where
+// comp_size is 0 here), ZIP64, and payload CRCs (they cover uncompressed bytes).
+format Zip {
+    mime: "application/zip",
+    ext:  ["zip"],
+
+    sig @0 { b"PK\x03\x04" }
+
+    layout @0 {
+        entries: repeat struct {
+            sig:         [4]u8 == b"PK\x03\x04",
+            version:     u16le,
+            flags:       u16le,
+            compression: u16le,
+            mod_time:    u16le,
+            mod_date:    u16le,
+            crc32:       u32le,
+            comp_size:   u32le,
+            uncomp_size: u32le,
+            name_len:    u16le,
+            extra_len:   u16le,
+            name:        [name_len]u8,
+            extra:       [extra_len]u8,
+            payload:     [comp_size]u8,
+        } as entry until peek::<[4]u8>() != b"PK\x03\x04",
+    }
+}
