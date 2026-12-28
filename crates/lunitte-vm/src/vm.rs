@@ -4,7 +4,7 @@
 // forced inline: a call per instruction dominates the run time.
 #![allow(clippy::too_many_lines, clippy::inline_always)]
 
-use crate::bytecode::{Cast, Module, Op, PUSH, RESULT};
+use crate::bytecode::{Cast, Module, Op, PUSH, RESULT, Scalar};
 use crate::codec::UserCodecs;
 use crate::fuse::{CONST, POP};
 use crate::value::{Fields, IntTy, Obj, U8, Value};
@@ -18,7 +18,7 @@ use std::fmt::Write as _;
 use std::io::Write;
 use std::rc::Rc;
 
-const MAX_FRAMES: usize = 10_000;
+pub(crate) const MAX_FRAMES: usize = 10_000;
 /// Bounds recursion over data, which classes can make cyclic.
 const MAX_NESTING: usize = 200;
 
@@ -84,6 +84,9 @@ pub(crate) struct Vm<'a> {
     returned: Value,
     /// A value the caller of `call` keeps alive.
     pinned: Value,
+    /// Which functions native code has; empty when interpreting.
+    pub(crate) compiled: Vec<bool>,
+    yielded: Option<u32>,
     /// The trap being unwound, and how many frames it found.
     trapped: Option<(RunError, usize)>,
 }
@@ -105,6 +108,8 @@ impl<'a> Vm<'a> {
             frames: Vec::with_capacity(64),
             handlers: Vec::new(),
             entry_cache: None,
+            compiled: Vec::new(),
+            yielded: None,
             trapped: None,
             codec_depth: 0,
             returned: Value::Void,
@@ -140,20 +145,112 @@ impl<'a> Vm<'a> {
         }
         while !self.frames.is_empty() {
             if let Err(fault) = self.execute() {
-                match fault {
-                    Fault::Raise(error) => self.unwind(error)?,
-                    trap @ Fault::Trap(_) => {
-                        if self.trapped.is_none() {
-                            let found = self.failure(trap);
-                            self.trapped = Some((found, self.frames.len()));
-                        }
-                        self.unwind_trap()?;
-                    }
-                }
+                self.settle(fault)?;
             }
         }
-        // A trap stays one even if a `defer` run for it ends normally.
+        self.outcome()
+    }
+
+    /// Takes a fault to its handler, or ends the run.
+    pub(crate) fn settle(&mut self, fault: Fault) -> Result<(), RunError> {
+        match fault {
+            Fault::Raise(error) => self.unwind(error),
+            trap @ Fault::Trap(_) => {
+                if self.trapped.is_none() {
+                    let found = self.failure(trap);
+                    self.trapped = Some((found, self.frames.len()));
+                }
+                self.unwind_trap()
+            }
+        }
+    }
+
+    /// A trap stays one even if a `defer` run for it ends normally.
+    pub(crate) fn outcome(&mut self) -> Result<(), RunError> {
         self.trapped.take().map_or(Ok(()), |(found, _)| Err(found))
+    }
+
+    /// Starts `function` with `args`, without running it.
+    pub(crate) fn start(&mut self, function: u32, args: Vec<Value>) -> Result<(), RunError> {
+        let count = args.len();
+        self.stack.extend(args);
+        match self.enter(function, count, false) {
+            Ok(()) => Ok(()),
+            Err(fault) => Err(self.failure(fault)),
+        }
+    }
+
+    /// Runs until the program ends or calls a function compiled to native
+    /// code, whose arguments are then on top of the stack.
+    pub(crate) fn resume(&mut self) -> Result<Option<u32>, RunError> {
+        while !self.frames.is_empty() {
+            if let Err(fault) = self.execute() {
+                self.settle(fault)?;
+            }
+            if let Some(function) = self.yielded.take() {
+                return Ok(Some(function));
+            }
+        }
+        self.outcome().map(|()| None)
+    }
+
+    /// Whether the call is left to native code.
+    #[inline(always)]
+    fn hand_over(&mut self, function: u32) -> Step<bool> {
+        if self.compiled.get(function as usize) != Some(&true) || !self.holds(function) {
+            return Ok(false);
+        }
+        let spare = if self.trapped.is_some() { 64 } else { 0 };
+        if self.frames.len() >= MAX_FRAMES + spare {
+            return trap("stack overflow: calls nest too deeply");
+        }
+        self.yielded = Some(function);
+        Ok(true)
+    }
+
+    /// Whether the bytes a compiled function would get are in memory: a region
+    /// a `format` did not load stays with the interpreter.
+    fn holds(&self, function: u32) -> bool {
+        let Some((params, _)) = &self.module.functions[function as usize].scalar else {
+            return false;
+        };
+        let from_top = self.stack.iter().rev();
+        params.iter().rev().zip(from_top).all(|(param, v)| {
+            *param != Scalar::Bytes || matches!(self.deref(v.clone()), Ok(Value::Bytes(_)))
+        })
+    }
+
+    /// The instructions that push or pop a frame. `false` for any other.
+    #[inline(always)]
+    fn call_op(&mut self, op: Op, base: usize) -> Step<bool> {
+        match op {
+            Op::Call {
+                function,
+                args,
+                catch,
+            } => {
+                if catch || !self.hand_over(function)? {
+                    self.enter(function, args as usize, catch)?;
+                }
+            }
+            Op::Method { name, args, catch } => self.invoke(name, args as usize, catch)?,
+            Op::Return => self.leave(None)?,
+            Op::ReturnLocal(slot) => self.leave(Some(slot))?,
+            Op::CallBin { op, a, b, function } => {
+                let v = self.bin(op, a, b, base)?;
+                self.stack.push(v);
+                if !self.hand_over(function)? {
+                    self.enter(function, 1, false)?;
+                }
+            }
+            Op::ReturnBin { op, a, b } => {
+                let v = self.bin(op, a, b, base)?;
+                self.stack.push(v);
+                self.leave(None)?;
+            }
+            _ => return Ok(false),
+        }
+        Ok(true)
     }
 
     /// The innermost handler of the current frame, if it has one.
@@ -321,6 +418,80 @@ impl<'a> Vm<'a> {
             _ => None,
         };
         found.ok_or_else(|| Fault::Trap(format!("index {at} is out of bounds")))
+    }
+
+    pub(crate) fn scalar(&mut self, from_top: usize) -> i64 {
+        let at = self.stack.len().saturating_sub(from_top + 1);
+        match self.stack.get(at).cloned().map(|v| self.deref(v)) {
+            Some(Ok(Value::Int(v, _))) => v,
+            Some(Ok(Value::Bool(b))) => i64::from(b),
+            _ => 0,
+        }
+    }
+
+    /// The address and length of the bytes `from_top` places below the top.
+    /// They stay put while the stack does.
+    pub(crate) fn bytes_at(&self, from_top: usize) -> (usize, usize) {
+        let at = self.stack.len().saturating_sub(from_top + 1);
+        match self.stack.get(at).cloned().map(|v| self.deref(v)) {
+            // The stack or the heap holds another `Rc` to the same buffer.
+            Some(Ok(Value::Bytes(b))) => (b.as_ptr().expose_provenance(), b.len()),
+            _ => (0, 0),
+        }
+    }
+
+    /// Writes one line of the values a compiled `emit` handed over.
+    pub(crate) fn emit_items(&mut self, items: Vec<Value>, tuple: bool) -> Step {
+        let value = match <[Value; 1]>::try_from(items) {
+            Ok([one]) if !tuple => one,
+            Ok(one) => self.alloc(Obj::Tuple(one.into())),
+            Err(items) => self.alloc(Obj::Tuple(items)),
+        };
+        let text = self.show(&value);
+        writeln!(self.out, "{text}").or_else(|_| trap("cannot write output"))?;
+        Ok(Value::Void)
+    }
+
+    pub(crate) fn returned(&mut self, args: usize, value: Value) {
+        self.stack.truncate(self.stack.len().saturating_sub(args));
+        self.stack.push(value);
+    }
+
+    pub(crate) fn depth(&self) -> usize {
+        let spare = if self.trapped.is_some() { 64 } else { 0 };
+        self.frames.len().saturating_sub(spare)
+    }
+
+    pub(crate) fn flush(&mut self) -> std::io::Result<()> {
+        self.out.flush()
+    }
+
+    /// Runs the operation of `op` on two values, for its trap message.
+    pub(crate) fn replay(&mut self, op: Op, a: Value, b: Value) -> Step {
+        match op {
+            Op::Bin { op, .. }
+            | Op::CallBin { op, .. }
+            | Op::ReturnBin { op, .. }
+            | Op::Binary(op) => self.binary(op, a, b),
+            Op::Step { .. } => self.binary(BinaryOp::Add, a, b),
+            Op::Cast(to) => cast(&a, to),
+            Op::CastTo { to, .. } => cast(&a, Cast::Int(to)),
+            Op::Neg => trap("arithmetic overflow"),
+            Op::Emit => trap("cannot write output"),
+            // `a` is the index that was out of bounds.
+            Op::Index { .. } | Op::IndexL { .. } | Op::SetLocal(_) => {
+                let at = self.integer(a)?;
+                trap(format!("index {at} is out of bounds"))
+            }
+            _ => Ok(Value::Void),
+        }
+    }
+
+    pub(crate) fn unwind_native(&mut self, found: RunError) -> Result<(), RunError> {
+        if self.trapped.is_none() {
+            self.trapped = Some((found, self.frames.len()));
+        }
+        self.unwind_trap()
     }
 
     /// Follows `&` references to the value.
@@ -592,28 +763,11 @@ impl<'a> Vm<'a> {
                 }
                 // Calls stay here: `slow` has a large stack frame.
                 self.save(pc);
-                match op {
-                    Op::Call {
-                        function,
-                        args,
-                        catch,
-                    } => self.enter(function, args as usize, catch)?,
-                    Op::Method { name, args, catch } => {
-                        self.invoke(name, args as usize, catch)?;
-                    }
-                    Op::Return => self.leave(None)?,
-                    Op::ReturnLocal(slot) => self.leave(Some(slot))?,
-                    Op::CallBin { op, a, b, function } => {
-                        let v = self.bin(op, a, b, base)?;
-                        self.stack.push(v);
-                        self.enter(function, 1, false)?;
-                    }
-                    Op::ReturnBin { op, a, b } => {
-                        let v = self.bin(op, a, b, base)?;
-                        self.stack.push(v);
-                        self.leave(None)?;
-                    }
-                    other => break other,
+                if !self.call_op(op, base)? {
+                    break op;
+                }
+                if self.yielded.is_some() {
+                    return Ok(());
                 }
                 self.collect();
                 let Some(next) = self.current() else {
@@ -990,6 +1144,14 @@ impl<'a> Vm<'a> {
             Op::TakeField(at) => {
                 let h = self.pop_handle()?;
                 let v = std::mem::replace(self.slot_mut(h, at as usize)?, Value::Void);
+                self.stack.push(v);
+            }
+            Op::TakeIndex => {
+                let at = self.pop()?;
+                let at = self.integer(at)?;
+                let h = self.pop_handle()?;
+                let at = usize::try_from(at).unwrap_or(usize::MAX);
+                let v = std::mem::replace(self.slot_mut(h, at)?, Value::Void);
                 self.stack.push(v);
             }
             Op::RefField(at) => {
@@ -1536,7 +1698,7 @@ impl<'a> Vm<'a> {
             Value::Bytes(b) => write!(out, "{} bytes", b.len()),
             Value::Tag(t, n) => {
                 let ty = &self.module.types[*t as usize];
-                write!(out, "{}::{}", ty.name, ty.variants[*n as usize])
+                write!(out, "{}::{}", short(&ty.name), ty.variants[*n as usize])
             }
             Value::Format(name) => write!(out, "{name}"),
             Value::Ref(..) | Value::ByteRef(_) => {
@@ -1552,7 +1714,7 @@ impl<'a> Vm<'a> {
                 match object {
                     Obj::Struct(t, fields) | Obj::Instance(t, fields) => {
                         let ty = &self.module.types[*t as usize];
-                        out.push_str(&ty.name);
+                        out.push_str(short(&ty.name));
                         out.push_str(" { ");
                         for (i, (name, v)) in ty.fields.iter().zip(fields.iter()).enumerate() {
                             if i > 0 {
@@ -1567,7 +1729,7 @@ impl<'a> Vm<'a> {
                         let ty = &self.module.types[*t as usize];
                         // `Ok` and `Err` are written without a type.
                         if *t != RESULT {
-                            let _ = write!(out, "{}::", ty.name);
+                            let _ = write!(out, "{}::", short(&ty.name));
                         }
                         out.push_str(&ty.variants[*n as usize]);
                         list(out, payload, "(", ")");
@@ -1835,6 +1997,11 @@ fn cast(value: &Value, to: Cast) -> Step {
         (Value::Quad(q), to) => return cast(&Value::Float(quad_to_f64(**q), false), to),
         _ => return trap("only numbers can be cast"),
     })
+}
+
+/// A type's name without the module it is declared in.
+fn short(name: &str) -> &str {
+    name.rsplit_once("::").map_or(name, |p| p.1)
 }
 
 #[cfg(test)]

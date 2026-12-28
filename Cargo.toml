@@ -15,12 +15,22 @@ keywords = ["programming-language", "file-oriented", "binary", "format-registry"
 categories = ["command-line-utilities", "development-tools"]
 
 [workspace.dependencies]
+toml = "0.9"
+cranelift-codegen = "0.132"
+cranelift-frontend = "0.132"
+cranelift-module = "0.132"
+cranelift-native = "0.132"
+cranelift-object = "0.132"
+# The version `cranelift-object` builds with.
+object = { version = "0.39", default-features = false, features = ["write"] }
 lunitte-binary = { path = "crates/lunitte-binary", version = "0.1.0" }
 lunitte-core = { path = "crates/lunitte-core", version = "0.1.0" }
 lunitte-formats = { path = "crates/lunitte-formats", version = "0.1.0" }
 lunitte-gc = { path = "crates/lunitte-gc", version = "0.1.0" }
 lunitte-host-memory = { path = "crates/lunitte-host-memory", version = "0.1.0" }
 lunitte-host-native = { path = "crates/lunitte-host-native", version = "0.1.0" }
+lunitte-native = { path = "crates/lunitte-native", version = "0.1.0" }
+lunitte-rt = { path = "crates/lunitte-rt", version = "0.1.0" }
 lunitte-syntax = { path = "crates/lunitte-syntax", version = "0.1.0" }
 lunitte-typecheck = { path = "crates/lunitte-typecheck", version = "0.1.0" }
 lunitte-vm = { path = "crates/lunitte-vm", version = "0.1.0" }

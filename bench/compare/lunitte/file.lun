@@ -1,0 +1,13 @@
+use std::{File, OpenMode};
+
+fn total(data: []u8) -> u64 { let mut s: u64 = 0; for b in data { s = s + b as u64; } return s; }
+
+fn main(args: []Path) -> void ! IoError
+    with cap::read(args[0])
+{
+    let file = try File::open(args[0], OpenMode::ReadOnly);
+    defer file.close();
+    let mut sum: u64 = 0;
+    for chunk in try file.stream(64 * 1024) { sum = sum + total(chunk); }
+    emit sum;
+}

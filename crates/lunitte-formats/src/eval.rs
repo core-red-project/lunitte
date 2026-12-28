@@ -81,6 +81,8 @@ pub struct InspectReport {
     pub identity: IdentityReport,
     pub structure: StructureReport,
     pub meta: BTreeMap<String, Value>,
+    /// Keys of `meta` that could not be computed. The other layers stand.
+    pub meta_errors: BTreeMap<String, LunitteError>,
 }
 
 /// Runs a 3-layer inspection (`identity`, `structure`, `meta`) over a `BinarySession`.
@@ -165,13 +167,21 @@ pub fn inspect_with(
     };
 
     let mut meta = BTreeMap::new();
+    let mut meta_errors = BTreeMap::new();
     if error.is_none() {
         // Moved, not cloned: large files have large value trees.
         eval.scopes = vec![vec![(Arc::from("layout"), Value::Struct(fields))]];
         eval.limit = size.0;
         for (key, expr) in &format.meta {
-            let value = eval.expr(expr)?;
-            meta.insert(key.clone(), value);
+            match eval.expr(expr) {
+                Ok(value) => {
+                    meta.insert(key.clone(), value);
+                }
+                Err(err @ (LunitteError::Io(_) | LunitteError::Spec(_))) => return Err(err),
+                Err(err) => {
+                    meta_errors.insert(key.clone(), err);
+                }
+            }
         }
     }
     let fields = match eval.scopes.pop().and_then(|mut s| s.pop()) {
@@ -193,6 +203,7 @@ pub fn inspect_with(
             failed_at,
         },
         meta,
+        meta_errors,
     })
 }
 

@@ -35,7 +35,7 @@ fn main(args: []Path) -> void ! IoError
 
     let mut good = 0;
     let mut bad = 0;
-    for file: File in folder.walk() {
+    for file: File in try folder.walk() {
         if !file.matches(Png) {
             continue;
         }

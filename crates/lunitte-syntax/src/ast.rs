@@ -10,6 +10,8 @@ pub struct Program {
     pub spans: Vec<Span>,
     /// The module each item came from, parallel to `items`; empty for the root.
     pub modules: Vec<String>,
+    /// Whether each item is `pub`, parallel to `items`.
+    pub exported: Vec<bool>,
 }
 
 /// Top-level declarations.
@@ -17,7 +19,8 @@ pub struct Program {
 pub enum Item {
     Format(FormatDecl),
     Fn(FnDecl),
-    Use(Vec<String>),
+    /// A path, and the name it is known by here when `as` changes it.
+    Use(Vec<String>, Option<String>),
     Struct(StructDecl),
     Class(ClassDecl),
     Enum(EnumDecl),

@@ -1,6 +1,6 @@
 # Lunitte Binary Model Specification (v0.1 Draft)
 
-> **Propósito:** Definir los tipos binarios, primitivas de longitud/offset, `ByteView`, `BinaryCursor`, semántica de `format`/`chunk`/`repeat`/`verify`, y validar la expresividad del modelo contra **PNG**, **ELF** y **ZIP**.
+> **Propósito:** Definir los tipos binarios, primitivas de longitud/offset, `ByteView`, `Cursor`, semántica de `format`/`chunk`/`repeat`/`verify`, y validar la expresividad del modelo contra **PNG**, **ELF** y **ZIP**.
 
 ---
 
@@ -95,7 +95,7 @@ Si el valor calculado sobre `covers` difiere del campo leído, la validación es
 
 ---
 
-## 3. `BinaryCursor` (Parsing Imperativo)
+## 3. `Cursor` (Parsing Imperativo)
 
 Para formatos con tablas cruzadas o lógica condicional compleja:
 * `let mut cursor = bin.cursor();`
@@ -107,8 +107,8 @@ Para formatos con tablas cruzadas o lógica condicional compleja:
   * `cursor.position() -> Offset`
   * `cursor.remaining() -> ByteCount`
   * `cursor.align(boundary: Length) -> void ! BoundsError`
-* `T` es un primitivo, un `format` o `[n]T`. Un `format` leído así ve como mucho
-  256 MiB desde la posición del cursor.
+* `T` es un primitivo, un `format` o `[n]T`. Un `format` leído así ve desde la posición del cursor hasta
+  el final del archivo.
 
 ---
 

@@ -4,6 +4,7 @@ use lunitte_binary::BinarySession;
 use lunitte_core::{CapSet, HostAdapter, OpenMode};
 use lunitte_formats::{FormatRegistry, Value, inspect_with, quad_to_f64};
 use lunitte_host_native::NativeHost;
+use lunitte_rt::Source;
 use lunitte_syntax::{Item, Program, Span};
 use lunitte_typecheck::Facts;
 use lunitte_vm::RunError;
@@ -52,6 +53,22 @@ fn main() -> ExitCode {
                 return ExitCode::from(EXIT_ERROR);
             };
             run_check(&path)
+        }
+        "build" => {
+            let rest: Vec<String> = args.collect();
+            match rest
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+                .as_slice()
+            {
+                [path] => run_build(path, None),
+                [path, "-o", output] | ["-o", output, path] => run_build(path, Some(output)),
+                _ => {
+                    eprintln!("error: usage: lunitte build <file|directory> [-o <output>]");
+                    ExitCode::from(EXIT_ERROR)
+                }
+            }
         }
         "run" => {
             let Some(path) = args.next() else {
@@ -185,12 +202,104 @@ fn run_program(path: &str, args: &[String]) -> ExitCode {
     }
 }
 
+/// The file that marks the directory `use` paths start from. It may name the
+/// project and its entry file:
+///
+/// ```toml
+/// [project]
+/// name = "audio"
+/// entry = "src/main.lun"
+/// ```
+const MANIFEST: &str = "lunitte.toml";
+
+struct Target {
+    /// The file to start from.
+    entry: String,
+    /// What `build` calls the executable.
+    name: String,
+}
+
+/// A file as given, or the entry of the project in a directory.
+fn target(path: &str) -> Result<Target, String> {
+    let dir = Path::new(path);
+    if !dir.is_dir() {
+        let name = dir.file_stem().unwrap_or(dir.as_os_str());
+        return Ok(Target {
+            entry: path.to_owned(),
+            name: name.to_string_lossy().into_owned(),
+        });
+    }
+    let file = dir.join(MANIFEST);
+    let shown = file.display();
+    let text = fs::read_to_string(&file).map_err(|e| format!("{shown}: {e}"))?;
+    let table: toml::Table = text.parse().map_err(|e| format!("{shown}: {e}"))?;
+    let (mut name, mut entry) = (None, None);
+    for (section, value) in &table {
+        let Some(project) = value.as_table().filter(|_| section == "project") else {
+            return Err(format!("{shown}: unknown entry `{section}`"));
+        };
+        for (key, value) in project {
+            let slot = match key.as_str() {
+                "name" => &mut name,
+                "entry" => &mut entry,
+                _ => return Err(format!("{shown}: unknown key `project.{key}`")),
+            };
+            let text = value.as_str().filter(|s| !s.is_empty());
+            *slot = Some(text.ok_or_else(|| format!("{shown}: `project.{key}` must be text"))?);
+        }
+    }
+    let folder = std::path::absolute(dir).map_err(|e| format!("{shown}: {e}"))?;
+    let folder = folder.file_name().map(|n| n.to_string_lossy().into_owned());
+    let name = name.map(str::to_owned).or(folder);
+    // It becomes a file name next to where `build` runs.
+    let name = name.filter(|n| !n.contains(['/', '\\']) && n != "." && n != "..");
+    Ok(Target {
+        entry: dir
+            .join(entry.unwrap_or("main.lun"))
+            .to_string_lossy()
+            .into_owned(),
+        name: name.ok_or_else(|| format!("{shown}: `project.name` is not a file name"))?,
+    })
+}
+
+/// Where the modules of a program live, and which of them `path` is: the nearest
+/// directory above it with a manifest, or else its own.
+fn project(path: &str) -> (PathBuf, Vec<String>) {
+    let file = std::path::absolute(path).unwrap_or_else(|_| PathBuf::from(path));
+    let own = file.parent().unwrap_or(Path::new("."));
+    let root = own
+        .ancestors()
+        .find(|dir| dir.join(MANIFEST).is_file())
+        .unwrap_or(own);
+    let name = file
+        .strip_prefix(root)
+        .unwrap_or(&file)
+        .with_extension("")
+        .iter()
+        .map(|part| part.to_string_lossy().into_owned())
+        .collect();
+    (root.to_path_buf(), name)
+}
+
+/// `use a::b::C;` reads `a/b.lun` from the project's root.
+fn module_path<'a>(root: &Path, module: impl Iterator<Item = &'a str>) -> PathBuf {
+    let mut file = root.to_path_buf();
+    file.extend(module);
+    file.set_extension("lun");
+    file
+}
+
 /// `file:line:column:` for a position in the root file or an imported module.
-fn locate(root: &str, module: &str, span: Option<Span>) -> String {
+fn locate(path: &str, module: &str, span: Option<Span>) -> String {
     let file = if module.is_empty() {
-        PathBuf::from(root)
+        PathBuf::from(path)
     } else {
-        module_path(root, module.split("::"))
+        let file = module_path(&project(path).0, module.split("::"));
+        // Shorter to read when it is below where the command runs.
+        std::env::current_dir()
+            .ok()
+            .and_then(|here| file.strip_prefix(here).ok().map(Path::to_path_buf))
+            .unwrap_or(file)
     };
     // Read again only to report an error.
     let text = fs::read_to_string(&file).unwrap_or_default();
@@ -198,20 +307,26 @@ fn locate(root: &str, module: &str, span: Option<Span>) -> String {
     format!("{}:{place}", file.display())
 }
 
-/// `use a::b::C;` reads `a/b.lun` next to the root file.
-fn module_path<'a>(root: &str, module: impl Iterator<Item = &'a str>) -> PathBuf {
-    let mut file = Path::new(root)
-        .parent()
-        .unwrap_or(Path::new("."))
-        .to_path_buf();
-    file.extend(module);
-    file.set_extension("lun");
-    file
-}
-
 /// Reads, parses, and statically checks a source file.
 fn load_checked(path: &str) -> Result<(Program, Facts), ExitCode> {
+    load(path).map(|l| (l.program, l.facts))
+}
+
+struct Loaded {
+    target: Target,
+    program: Program,
+    facts: Facts,
+    /// Every file read, the root first.
+    sources: Vec<Source>,
+}
+
+fn load(path: &str) -> Result<Loaded, ExitCode> {
     let fail = ExitCode::from(EXIT_ERROR);
+    let target = target(path).map_err(|message| {
+        eprintln!("error: {message}");
+        fail
+    })?;
+    let path = target.entry.as_str();
     let Ok(source) = fs::read_to_string(path) else {
         eprintln!("error: could not read `{path}`");
         return Err(fail);
@@ -226,12 +341,30 @@ fn load_checked(path: &str) -> Result<(Program, Facts), ExitCode> {
         eprintln!("{path}:{place}: parse error: {}", err.message);
         fail
     })?;
-    let program = lunitte_syntax::link(program, &mut |module| {
-        let file = module_path(path, module.iter().map(String::as_str));
-        fs::read_to_string(&file).map_err(|err| format!("{}: {err}", file.display()))
+    let (root, name) = project(path);
+    let mut sources = vec![Source {
+        module: name.clone(),
+        path: path.to_owned(),
+        text: source.clone(),
+    }];
+    let program = lunitte_syntax::link(program, &name, &mut |module| {
+        let file = module_path(&root, module.iter().map(String::as_str));
+        match fs::read_to_string(&file) {
+            Ok(source) => {
+                sources.push(Source {
+                    module: module.to_vec(),
+                    path: file.display().to_string(),
+                    text: source.clone(),
+                });
+                Ok(Some(source))
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(err) => Err(format!("{}: {err}", file.display())),
+        }
     })
     .map_err(|err| {
-        eprintln!("error in `{path}`: {err}");
+        let place = locate(path, &err.module, err.span);
+        eprintln!("{place} error: {}", err.message);
         fail
     })?;
     let facts = lunitte_typecheck::analyze(&program).map_err(|diagnostics| {
@@ -241,7 +374,112 @@ fn load_checked(path: &str) -> Result<(Program, Facts), ExitCode> {
         }
         fail
     })?;
-    Ok((program, facts))
+    Ok(Loaded {
+        target,
+        program,
+        facts,
+        sources,
+    })
+}
+
+/// The runtime's library: where `LUNITTE_RT` says, or next to this executable.
+fn runtime_library() -> PathBuf {
+    env::var_os("LUNITTE_RT").map_or_else(
+        || {
+            let here = env::current_exe().unwrap_or_default();
+            here.with_file_name("liblunitte_rt.a")
+        },
+        PathBuf::from,
+    )
+}
+
+/// Links `object` with the runtime using the system's C compiler.
+fn link_executable(object: &Path, output: &Path) -> Result<(), String> {
+    let library = runtime_library();
+    if !library.is_file() {
+        return Err(format!(
+            "the runtime library is missing: {} (set LUNITTE_RT)",
+            library.display()
+        ));
+    }
+    let linker = env::var_os("CC").unwrap_or_else(|| "cc".into());
+    let mut command = std::process::Command::new(&linker);
+    command.arg(object).arg(&library).arg("-o").arg(output);
+    if cfg!(target_os = "macos") {
+        // shortcut: room for 10,000 compiled frames of about 6 KiB; Linux keeps
+        // the shell's limit, set it there if deep recursion crashes.
+        command.args(["-Wl,-dead_strip", "-Wl,-stack_size,0x4000000"]);
+    } else {
+        command.args(["-Wl,--gc-sections", "-lgcc_s", "-lutil", "-lrt"]);
+        command.args(["-lpthread", "-lm", "-ldl", "-lc"]);
+    }
+    let done = command
+        .status()
+        .map_err(|e| format!("cannot run `{}`: {e}", linker.to_string_lossy()))?;
+    if !done.success() {
+        return Err("linking failed".to_owned());
+    }
+    Ok(())
+}
+
+fn run_build(path: &str, output: Option<&str>) -> ExitCode {
+    let loaded = match load(path) {
+        Ok(loaded) => loaded,
+        Err(code) => return code,
+    };
+    let module = match lunitte_vm::compile(&loaded.program, &loaded.facts) {
+        Ok(module) => module,
+        Err(err) => {
+            let place = locate(&loaded.target.entry, &err.module, err.span);
+            eprintln!("{place} error: {}", err.message);
+            return ExitCode::from(EXIT_ERROR);
+        }
+    };
+    if module.main.is_none() {
+        eprintln!("error: there is no `fn main`");
+        return ExitCode::from(EXIT_ERROR);
+    }
+    let output = PathBuf::from(output.unwrap_or(&loaded.target.name));
+    let same = |a: &Path, b: &Path| {
+        a.canonicalize()
+            .ok()
+            .zip(b.canonicalize().ok())
+            .is_some_and(|(a, b)| a == b)
+    };
+    if loaded
+        .sources
+        .iter()
+        .any(|s| same(Path::new(&s.path), &output))
+    {
+        eprintln!(
+            "error: `{}` is a source of the program; pass -o",
+            output.display()
+        );
+        return ExitCode::from(EXIT_ERROR);
+    }
+    let payload = lunitte_rt::encode(&loaded.sources);
+    let built = lunitte_native::object(&module, &payload, lunitte_rt::fingerprint(&module))
+        .and_then(|object| {
+            let file = env::temp_dir().join(format!("lunitte_{}.o", std::process::id()));
+            fs::write(&file, &object.bytes).map_err(|e| format!("{}: {e}", file.display()))?;
+            let linked = link_executable(&file, &output);
+            let _ = fs::remove_file(&file);
+            linked.map(|()| object.native.len())
+        });
+    match built {
+        Ok(native) => {
+            println!(
+                "built {} ({native} of {} functions compiled to machine code)",
+                output.display(),
+                module.functions.len()
+            );
+            ExitCode::SUCCESS
+        }
+        Err(message) => {
+            eprintln!("error: {message}");
+            ExitCode::from(EXIT_ERROR)
+        }
+    }
 }
 
 fn run_inspect(spec_path: &str, format_name: &str, target_path: &str) -> ExitCode {
@@ -312,9 +550,12 @@ fn run_inspect(spec_path: &str, format_name: &str, target_path: &str) -> ExitCod
     for (key, value) in &report.meta {
         println!("meta.{key}: {}", format_value(value));
     }
+    for (key, error) in &report.meta_errors {
+        println!("meta.{key}: error: {error:?}");
+    }
 
     let identity_ok = format_decl.sig.is_none() || report.identity.matched;
-    if identity_ok && report.structure.ok {
+    if identity_ok && report.structure.ok && report.meta_errors.is_empty() {
         ExitCode::SUCCESS
     } else {
         ExitCode::from(EXIT_INVALID)
@@ -347,6 +588,7 @@ fn print_usage() {
     println!("  lunitte parse <file>                       Parse a source file into an AST");
     println!("  lunitte check <file>                       Run static checks");
     println!("  lunitte run <file> [args...]               Run `main`");
+    println!("  lunitte build <file|dir> [-o <out>]        Compile to an executable");
     println!("  lunitte inspect <spec> <format> <target>   Inspect a file using a format");
     println!("  lunitte --version                          Print version information");
     println!();
@@ -358,6 +600,47 @@ fn print_usage() {
 #[cfg(test)]
 mod tests {
     use super::position;
+    use super::{MANIFEST, project, target};
+    use std::fs;
+
+    #[test]
+    fn a_directory_runs_the_entry_its_manifest_names() {
+        let root = std::env::temp_dir().join(format!("lunitte_manifest_{}", std::process::id()));
+        assert!(fs::create_dir_all(&root).is_ok());
+        let folder = root.to_string_lossy().into_owned();
+        let read = |text: &str| {
+            assert!(fs::write(root.join(MANIFEST), text).is_ok());
+            target(&folder).map(|t| (t.entry, t.name))
+        };
+        let named = read("[project]\nname = \"audio\"\nentry = \"a.lun\"");
+        let plain = read("");
+        let wrong = [
+            read("[project]\nentyr = \"a\""),
+            read("[project]\nname = \"../x\""),
+        ];
+        let _ = fs::remove_dir_all(&root);
+        let entry = |f: &str| root.join(f).to_string_lossy().into_owned();
+        assert_eq!(named, Ok((entry("a.lun"), "audio".to_owned())));
+        assert_eq!(plain.map(|p| p.0), Ok(entry("main.lun")));
+        assert!(wrong.iter().all(Result::is_err), "{wrong:?}");
+    }
+
+    #[test]
+    fn the_nearest_manifest_marks_the_project_root() {
+        let root = std::env::temp_dir().join(format!("lunitte_project_{}", std::process::id()));
+        assert!(fs::create_dir_all(root.join("lib/deep")).is_ok());
+        let file = root
+            .join("lib/deep/leaf.lun")
+            .to_string_lossy()
+            .into_owned();
+        let alone = project(&file);
+        assert!(fs::write(root.join(MANIFEST), "").is_ok());
+        let inside = project(&file);
+        let _ = fs::remove_dir_all(&root);
+        assert_eq!(alone, (root.join("lib/deep"), vec!["leaf".to_owned()]));
+        let name = ["lib", "deep", "leaf"].map(str::to_owned).to_vec();
+        assert_eq!(inside, (root, name));
+    }
 
     #[test]
     fn positions_count_characters_not_bytes() {

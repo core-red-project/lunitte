@@ -1,0 +1,22 @@
+[package]
+name = "lunitte-native"
+description = "Compiles Lunitte bytecode to an object file with Cranelift"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+cranelift-codegen.workspace = true
+cranelift-frontend.workspace = true
+cranelift-module.workspace = true
+cranelift-native.workspace = true
+cranelift-object.workspace = true
+lunitte-syntax.workspace = true
+lunitte-vm.workspace = true
+object.workspace = true
+
+[lints]
+workspace = true

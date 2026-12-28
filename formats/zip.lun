@@ -1,6 +1,7 @@
 // ZIP read the way tools do it: from the end of central directory, then each
 // entry and its local header. ZIP64 is used when a 16 or 32 bit field
-// overflows. Payload CRCs are not checked: they cover the uncompressed bytes.
+// overflows. `Archive` checks the CRC of each entry
+// when it decompresses it: the CRC covers the uncompressed bytes.
 // Archives with data before the first byte (self-extracting) are not handled.
 
 // One extra field. Id 1 holds, in order, only the values that overflowed.
@@ -14,6 +15,78 @@ format ZipExtra {
                 _ -> [size]u8,
             },
         } until end,
+    }
+}
+
+// One entry of the central directory, with its local header. `Archive` reads
+// them one at a time.
+format ZipEntry {
+    layout {
+        sig:         [4]u8 == b"PK\x01\x02",
+        made_by:     u16le,
+        version:     u16le,
+        flags: bits lsb {
+            encrypted:  u1,
+            options:    u2,
+            descriptor: u1,
+            reserved:   u7,
+            utf8:       u1,
+            unused:     u4,
+        },
+        compression: u16le,
+        modified:    dos_datetime,
+        crc32:       u32le,
+        comp_size:   u32le,
+        uncomp_size: u32le,
+        name_len:    u16le,
+        extra_len:   u16le,
+        comment_len: u16le,
+        disk:        u16le,
+        int_attrs:   u16le,
+        ext_attrs:   u32le,
+        offset:      u32le,
+        name: match flags.utf8 {
+            1 -> [name_len]utf8,
+            _ -> [name_len]latin1,
+        },
+        extra:       [extra_len]u8 via ZipExtra,
+        comment:     [comment_len]u8,
+
+        // The real sizes and position, whether or not they overflowed.
+        size: match uncomp_size == 0xFFFFFFFF {
+            true -> value find(extra.items, id == 1).data[0],
+            _ -> value uncomp_size,
+        },
+        packed_size: match comp_size == 0xFFFFFFFF {
+            true -> match uncomp_size == 0xFFFFFFFF {
+                true -> value find(extra.items, id == 1).data[1],
+                _ -> value find(extra.items, id == 1).data[0],
+            },
+            _ -> value comp_size,
+        },
+        position: match offset == 0xFFFFFFFF {
+            true -> match uncomp_size == 0xFFFFFFFF {
+                true -> match comp_size == 0xFFFFFFFF {
+                    true -> value find(extra.items, id == 1).data[2],
+                    _ -> value find(extra.items, id == 1).data[1],
+                },
+                _ -> match comp_size == 0xFFFFFFFF {
+                    true -> value find(extra.items, id == 1).data[1],
+                    _ -> value find(extra.items, id == 1).data[0],
+                },
+            },
+            _ -> value offset,
+        },
+
+        local @position: struct {
+            sig:       [4]u8 == b"PK\x03\x04",
+            header:    [22]u8,
+            name_len:  u16le,
+            extra_len: u16le,
+            name:      [name_len]u8,
+            extra:     [extra_len]u8,
+            payload:   [packed_size]u8,
+        },
     }
 }
 
@@ -65,73 +138,7 @@ format Zip {
             },
         },
 
-        directory @total.offset: [total.count]struct {
-            sig:         [4]u8 == b"PK\x01\x02",
-            made_by:     u16le,
-            version:     u16le,
-            flags: bits lsb {
-                encrypted:  u1,
-                options:    u2,
-                descriptor: u1,
-                reserved:   u7,
-                utf8:       u1,
-                unused:     u4,
-            },
-            compression: u16le,
-            modified:    dos_datetime,
-            crc32:       u32le,
-            comp_size:   u32le,
-            uncomp_size: u32le,
-            name_len:    u16le,
-            extra_len:   u16le,
-            comment_len: u16le,
-            disk:        u16le,
-            int_attrs:   u16le,
-            ext_attrs:   u32le,
-            offset:      u32le,
-            name: match flags.utf8 {
-                1 -> [name_len]utf8,
-                _ -> [name_len]latin1,
-            },
-            extra:       [extra_len]u8 via ZipExtra,
-            comment:     [comment_len]u8,
-
-            // The real sizes and position, whether or not they overflowed.
-            size: match uncomp_size == 0xFFFFFFFF {
-                true -> value find(extra.items, id == 1).data[0],
-                _ -> value uncomp_size,
-            },
-            packed_size: match comp_size == 0xFFFFFFFF {
-                true -> match uncomp_size == 0xFFFFFFFF {
-                    true -> value find(extra.items, id == 1).data[1],
-                    _ -> value find(extra.items, id == 1).data[0],
-                },
-                _ -> value comp_size,
-            },
-            position: match offset == 0xFFFFFFFF {
-                true -> match uncomp_size == 0xFFFFFFFF {
-                    true -> match comp_size == 0xFFFFFFFF {
-                        true -> value find(extra.items, id == 1).data[2],
-                        _ -> value find(extra.items, id == 1).data[1],
-                    },
-                    _ -> match comp_size == 0xFFFFFFFF {
-                        true -> value find(extra.items, id == 1).data[1],
-                        _ -> value find(extra.items, id == 1).data[0],
-                    },
-                },
-                _ -> value offset,
-            },
-
-            local @position: struct {
-                sig:       [4]u8 == b"PK\x03\x04",
-                header:    [22]u8,
-                name_len:  u16le,
-                extra_len: u16le,
-                name:      [name_len]u8,
-                extra:     [extra_len]u8,
-                payload:   [packed_size]u8,
-            },
-        },
+        directory @total.offset: [total.count]ZipEntry,
     }
 
     meta {

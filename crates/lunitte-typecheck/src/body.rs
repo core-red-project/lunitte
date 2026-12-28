@@ -160,6 +160,9 @@ impl<'c> Body<'c> {
     }
 
     fn bind(&mut self, name: &str, ty: Type, mutable: bool) {
+        // A literal that got this far is stored as `i64` or `f64`; left open,
+        // the name would pass for any width.
+        let ty = settle(ty);
         // Otherwise a new value would inherit the parameter's capability.
         if self.is_capability_root(name) {
             self.report(format!(
@@ -363,10 +366,10 @@ impl<'c> Body<'c> {
                 iter,
                 body,
             } => {
-                let item = self.iterate(iter);
+                let ty = ty.as_ref().map(|t| self.resolve(t));
+                let item = self.iterate(iter, ty.as_ref());
                 let item = match ty {
                     Some(ty) => {
-                        let ty = self.resolve(ty);
                         if !self.checker.table.assignable(&item, &ty) {
                             self.mismatch(&ty, &item);
                         }
@@ -416,11 +419,14 @@ impl<'c> Body<'c> {
         self.expect(value, &ret);
     }
 
-    fn iterate(&mut self, iter: &Expr) -> Type {
+    fn iterate(&mut self, iter: &Expr, wanted: Option<&Type>) -> Type {
         let (inner, tried) = match iter {
             Expr::Try(inner) => (&**inner, true),
             other => (other, false),
         };
+        if let Expr::Range { start, end, .. } = inner {
+            return settle(self.bounds(start, end, wanted));
+        }
         let mut found = self.expr(inner, None);
         if let Type::Fallible(ok, errors) = found.clone()
             && tried
@@ -440,14 +446,6 @@ impl<'c> Body<'c> {
             }
             Type::Unknown => Type::Unknown,
             _ => {
-                if let Expr::Range { start, end, .. } = inner {
-                    let start = self.expr(start, None);
-                    let end = self.expr(end, Some(&start));
-                    return match (start, end) {
-                        (Type::Int(None), Type::Int(None)) => Type::Int(Some("i64")),
-                        (Type::Int(None), t) | (t, _) => t,
-                    };
-                }
                 self.report(format!("cannot iterate over `{found}`"));
                 Type::Unknown
             }
@@ -505,20 +503,37 @@ impl<'c> Body<'c> {
         }
     }
 
-    fn visible(&mut self, owner: &str, visibility: Visibility, member: &str) {
+    /// `declared` is the module a method comes from; fields come from the
+    /// module of their type.
+    fn visible(
+        &mut self,
+        owner: &str,
+        visibility: Visibility,
+        member: &str,
+        declared: Option<&str>,
+    ) {
         let Some(def) = self.checker.table.defs.get(owner) else {
             return;
         };
-        if def.kind != DefKind::Class || visibility == Visibility::Public {
+        if def.prelude || visibility == Visibility::Public {
             return;
         }
-        let here = self.owner.as_ref().map(|(n, t)| (n.as_str(), t));
-        let allowed = match (here, visibility) {
-            (Some((n, _)), _) if n == owner => true,
-            (Some((_, me)), Visibility::Protected) => {
-                self.checker.table.chain(me).iter().any(|(n, _)| n == owner)
+        let allowed = match def.kind {
+            DefKind::Class => {
+                let here = self.owner.as_ref().map(|(n, t)| (n.as_str(), t));
+                match (here, visibility) {
+                    (Some((n, _)), _) if n == owner => true,
+                    (Some((_, me)), Visibility::Protected) => {
+                        self.checker.table.chain(me).iter().any(|(n, _)| n == owner)
+                    }
+                    _ => false,
+                }
             }
-            _ => false,
+            DefKind::Struct => {
+                let home = owner.rsplit_once("::").map_or("", |p| p.0);
+                declared.unwrap_or(home) == self.checker.module
+            }
+            _ => true,
         };
         if !allowed {
             self.report(format!("`{owner}.{member}` is not visible here"));
@@ -536,7 +551,7 @@ impl<'c> Body<'c> {
             }
             _ => {
                 if let Some((owner, found)) = self.checker.table.field(target, field) {
-                    self.visible(&owner, found.visibility, field);
+                    self.visible(&owner, found.visibility, field, None);
                     return found.ty;
                 }
             }
@@ -592,16 +607,7 @@ impl<'c> Body<'c> {
             }
             Expr::Index { target, index } => self.index(target, index),
             Expr::Range { start, end, .. } => {
-                let mut found = self.expr(start, None);
-                // In `0..n` the bound with a type decides it.
-                if found == Type::Int(None) {
-                    let other = self.expr(end, None);
-                    if matches!(other.peeled(), Type::Int(Some(_))) {
-                        found = self.expr(start, Some(other.peeled()));
-                    }
-                }
-                let start = found;
-                self.expect(end, &start);
+                self.bounds(start, end, None);
                 Type::Unknown
             }
             Expr::Try(inner) => match self.expr(inner, None) {
@@ -689,6 +695,23 @@ impl<'c> Body<'c> {
         }
     }
 
+    /// The one integer type of the bounds of a range.
+    fn bounds(&mut self, start: &Expr, end: &Expr, wanted: Option<&Type>) -> Type {
+        let mut found = self.expr(start, wanted);
+        // In `0..n` the bound with a type decides it.
+        if found == Type::Int(None) {
+            let other = self.expr(end, wanted);
+            if matches!(other.peeled(), Type::Int(Some(_))) {
+                found = self.expr(start, Some(other.peeled()));
+            }
+        }
+        self.expect(end, &found);
+        if !matches!(found.peeled(), Type::Int(_) | Type::Unknown) {
+            self.report(format!("a range is over integers, not `{found}`"));
+        }
+        found.peeled().clone()
+    }
+
     fn literal(&mut self, value: u64, negative: bool, expected: Option<&Type>) -> Type {
         let mut wanted = expected.map(Type::peeled);
         if let Some(Type::Optional(inner)) = wanted {
@@ -697,16 +720,7 @@ impl<'c> Body<'c> {
         let Some(Type::Int(Some(name))) = wanted else {
             return Type::Int(None);
         };
-        let bits: u32 = name.trim_start_matches(['u', 'i']).parse().unwrap_or(64);
-        let signed = name.starts_with('i');
-        let max = if signed {
-            (1_u128 << (bits - 1)) - u128::from(!negative)
-        } else if bits >= 128 {
-            u128::MAX
-        } else {
-            (1_u128 << bits) - 1
-        };
-        if (negative && !signed && value != 0) || u128::from(value) > max {
+        if !fits(name, value, negative) {
             let sign = if negative { "-" } else { "" };
             self.report(format!("`{sign}{value}` does not fit in `{name}`"));
         }
@@ -962,7 +976,7 @@ impl<'c> Body<'c> {
             if !seen.insert(field.as_str()) {
                 self.report(format!("field `{field}` is set twice"));
             }
-            self.visible(owner, info.visibility, field);
+            self.visible(owner, info.visibility, field, None);
             let wanted = info.ty.substitute(&bindings);
             let found = self.expr(value, Some(&wanted));
             unify(&info.ty, &found, &mut bindings);
@@ -1271,7 +1285,7 @@ impl<'c> Body<'c> {
                 && sig.receiver.is_none()
             {
                 sig.generics.extend(def.generics.iter().cloned());
-                self.visible(&sig.owner, sig.visibility, member);
+                self.visible(&sig.owner, sig.visibility, member, Some(&sig.module));
                 return self.apply(&label, &sig, turbofish, args, None, expected);
             }
         }
@@ -1367,7 +1381,7 @@ impl<'c> Body<'c> {
         if is_super && !sig.has_body {
             self.report(format!("`super.{method}` is abstract"));
         }
-        self.visible(&sig.owner, sig.visibility, method);
+        self.visible(&sig.owner, sig.visibility, method, Some(&sig.module));
         if sig.receiver == Some(Receiver::RefMut) {
             let allowed = if is_super {
                 matches!(self.lookup("self"), Some((Type::Ref(true, _), _)))
@@ -1502,6 +1516,22 @@ fn unwrapped(ty: &Type) -> &Type {
 }
 
 /// Binds generic parameters in `param` from the type actually supplied.
+/// `ty` with the width of its unsuffixed literals chosen.
+fn settle(ty: Type) -> Type {
+    let each = |all: Vec<Type>| all.into_iter().map(settle).collect();
+    let boxed = |t: Box<Type>| Box::new(settle(*t));
+    match ty {
+        Type::Int(None) => Type::Int(Some("i64")),
+        Type::Float(None) => Type::Float(Some("f64")),
+        Type::Array(t) => Type::Array(boxed(t)),
+        Type::Slice(t) => Type::Slice(boxed(t)),
+        Type::Optional(t) => Type::Optional(boxed(t)),
+        Type::Tuple(all) => Type::Tuple(each(all)),
+        Type::Named(name, all) => Type::Named(name, each(all)),
+        other => other,
+    }
+}
+
 fn unify(param: &Type, found: &Type, bindings: &mut BTreeMap<String, Type>) {
     use Type as T;
     match (param, found) {
@@ -1524,4 +1554,18 @@ fn unify(param: &Type, found: &Type, bindings: &mut BTreeMap<String, Type>) {
         }
         _ => {}
     }
+}
+
+/// Whether the literal is a value of the integer type `name`.
+pub(crate) fn fits(name: &str, value: u64, negative: bool) -> bool {
+    let bits: u32 = name.trim_start_matches(['u', 'i']).parse().unwrap_or(64);
+    let signed = name.starts_with('i');
+    let max = if signed {
+        (1_u128 << (bits - 1)) - u128::from(!negative)
+    } else if bits >= 128 {
+        u128::MAX
+    } else {
+        (1_u128 << bits) - 1
+    };
+    !(negative && !signed && value != 0) && u128::from(value) <= max
 }

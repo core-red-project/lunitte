@@ -147,6 +147,8 @@ pub(crate) struct Checker {
     pub facts: Facts,
     pub reflected: std::collections::BTreeMap<String, Reflected>,
     pub errors: Vec<TypeError>,
+    /// The module of the item being checked, empty for the root file.
+    pub module: String,
     /// The item and span that errors reported from now on belong to.
     item: Option<usize>,
     pub at: Option<Span>,
@@ -163,6 +165,7 @@ impl Checker {
     fn enter(&mut self, program: &Program, item: usize) {
         self.locate(program.spans.get(item).copied());
         self.item = Some(item);
+        self.module = program.modules.get(item).cloned().unwrap_or_default();
     }
 
     pub fn report(&mut self, context: &str, message: impl Into<String>) {
@@ -346,6 +349,7 @@ impl Checker {
             is_abstract: decl.is_abstract,
             has_body: decl.body.is_some(),
             owner: owner.to_owned(),
+            module: self.module.clone(),
         }
     }
 
@@ -469,7 +473,7 @@ impl Checker {
                             .push(TypeError::DuplicateFunction(d.name.clone()));
                     }
                 }
-                Item::Use(path) => {
+                Item::Use(path, _) => {
                     let known = path.first().is_some_and(|p| p == "std")
                         && path
                             .last()
@@ -514,6 +518,16 @@ impl Checker {
                 def.interfaces.push(interface);
             }
             self.methods(name, &d.methods, &scope);
+            // What an interface asks for is as visible as the interface.
+            if d.interface.is_some()
+                && let Some(def) = self.table.defs.get_mut(name)
+            {
+                for method in &d.methods {
+                    if let Some(sig) = def.methods.get_mut(&method.name) {
+                        sig.visibility = Visibility::Public;
+                    }
+                }
+            }
         }
     }
 
@@ -735,13 +749,12 @@ impl Checker {
                 continue;
             };
             let fits = params.len() == a.args.len()
-                && a.args.iter().zip(&params).all(|(arg, ty)| {
-                    matches!(
-                        (arg, ty),
-                        (Expr::Int(_), Type::Int(_))
-                            | (Expr::Str(_), Type::Str)
-                            | (Expr::Bool(_), Type::Bool)
-                    )
+                && a.args.iter().zip(&params).all(|(arg, ty)| match (arg, ty) {
+                    (Expr::Int(v), Type::Int(name)) => {
+                        name.is_none_or(|name| crate::body::fits(name, *v, false))
+                    }
+                    (Expr::Str(_), Type::Str) | (Expr::Bool(_), Type::Bool) => true,
+                    _ => false,
                 });
             if !fits {
                 self.report(context, format!("wrong arguments for `@{}`", a.name));
@@ -795,7 +808,7 @@ impl Checker {
                         self.method_bodies(&p.join("::"), &d.methods);
                     }
                 }
-                Item::Use(_) | Item::Annotation(_) => {}
+                Item::Use(..) | Item::Annotation(_) => {}
             }
         }
     }

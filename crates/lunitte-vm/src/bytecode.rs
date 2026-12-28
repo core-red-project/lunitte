@@ -3,7 +3,7 @@
 use crate::value::{IntTy, Value};
 use lunitte_formats::FormatRegistry;
 use lunitte_syntax::Span;
-use lunitte_syntax::ast::{BinaryOp, InspectClause, TypeExpr};
+use lunitte_syntax::ast::{BinaryOp, InspectClause, Receiver, TypeExpr};
 use lunitte_typecheck::Type;
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
@@ -37,6 +37,8 @@ pub enum Op {
     SetField(u32),
     SetNamed(u32),
     TakeField(u32),
+    /// Moves an element out of the list under the index.
+    TakeIndex,
     RefField(u32),
     Index {
         catch: bool,
@@ -191,8 +193,65 @@ pub enum Op {
 /// The `dst` that leaves a result on the stack.
 pub const PUSH: u16 = u16::MAX;
 
+/// A value native code can hold in a register.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scalar {
+    Bool,
+    /// Up to 64 bits.
+    Int(IntTy),
+    Void,
+    /// `[]u8`, as an address and a length. Only a parameter.
+    Bytes,
+    /// A plain struct, one register per field. Only between compiled functions.
+    Struct(u32),
+}
+
+impl Scalar {
+    #[must_use]
+    pub fn of(value: &Value) -> Option<Self> {
+        match value {
+            Value::Bool(_) => Some(Self::Bool),
+            Value::Int(_, ty) => Some(Self::Int(*ty)),
+            Value::Void => Some(Self::Void),
+            _ => None,
+        }
+    }
+
+    /// The number this is passed around as.
+    #[must_use]
+    pub fn code(self) -> u32 {
+        match self {
+            Self::Bool => 0,
+            Self::Void => 1,
+            // Neither is ever passed back.
+            Self::Bytes => 2,
+            Self::Struct(_) => 3,
+            Self::Int(t) => u32::from(t.bits) * 2 + u32::from(t.signed),
+        }
+    }
+
+    #[must_use]
+    pub fn value(code: u32, bits: i64) -> Value {
+        match code {
+            0 => Value::Bool(bits != 0),
+            1 => Value::Void,
+            _ => Value::Int(
+                bits,
+                IntTy {
+                    bits: u8::try_from(code / 2).unwrap_or(64),
+                    signed: code % 2 == 1,
+                },
+            ),
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct Function {
+    /// Parameter and return types, when native code can hold all of them and
+    /// the function can neither fail nor ask for a capability.
+    pub scalar: Option<(Vec<Scalar>, Scalar)>,
+    pub receiver: Option<Receiver>,
     pub name: String,
     pub params: u32,
     pub locals: u32,
@@ -214,6 +273,8 @@ pub struct TypeInfo {
     pub methods: HashMap<Rc<str>, u32>,
     /// `methods` indexed by name, `u32::MAX` where there is none.
     pub vtable: Vec<u32>,
+    /// The field types of a `struct` native code can hold in registers.
+    pub plain: Option<Vec<Scalar>>,
 }
 
 /// A `(write, parameter, index)` grant from the `with` clause of `main`.

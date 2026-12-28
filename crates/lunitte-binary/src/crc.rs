@@ -41,13 +41,6 @@ pub fn crc32(data: &[u8]) -> u32 {
     crc.finish()
 }
 
-/// Verifies that `crc32(data)` matches `expected`.
-pub fn verify_crc32(data: &[u8], expected: u32) -> Result<(), IntegrityError> {
-    let mut crc = Crc32::default();
-    crc.update(data);
-    crc.verify(expected)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -56,8 +49,9 @@ mod tests {
     fn crc32_matches_standard_vector() {
         // Standard IEEE 802.3 test vector: CRC32("123456789") == 0xCBF43926
         assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
-        assert_eq!(verify_crc32(b"123456789", 0xCBF4_3926), Ok(()));
-        assert!(verify_crc32(b"123456789", 0xDEAD_BEEF).is_err());
+        let mut crc = Crc32::default();
+        crc.update(b"123456789");
+        assert!(crc.verify(0xDEAD_BEEF).is_err());
     }
 
     #[test]

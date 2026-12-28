@@ -32,14 +32,26 @@ impl fmt::Display for ParseSyntaxError {
 
 /// Parses a slice of tokens into a `Program` AST.
 pub fn parse(tokens: &[Token]) -> Result<Program, ParseSyntaxError> {
-    let mut parser = Parser { tokens, pos: 0 };
+    let mut parser = Parser {
+        tokens,
+        pos: 0,
+        depth: 0,
+        exported: false,
+    };
     parser.parse_program()
 }
 
 struct Parser<'a> {
     tokens: &'a [Token],
     pos: usize,
+    /// How deep the tree being built is here. Every later pass recurses on it.
+    depth: usize,
+    /// Whether the item being parsed is `pub`.
+    exported: bool,
 }
+
+/// Deeper than this would overflow the stack of a pass over the tree.
+const MAX_DEPTH: usize = 256;
 
 impl Parser<'_> {
     fn current(&self) -> &Token {
@@ -54,6 +66,15 @@ impl Parser<'_> {
 
     fn peek_kind(&self, offset: usize) -> Option<&TokenKind> {
         self.tokens.get(self.pos + offset).map(|t| &t.kind)
+    }
+
+    /// One level deeper. The caller restores `depth` when its node is built.
+    fn nest(&mut self) -> Result<(), ParseSyntaxError> {
+        self.depth += 1;
+        if self.depth > MAX_DEPTH {
+            return Err(self.error_here("this nests too deeply".to_owned()));
+        }
+        Ok(())
     }
 
     fn advance(&mut self) -> Token {
@@ -168,10 +189,12 @@ impl Parser<'_> {
     fn parse_program(&mut self) -> Result<Program, ParseSyntaxError> {
         let mut items = Vec::new();
         let mut spans = Vec::new();
+        let mut exported = Vec::new();
         while !self.check(&TokenKind::Eof) {
             let span = self.current().span;
             self.parse_item(&mut items)?;
             spans.resize(items.len(), span);
+            exported.resize(items.len(), self.exported);
         }
         crate::link::flatten(&mut items)?;
         let modules = vec![String::new(); items.len()];
@@ -179,6 +202,7 @@ impl Parser<'_> {
             items,
             spans,
             modules,
+            exported,
         })
     }
 
@@ -198,6 +222,7 @@ impl Parser<'_> {
     fn parse_item(&mut self, items: &mut Vec<Item>) -> Result<(), ParseSyntaxError> {
         let annotations = self.parse_annotations()?;
         let visibility = self.parse_visibility();
+        self.exported = visibility == Visibility::Public;
         let (mut open, mut is_abstract) = (false, false);
         loop {
             if self.eat_word("open") {
@@ -325,7 +350,8 @@ impl Parser<'_> {
                 while !self.eat(&TokenKind::RBrace) {
                     let mut full = path.clone();
                     full.push(self.expect_ident()?);
-                    items.push(Item::Use(full));
+                    let alias = self.parse_alias()?;
+                    items.push(Item::Use(full, alias));
                     if !self.eat(&TokenKind::Comma) {
                         self.expect(&TokenKind::RBrace, "`}`")?;
                         break;
@@ -336,9 +362,17 @@ impl Parser<'_> {
             }
             path.push(self.expect_ident()?);
         }
+        let alias = self.parse_alias()?;
         self.expect(&TokenKind::Semi, "`;`")?;
-        items.push(Item::Use(path));
+        items.push(Item::Use(path, alias));
         Ok(())
+    }
+
+    fn parse_alias(&mut self) -> Result<Option<String>, ParseSyntaxError> {
+        if self.eat_kw(Keyword::As) {
+            return self.expect_ident().map(Some);
+        }
+        Ok(None)
     }
 
     fn parse_annotations(&mut self) -> Result<Vec<Annotation>, ParseSyntaxError> {
@@ -684,6 +718,14 @@ impl Parser<'_> {
     }
 
     fn parse_field_spec(&mut self) -> Result<FieldSpec, ParseSyntaxError> {
+        let depth = self.depth;
+        self.nest()?;
+        let node = self.field_spec_node()?;
+        self.depth = depth;
+        Ok(node)
+    }
+
+    fn field_spec_node(&mut self) -> Result<FieldSpec, ParseSyntaxError> {
         let spec = self.parse_base_spec()?;
         if !self.eat_word("via") {
             return Ok(spec);
@@ -987,6 +1029,14 @@ impl Parser<'_> {
     }
 
     fn parse_type_expr(&mut self) -> Result<TypeExpr, ParseSyntaxError> {
+        let depth = self.depth;
+        self.nest()?;
+        let node = self.type_expr_node()?;
+        self.depth = depth;
+        Ok(node)
+    }
+
+    fn type_expr_node(&mut self) -> Result<TypeExpr, ParseSyntaxError> {
         if self.eat(&TokenKind::Amp) {
             let mutable = self.eat_kw(Keyword::Mut);
             let inner = Box::new(self.parse_type_expr()?);
@@ -1022,6 +1072,7 @@ impl Parser<'_> {
             }
         };
         while self.eat(&TokenKind::Question) {
+            self.nest()?;
             ty = TypeExpr::Optional(Box::new(ty));
         }
         Ok(ty)
@@ -1040,6 +1091,14 @@ impl Parser<'_> {
     }
 
     fn parse_stmt(&mut self) -> Result<Stmt, ParseSyntaxError> {
+        let depth = self.depth;
+        self.nest()?;
+        let node = self.stmt_node()?;
+        self.depth = depth;
+        Ok(node)
+    }
+
+    fn stmt_node(&mut self) -> Result<Stmt, ParseSyntaxError> {
         if self.check(&TokenKind::LBrace) {
             return Ok(Stmt::Block(self.parse_block()?));
         }
@@ -1199,6 +1258,7 @@ impl Parser<'_> {
     /// Precedence climbing: `||`, `&&`, comparisons, ranges, `|`, `^`, `&`,
     /// `<< >>`, `+ -`, `* / %`.
     fn parse_binary(&mut self, min: u8) -> Result<Expr, ParseSyntaxError> {
+        let depth = self.depth;
         let mut left = self.parse_cast()?;
         loop {
             // `<<` and `>>` are two tokens with nothing between, so that
@@ -1229,6 +1289,7 @@ impl Parser<'_> {
             if level <= min {
                 break;
             }
+            self.nest()?;
             if shift.is_some() {
                 self.advance();
             }
@@ -1247,6 +1308,7 @@ impl Parser<'_> {
                 },
             };
         }
+        self.depth = depth;
         Ok(left)
     }
 
@@ -1265,17 +1327,28 @@ impl Parser<'_> {
 
     fn parse_cast(&mut self) -> Result<Expr, ParseSyntaxError> {
         let mut expr = self.parse_prefix()?;
+        let depth = self.depth;
         while self.eat_kw(Keyword::As) {
+            self.nest()?;
             let ty = self.parse_type_expr()?;
             expr = Expr::As {
                 expr: Box::new(expr),
                 ty,
             };
         }
+        self.depth = depth;
         Ok(expr)
     }
 
     fn parse_prefix(&mut self) -> Result<Expr, ParseSyntaxError> {
+        let depth = self.depth;
+        self.nest()?;
+        let node = self.prefix_node()?;
+        self.depth = depth;
+        Ok(node)
+    }
+
+    fn prefix_node(&mut self) -> Result<Expr, ParseSyntaxError> {
         if self.eat_kw(Keyword::Try) {
             return Ok(Expr::Try(Box::new(self.parse_prefix()?)));
         }
@@ -1339,9 +1412,11 @@ impl Parser<'_> {
     }
 
     fn parse_postfix(&mut self) -> Result<Expr, ParseSyntaxError> {
+        let depth = self.depth;
         let mut expr = self.parse_primary()?;
 
         loop {
+            self.nest()?;
             if self.eat(&TokenKind::Dot) {
                 let field = self.expect_ident_or_contextual()?;
                 expr = Expr::Field {
@@ -1389,6 +1464,7 @@ impl Parser<'_> {
             }
         }
 
+        self.depth = depth;
         Ok(expr)
     }
 
@@ -1455,6 +1531,14 @@ impl Parser<'_> {
                     {
                         self.advance();
                         segments.push(self.expect_ident()?);
+                    }
+                    // `shapes::Point {`: a module's struct. Types are capitalized
+                    // and modules are not, so `E::Variant {` stays a path.
+                    let upper = |s: &String| s.starts_with(char::is_uppercase);
+                    if self.check(&TokenKind::LBrace)
+                        && matches!(segments.as_slice(), [m, t] if !upper(m) && upper(t))
+                    {
+                        return self.parse_struct_lit(Some(segments.join("::")));
                     }
                     return Ok(Expr::Path(segments));
                 }
@@ -1558,6 +1642,43 @@ fn apply_endian(fields: &mut [LayoutField], order: &str) {
 mod tests {
     use super::*;
     use crate::lexer::lex;
+
+    #[test]
+    fn deep_nesting_is_an_error_not_a_crash() {
+        // The stack of a program's main thread; a test thread has a quarter.
+        let main_sized = std::thread::Builder::new().stack_size(8 << 20);
+        let checked = main_sized
+            .spawn(check_deep_nesting)
+            .map(std::thread::JoinHandle::join);
+        assert!(matches!(checked, Ok(Ok(()))));
+    }
+
+    fn check_deep_nesting() {
+        let deep = [
+            format!(
+                "fn main() {{ emit {}1{}; }}",
+                "(".repeat(5000),
+                ")".repeat(5000)
+            ),
+            format!("fn main() {{ emit {}1; }}", "1+".repeat(100_000)),
+            format!("fn main() {{ emit a{}; }}", ".b".repeat(100_000)),
+            format!("fn main() {{ {}{} }}", "{".repeat(5000), "}".repeat(5000)),
+            format!("fn f(a: {}u8) {{}}", "[]".repeat(5000)),
+        ];
+        for source in deep {
+            let tokens = crate::lex(&source).unwrap_or_else(|e| panic!("{e}"));
+            let error = parse(&tokens).err().map(|e| e.message);
+            assert_eq!(error.as_deref(), Some("this nests too deeply"));
+        }
+        // Nesting that real code could reach still parses.
+        let fits = format!(
+            "fn main() {{ emit {}1{}; }}",
+            "(".repeat(200),
+            ")".repeat(200)
+        );
+        let tokens = crate::lex(&fits).unwrap_or_else(|e| panic!("{e}"));
+        assert!(parse(&tokens).is_ok());
+    }
 
     #[test]
     fn parses_example_baseline_end_to_end() {

@@ -14,6 +14,7 @@ lunitte lex <file>
 lunitte parse <file>
 lunitte check <file>
 lunitte run <file> [args...]
+lunitte build <file|dir> [-o <output>]
 lunitte inspect <spec> <format> <target>
 ```
 

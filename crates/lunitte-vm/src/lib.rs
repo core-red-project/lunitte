@@ -1,9 +1,10 @@
 //! Compiles checked Lunitte programs to bytecode and runs them.
 
-mod bytecode;
+pub mod bytecode;
 mod codec;
 mod compiler;
 mod fuse;
+mod native;
 mod natives;
 mod value;
 mod vm;
@@ -11,11 +12,13 @@ mod vm;
 pub use bytecode::Module;
 pub use codec::UserCodecs;
 pub use compiler::{CompileError, compile};
+pub use native::{Machine, native_depth};
+pub use value::{IntTy, Value};
 pub use vm::RunError;
 
 use lunitte_core::{CapSet, HostAdapter};
 use std::io::Write;
-use value::{Obj, Value};
+use value::Obj;
 
 /// Runs `main`, granting exactly what its `with` clause declares over `args`.
 pub fn run(
@@ -45,6 +48,18 @@ fn execute(
     out: &mut dyn Write,
     stress: bool,
 ) -> Result<(), RunError> {
+    let (mut machine, main, values) = prepare(module, host, args, out, stress)?;
+    machine.run(main, values)
+}
+
+/// A machine holding what `main` was granted, and what to call it with.
+fn prepare<'a>(
+    module: &'a Module,
+    host: &'a mut dyn HostAdapter,
+    args: &[String],
+    out: &'a mut dyn Write,
+    stress: bool,
+) -> Result<(vm::Vm<'a>, u32, Vec<Value>), RunError> {
     let Some(main) = module.main else {
         return Err(RunError::Usage("there is no `fn main`".to_owned()));
     };
@@ -76,5 +91,5 @@ fn execute(
     } else {
         Vec::new()
     };
-    machine.run(main, values)
+    Ok((machine, main, values))
 }

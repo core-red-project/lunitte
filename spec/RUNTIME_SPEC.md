@@ -58,7 +58,7 @@ pub trait HostAdapter {
 
 ## 4. Taxonomía de Errores Tipados
 
-* **`IoError`:** `NotFound`, `PermissionDenied`, `UnexpectedEof`, `ConcurrentModification`, `ClosedResource`, `Other(String)`.
+* **`IoError`:** `NotFound`, `PermissionDenied`, `UnexpectedEof`, `ConcurrentModification`, `ClosedResource`, `Corrupted` (una entrada o un archivo comprimido no coincide con su tamaño o CRC32), `Other(String)`.
 * **`BoundsError`:** `OutOfRange { offset, requested, available }`.
 * **`ParseError`:** `UnexpectedTag`, `InvalidLength`, `TruncatedStructure`.
 * **`IntegrityError`:** `ChecksumMismatch { expected, actual }`.
@@ -97,3 +97,24 @@ pub trait HostAdapter {
   `BoundsError`. Cambiar el tamaño de un archivo corresponde a `format`.
 * `Directory::walk()` y `list_dir` no siguen enlaces simbólicos y omiten todo lo
   que no sea archivo o directorio.
+
+### 6.1 Ejecutables
+`lunitte build <archivo|directorio> [-o <salida>]` produce un ejecutable de la
+máquina en la que corre. Se comporta como `lunitte run`: mismos permisos,
+salida, mensajes, códigos de salida, trampas y `defer`.
+
+* Se compila a código de la máquina una función sin `!`, `with`, genéricos ni
+  `self` (incluida `main` sin parámetros) cuyos parámetros son enteros de hasta
+  64 bits, `bool` o `[]u8`, que devuelve un entero, `bool` o nada, y cuyo cuerpo
+  solo usa esos tipos y listas de ellos creadas en la propia función. El resto
+  se interpreta.
+* También se compilan los `struct` sin genéricos de hasta 16 campos enteros o
+  `bool`, sus métodos y las funciones que los reciben o devuelven. El código
+  interpretado no llama a la versión compilada de una función con un `struct`
+  en su firma.
+* Una lista o `[]u8` compilada pertenece a la función que la crea: no puede
+  devolverse, guardarse en otro valor ni modificarse a través de otro nombre.
+  Si lo necesita, la función se interpreta.
+* El ejecutable lleva sus fuentes; no necesita los archivos `.lun`.
+* Enlazar usa el compilador de C del sistema (`cc`, o `CC`) y la biblioteca del
+  runtime que acompaña a `lunitte` (o `LUNITTE_RT`).

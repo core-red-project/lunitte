@@ -1,0 +1,2 @@
+fn s(n: u64) -> u64 { if n == 0 { return 0; } return n + s(n - 1); }
+fn main() { emit s(200000); }

@@ -160,6 +160,8 @@ pub struct Sig {
     pub has_body: bool,
     /// The type that declares the method, empty for free functions.
     pub owner: String,
+    /// The module that declares it, empty for the root file.
+    pub module: String,
 }
 
 impl Sig {

@@ -62,7 +62,7 @@ La expresión `inspect <resource> { ... }` produce un reporte tipado y **debe cu
 1. **Reutilización:** Consultas equivalentes dentro del mismo bloque `inspect` reutilizan resultados ya calculados.
 2. **Demanda (Lazy):** Solo se leen las regiones necesarias para resolver los campos solicitados.
 3. **Caché de regiones:** Los rangos de bytes ya leídos durante el bloque pueden mantenerse en caché mientras dura la inspección.
-4. **Independencia de capas:** La validación estructural (`structure`) nunca se asume a partir de la identidad (`identity`), ni viceversa.
+4. **Independencia de capas:** La validación estructural (`structure`) nunca se asume a partir de la identidad (`identity`), ni viceversa. Una clave de `meta` que no se puede calcular queda como error de esa clave, sin invalidar `identity`, `structure` ni las demás claves.
 5. **Solo lectura:** `inspect` es estrictamente inmutable; no puede modificar el recurso inspeccionado.
 6. **Política de consistencia:** Si el recurso subyacente cambia (tamaño, mtime o generación) durante la ejecución de un `inspect`, el runtime debe abortar la inspección con `IoError::ConcurrentModification` (o operar sobre un snapshot consistente si el host lo provee), evitando mezclar identidad de una versión con estructura de otra.
 
@@ -82,7 +82,8 @@ member         := annotation* ("pub" | "protected")?
 enum_decl      := "enum" IDENT generics? "{" (IDENT ("(" types ")")? ","?)* "}"
 interface_decl := "interface" IDENT generics? ("extends" types)? "{" fn_decl* "}"
 impl_decl      := "impl" generics? (type_expr "for")? type_expr "{" fn_decl* "}"
-use_decl       := "use" path ("::" "{" IDENT ("," IDENT)* "}")? ";"
+use_decl       := "use" path (("as" IDENT)? | "::" "{" item ("," item)* "}") ";"
+item           := IDENT ("as" IDENT)?
 annotation_decl:= "annotation" IDENT ("(" params ")")? ";"
 annotation     := "@" IDENT ("(" args ")")?
 generics       := "<" IDENT (":" type_expr ("+" type_expr)*)? ("," ...)* ">"
@@ -129,12 +130,36 @@ cap_spec       := "with" cap_expr ("," cap_expr)*
 * `==` compara contenido y `===` identidad.
 * Las firmas se declaran; dentro de una función los tipos se infieren.
 * No hay conversiones implícitas (`as`). El desbordamiento aritmético es un error.
-* Módulos: `use std::fs::File;` es la biblioteca estándar. `use audio::wav::Wave;`
-  carga `audio/wav.lun`, relativo al archivo raíz, con todas sus declaraciones.
-  Un `format` puede extender o anidar otro importado así.
+* Módulos: un archivo es un módulo. Ver §6.1.
 
-### 6.1 Visibilidad
-* Los campos de un `struct` son visibles en su módulo.
+### 6.1 Módulos y visibilidad
+* **Raíz del proyecto:** el directorio más cercano, hacia arriba, que tenga un
+  archivo `lunitte.toml`; sin él, el directorio del archivo que se ejecuta.
+* El manifiesto puede nombrar el proyecto y su archivo de entrada; un directorio
+  con manifiesto se puede usar donde se pide un archivo (`lunitte run .`):
+
+  ```toml
+  [project]
+  name = "audio"          # por omisión, el nombre del directorio
+  entry = "src/main.lun"  # por omisión, main.lun
+  ```
+* `use audio::wav::Wave;` carga `audio/wav.lun` desde la raíz y trae el nombre
+  `Wave`. `use audio::wav::{Wave, Riff};` trae varios.
+* `use audio::wav;` trae el módulo: se usa como `wav::parse()`, `wav::Wave` o
+  `wav::Wave { … }`, y sirve también para cargar sus `impl`. `use audio::wav as w;`
+  le da otro nombre. Sus formatos en `using`, `extends` y `via` se importan por
+  nombre. `use std::…` es la biblioteca estándar.
+  Los módulos pueden importarse entre sí.
+* Cada módulo tiene su propio espacio de nombres: dos archivos pueden declarar
+  el mismo nombre. Un nombre de otro módulo se usa solo si se importó, y
+  `use a::Header as Cabecera;` lo trae con otro nombre.
+* `fn`, `format`, `struct`, `class`, `enum`, `interface` y `annotation` se
+  exportan con `pub`; sin él son privados de su módulo.
+* Lo que una declaración `pub` muestra (parámetros, retorno, errores, campos y
+  variantes) también debe ser `pub`.
+* Los campos de un `struct` y los métodos de sus `impl` sin `pub` son visibles
+  solo en el módulo que los declara. Los métodos de `impl Interfaz for T` son tan
+  visibles como la interfaz.
 * Los miembros de una `class` son privados salvo `protected` (subclases) o `pub`.
 
 ### 6.2 Errores y opcionales
@@ -172,6 +197,9 @@ De menor a mayor precedencia:
 
 ### 6.4 Control
 * `if`/`else`, `while`, `for … in`, `break`, `continue` y `match` exhaustivo.
+* Un literal entero sin contexto es `i64` en cuanto recibe un nombre (`let`,
+  la variable de un `for` o de un patrón). En un rango, el extremo con tipo decide
+  el de ambos; `for i: u64 in 0..n` se lo da a los literales.
 
 ### 6.5 Capacidades a través de llamadas
 * Llamar a una función que declara `with cap::read(p)` exige que el llamador

@@ -1,5 +1,8 @@
 //! Programs compiled and run over an in-memory filesystem.
 
+use lunitte_core::{
+    ByteCount, CapSet, DirEntry, HostAdapter, IoError, Offset, OpenMode, ResourceId, ResourceStat,
+};
 use lunitte_host_memory::MemoryHost;
 use lunitte_syntax::{lex, parse};
 use lunitte_vm::{RunError, compile, run_stressed};
@@ -409,7 +412,7 @@ fn inspect_and_directories() {
         fn main(args: []Path) -> void ! IoError with cap::read(args[0]) {{
             let dir = try Directory::open(args[0]);
             defer dir.close();
-            for file: File in dir.walk() {{
+            for file: File in try dir.walk() {{
                 if !file.matches(Png) {{ continue; }}
                 emit file.path();
                 match inspect file using Png {{
@@ -788,4 +791,223 @@ fn bit_operators_work_at_the_width_of_their_type() {
         "fn main() { let a: i64 = 1; let n: i64 = -1; emit a >> n; }",
         "shift by",
     );
+}
+
+#[test]
+fn a_zip_entry_that_fails_its_crc_is_corrupted() {
+    let mut bytes = ZIPPED.to_vec();
+    // Offset 16 of each central directory record is its CRC32.
+    for at in 0..bytes.len() - 4 {
+        if bytes[at..at + 4] == *b"PK\x01\x02" {
+            bytes[at + 16] ^= 0xFF;
+        }
+    }
+    let mut host = MemoryHost::new();
+    host.insert_file("bad.zip", bytes);
+    let source = r"
+        fn main(args: []Path) -> void ! IoError with cap::read(args[0]) {
+            let archive = try Archive::open(args[0]);
+            for entry in archive.entries() {
+                for chunk in try entry.stream(64) { emit chunk; }
+            }
+        }
+    ";
+    let (out, result) = execute(source, &mut host, &["bad.zip"]);
+    assert!(
+        matches!(&result, Err(RunError::Uncaught(e)) if e.contains("Corrupted")),
+        "{result:?} {out}"
+    );
+}
+
+/// More entries than one report can hold.
+#[test]
+fn a_zip_with_many_entries_lists_all_of_them() {
+    const COUNT: u32 = 140_000;
+    let mut zip = Vec::new();
+    let mut directory = Vec::new();
+    for _ in 0..COUNT {
+        let position = u32::try_from(zip.len()).unwrap_or(0);
+        // Local header: signature, 22 bytes, a one byte name, no extra field.
+        zip.extend_from_slice(b"PK\x03\x04");
+        zip.extend_from_slice(&[0; 22]);
+        zip.extend_from_slice(&[1, 0, 0, 0, b'f']);
+        directory.extend_from_slice(b"PK\x01\x02");
+        directory.extend_from_slice(&[0; 24]);
+        directory.extend_from_slice(&[1, 0]);
+        directory.extend_from_slice(&[0; 12]);
+        directory.extend_from_slice(&position.to_le_bytes());
+        directory.push(b'f');
+    }
+    let offset = zip.len() as u64;
+    let size = directory.len() as u64;
+    zip.extend(directory);
+    let end = zip.len() as u64;
+    // ZIP64 end of central directory, its locator, then the classic record.
+    zip.extend_from_slice(b"PK\x06\x06");
+    zip.extend_from_slice(&44_u64.to_le_bytes());
+    zip.extend_from_slice(&[45, 0, 45, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    for value in [u64::from(COUNT), u64::from(COUNT), size, offset] {
+        zip.extend_from_slice(&value.to_le_bytes());
+    }
+    zip.extend_from_slice(b"PK\x06\x07\0\0\0\0");
+    zip.extend_from_slice(&end.to_le_bytes());
+    zip.extend_from_slice(&[1, 0, 0, 0]);
+    zip.extend_from_slice(b"PK\x05\x06\0\0\0\0\xFF\xFF\xFF\xFF");
+    zip.extend_from_slice(&[0xFF; 8]);
+    zip.extend_from_slice(&[0, 0]);
+
+    let mut host = MemoryHost::new();
+    host.insert_file("big.zip", zip);
+    // Not stressed: collecting before every instruction would take hours here.
+    let tokens = lex(
+        "fn main(args: []Path) -> void ! IoError with cap::read(args[0]) {
+        let archive = try Archive::open(args[0]);
+        emit archive.entries().len();
+    }",
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    let program = parse(&tokens).unwrap_or_else(|e| panic!("{e}"));
+    let facts = lunitte_typecheck::analyze(&program).unwrap_or_else(|e| panic!("{e:?}"));
+    let module = compile(&program, &facts).unwrap_or_else(|e| panic!("{e}"));
+    let mut out = Vec::new();
+    let result = lunitte_vm::run(&module, &mut host, &["big.zip".to_owned()], &mut out);
+    assert_eq!(result, Ok(()));
+    assert_eq!(String::from_utf8_lossy(&out), format!("{COUNT}\n"));
+}
+
+/// A memory host where one directory cannot be listed.
+struct Locked(MemoryHost);
+
+impl HostAdapter for Locked {
+    fn open(&mut self, p: &str, m: OpenMode, c: &CapSet) -> Result<ResourceId, IoError> {
+        self.0.open(p, m, c)
+    }
+    fn read_at(&mut self, i: ResourceId, o: Offset, b: &mut [u8]) -> Result<ByteCount, IoError> {
+        self.0.read_at(i, o, b)
+    }
+    fn write_all_at(&mut self, i: ResourceId, o: Offset, d: &[u8]) -> Result<(), IoError> {
+        self.0.write_all_at(i, o, d)
+    }
+    fn flush(&mut self, i: ResourceId) -> Result<(), IoError> {
+        self.0.flush(i)
+    }
+    fn close(&mut self, i: ResourceId) -> Result<(), IoError> {
+        self.0.close(i)
+    }
+    fn stat(&self, i: ResourceId) -> Result<ResourceStat, IoError> {
+        self.0.stat(i)
+    }
+    fn list_dir(&self, path: &str, caps: &CapSet) -> Result<Vec<DirEntry>, IoError> {
+        if path == "d/locked" {
+            return Err(IoError::PermissionDenied(path.to_owned()));
+        }
+        let mut found = self.0.list_dir(path, caps)?;
+        found.push(DirEntry {
+            path: "d/locked".to_owned(),
+            is_dir: true,
+        });
+        Ok(found)
+    }
+}
+
+#[test]
+fn walk_errors_can_be_caught() {
+    let mut host = MemoryHost::new();
+    host.insert_file("d/a", b"a".to_vec());
+    let source = r#"
+        fn main(args: []Path) -> void ! IoError with cap::read(args[0]) {
+            let dir = try Directory::open(args[0]);
+            match dir.walk() { Ok(files) -> emit files.len(), Err(e) -> emit "denied", }
+        }
+    "#;
+    let tokens = lex(source).unwrap_or_else(|e| panic!("{e}"));
+    let program = parse(&tokens).unwrap_or_else(|e| panic!("{e}"));
+    let facts = lunitte_typecheck::analyze(&program).unwrap_or_else(|e| panic!("{e:?}"));
+    let module = compile(&program, &facts).unwrap_or_else(|e| panic!("{e}"));
+    let mut out = Vec::new();
+    let result = run_stressed(&module, &mut Locked(host), &["d".to_owned()], &mut out);
+    assert_eq!(result, Ok(()));
+    assert_eq!(String::from_utf8_lossy(&out), "denied\n");
+}
+
+#[test]
+fn bytes_inside_a_list_change_in_place() {
+    emits(
+        r#"
+        fn pick(n: &mut u64) -> u64 { n = n + 1; return 0; }
+        fn main() {
+            let mut rows: [][]u8 = [b"a"];
+            let kept = rows[0];
+            let mut calls: u64 = 0;
+            rows[pick(&mut calls)].push(98);
+            rows[pick(&mut calls)][0] = 99;
+            emit rows;
+            emit kept;
+            emit calls;
+        }
+        "#,
+        &["[b\"cb\"]", "b\"a\"", "2"],
+    );
+}
+
+/// `until end` and codecs see the whole file, not a first window of it.
+#[test]
+fn a_cursor_reads_a_format_once_and_whole() {
+    let mut data = vec![1];
+    data.resize(10_001, 7);
+    let mut host = MemoryHost::new();
+    host.insert_file("long", data);
+    let source = r#"
+        class Loud implements Codec<[]u8> {
+            pub fn decode(&self, input: &mut Cursor) -> []u8 ! ParseError { emit "decoding"; match input.read::<u8>() { Ok(b) -> {}, Err(e) -> {}, } return b""; }
+            pub fn encode(&self, value: []u8, out: &mut Writer) -> void ! IoError {}
+        }
+        format Rest { layout { first: [1]u8 via Loud, items: repeat u8 until end } }
+        fn main(args: []Path) -> void ! IoError, ParseError, BoundsError with cap::read(args[0]) {
+            let file = try File::open(args[0], OpenMode::ReadOnly);
+            let mut cursor = file.binary().cursor();
+            let rest = try cursor.read::<Rest>();
+            emit rest.items.len();
+        }
+    "#;
+    let (out, result) = execute(source, &mut host, &["long"]);
+    assert_eq!(result, Ok(()), "{out}");
+    assert_eq!(out, "decoding\n10000\n");
+}
+
+/// Types keep their short name, whichever module declares them.
+#[test]
+fn modules_share_types_and_impls() {
+    let files = [
+        (
+            "shapes",
+            "pub struct P { pub x: u8 } pub enum E { A(u8) }
+             fn twice(n: u8) -> u8 { return n * 2; }
+             impl P { pub fn double(&self) -> u8 { return twice(self.x); } }",
+        ),
+        (
+            "extra",
+            "use shapes::P; impl P { pub fn next(&self) -> u8 { return self.x + 1; } }",
+        ),
+    ];
+    let root = "use shapes::{P, E as Kind}; use extra;
+        fn twice() -> u8 { return 0; }
+        fn main() {
+            let p = P { x: 4 };
+            emit p.double(); emit p.next(); emit twice(); emit p;
+            match Kind::A(7) { Kind::A(n) -> emit n, }
+        }";
+    let tokens = lex(root).unwrap_or_else(|e| panic!("{e}"));
+    let program = parse(&tokens).unwrap_or_else(|e| panic!("{e}"));
+    let program = lunitte_syntax::link(program, &["main".to_owned()], &mut |module| {
+        let name = module.join("/");
+        Ok(files.iter().find(|f| f.0 == name).map(|f| f.1.to_owned()))
+    })
+    .unwrap_or_else(|e| panic!("{e}"));
+    let facts = lunitte_typecheck::analyze(&program).unwrap_or_else(|e| panic!("{e:?}"));
+    let module = compile(&program, &facts).unwrap_or_else(|e| panic!("{e}"));
+    let mut out = Vec::new();
+    let result = run_stressed(&module, &mut MemoryHost::new(), &[], &mut out);
+    assert_eq!(result, Ok(()));
+    assert_eq!(String::from_utf8_lossy(&out), "8\n5\n0\nP { x: 4 }\n7\n");
 }

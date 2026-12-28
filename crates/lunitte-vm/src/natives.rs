@@ -6,12 +6,14 @@
 use crate::codec::UserCodecs;
 use crate::value::{Entry, FileObj, I64, IntTy, Obj, Source, U8, U64, Value};
 use crate::vm::{Fault, Step, Vm, trap};
-use lunitte_binary::BinarySession;
+use lunitte_binary::{BinarySession, crc32};
 use lunitte_core::{
     BoundsError, ByteCount, CapSet, DirEntry, HostAdapter, IoError, LunitteError, Offset, OpenMode,
-    ParseError, PrimitiveType, ResourceId, ResourceStat,
+    ParseError, ResourceId, ResourceStat,
 };
-use lunitte_formats::{FormatRegistry, InspectReport, decode_at, inspect_format, inspect_with};
+use lunitte_formats::{
+    FormatRegistry, InspectReport, NoCodecs, decode_at, inspect_format, inspect_with,
+};
 use lunitte_gc::Gc;
 use lunitte_syntax::ast::{Expr, FieldSpec, FormatDecl, TypeExpr};
 use lunitte_typecheck::Type;
@@ -69,9 +71,10 @@ impl HostAdapter for Slice<'_> {
 
 /// Where a region that a `format` left unloaded can be read from.
 #[derive(Clone, Copy)]
-enum Blobs<'d> {
+enum Blobs {
     File(Gc),
-    Memory(&'d [u8]),
+    /// Offsets count from here, and the bytes are copied out.
+    Copy(Gc, u64),
 }
 
 fn read_exact(
@@ -96,37 +99,153 @@ fn read_exact(
     Ok(buf)
 }
 
-/// The most one `cursor.read` of unknown width holds in memory.
-const MAX_WINDOW: u64 = 256 << 20;
+/// A file seen from `base` on, so that the offsets a `format` names are
+/// relative to the cursor.
+struct Region<'h> {
+    host: &'h mut dyn HostAdapter,
+    base: u64,
+}
 
-/// What to decode for `wire`, and its width when that is known. `len` is the
-/// outermost array length if it is not written as a number.
-fn wire_spec(wire: &TypeExpr, len: Option<u64>) -> Option<(FieldSpec, Option<u64>)> {
+impl HostAdapter for Region<'_> {
+    fn open(&mut self, path: &str, _: OpenMode, _: &CapSet) -> Result<ResourceId, IoError> {
+        Err(IoError::NotFound(path.to_owned()))
+    }
+
+    fn read_at(
+        &mut self,
+        id: ResourceId,
+        offset: Offset,
+        buf: &mut [u8],
+    ) -> Result<ByteCount, IoError> {
+        let at = self.base.saturating_add(offset.0);
+        self.host.read_at(id, Offset(at), buf)
+    }
+
+    fn write_all_at(&mut self, _: ResourceId, _: Offset, _: &[u8]) -> Result<(), IoError> {
+        Err(IoError::PermissionDenied("cursor".to_owned()))
+    }
+
+    fn flush(&mut self, _: ResourceId) -> Result<(), IoError> {
+        Ok(())
+    }
+
+    fn close(&mut self, _: ResourceId) -> Result<(), IoError> {
+        Ok(())
+    }
+
+    fn stat(&self, id: ResourceId) -> Result<ResourceStat, IoError> {
+        let stat = self.host.stat(id)?;
+        Ok(ResourceStat {
+            size: ByteCount(stat.size.0.saturating_sub(self.base)),
+            generation: stat.generation,
+        })
+    }
+
+    fn list_dir(&self, path: &str, _: &CapSet) -> Result<Vec<DirEntry>, IoError> {
+        Err(IoError::NotFound(path.to_owned()))
+    }
+}
+
+/// What to decode for `wire`. `len` is the outermost array length if it is not
+/// written as a number.
+fn wire_spec(wire: &TypeExpr, len: Option<u64>) -> Option<FieldSpec> {
     match wire {
         TypeExpr::Array { len: written, elem } => {
             let ((Some(count), _) | (None, &Expr::Int(count))) = (len, &**written) else {
                 return None;
             };
-            let (inner, width) = wire_spec(elem, None)?;
-            let spec = FieldSpec::Array {
+            Some(FieldSpec::Array {
                 len: Expr::Int(count),
-                elem: Box::new(inner),
-            };
-            Some((spec, width.and_then(|w| w.checked_mul(count))))
+                elem: Box::new(wire_spec(elem, None)?),
+            })
         }
-        TypeExpr::Path(path) => {
-            let spec = FieldSpec::Typed {
-                ty: wire.clone(),
-                verify: None,
-            };
-            let width = path
-                .last()
-                .and_then(|n| PrimitiveType::from_name(n))
-                .and_then(PrimitiveType::fixed_byte_width);
-            Some((spec, width.map(|w| w.0)))
-        }
+        TypeExpr::Path(_) => Some(FieldSpec::Typed {
+            ty: wire.clone(),
+            verify: None,
+        }),
         _ => None,
     }
+}
+
+enum Listing {
+    Entries(Vec<(Rc<str>, Entry)>),
+    /// It has the ZIP signature and does not parse.
+    Broken,
+    NotZip,
+}
+
+/// Lists a ZIP file. The directory is decoded one entry at a time: one report
+/// holding all of them would hit the evaluator's limit on values.
+fn zip_entries(
+    host: &mut dyn HostAdapter,
+    id: ResourceId,
+    archive: Gc,
+    registry: &FormatRegistry,
+) -> Result<Listing, LunitteError> {
+    let Some(zip) = registry.get("Zip") else {
+        return Err(LunitteError::Spec("the ZIP format is missing".to_owned()));
+    };
+    let mut end = zip.clone();
+    if let Some(layout) = &mut end.layout {
+        layout.fields.retain(|f| f.name != "directory");
+    }
+    end.meta.clear();
+    let mut session = BinarySession::new(&*host, id)?;
+    let report = inspect_format(host, &mut session, &end, registry)?;
+    let broken = if report.identity.matched {
+        Listing::Broken
+    } else {
+        Listing::NotZip
+    };
+    let number = |v: Option<&lunitte_formats::Value>| match v {
+        Some(lunitte_formats::Value::Int(n)) => u64::try_from(*n).unwrap_or(0),
+        _ => 0,
+    };
+    let Some(total) = report.structure.fields.get("total") else {
+        return Ok(broken);
+    };
+    if !report.structure.ok {
+        return Ok(broken);
+    }
+    let spec = FieldSpec::Typed {
+        ty: TypeExpr::Path(vec!["ZipEntry".to_owned()]),
+        verify: None,
+    };
+    let mut at = number(total.field("offset"));
+    let mut entries = Vec::new();
+    // Every entry takes bytes, so a false count ends at the end of the file.
+    for _ in 0..number(total.field("count")) {
+        let decoded = decode_at(host, &mut session, &spec, at, registry, &NoCodecs);
+        let (item, next) = match decoded {
+            Ok(found) => found,
+            Err(e @ (LunitteError::Io(_) | LunitteError::Spec(_))) => return Err(e),
+            Err(_) => return Ok(broken),
+        };
+        at = next;
+        let Some(lunitte_formats::Value::Str(name)) = item.field("name") else {
+            continue;
+        };
+        if name.ends_with('/') {
+            continue;
+        }
+        let local = item.field("local");
+        let header = |f: &str| number(local.and_then(|l| l.field(f)));
+        let entry = Entry {
+            archive,
+            method: u16::try_from(number(item.field("compression"))).unwrap_or(u16::MAX),
+            encrypted: number(item.field("flags").and_then(|f| f.field("encrypted"))) != 0,
+            position: number(item.field("position"))
+                + 30
+                + header("name_len")
+                + header("extra_len"),
+            packed: number(item.field("packed_size")),
+            size: number(item.field("size")),
+            crc: u32::try_from(number(item.field("crc32"))).unwrap_or(0),
+        };
+        entries.push((Rc::from(name.as_str()), entry));
+    }
+    session.ensure_unchanged(&*host)?;
+    Ok(Listing::Entries(entries))
 }
 
 impl<'a> Vm<'a> {
@@ -255,6 +374,7 @@ impl<'a> Vm<'a> {
             position,
             packed,
             size,
+            crc,
         } = **entry;
         if encrypted || size > MAX_ENTRY || packed > MAX_ENTRY || !matches!(method, 0 | 8) {
             return self.raise("IoError", "Other");
@@ -265,8 +385,8 @@ impl<'a> Vm<'a> {
             0 => Some(raw),
             _ => miniz_oxide::inflate::decompress_to_vec_with_limit(&raw, limit).ok(),
         };
-        let Some(data) = data.filter(|d| d.len() == limit) else {
-            return self.raise("IoError", "Other");
+        let Some(data) = data.filter(|d| d.len() == limit && crc32(d) == crc) else {
+            return self.raise("IoError", "Corrupted");
         };
         let data = Rc::new(data);
         self.entry_cache = Some((file, Rc::clone(&data)));
@@ -479,12 +599,11 @@ impl<'a> Vm<'a> {
             F::Str(s) => Value::string(s),
             F::Bytes(b) => Value::Bytes(Rc::new(b.to_vec())),
             &F::Blob { offset, len } => match blobs {
-                Blobs::File(file) => self.alloc(Obj::Blob { file, offset, len }),
-                Blobs::Memory(data) => {
-                    let start = usize::try_from(offset).unwrap_or(usize::MAX);
-                    let end = start.saturating_add(usize::try_from(len).unwrap_or(usize::MAX));
-                    Value::Bytes(Rc::new(data.get(start..end).unwrap_or_default().to_vec()))
+                Blobs::Copy(file, base) => {
+                    let read = self.read(file, base + offset, len);
+                    Value::Bytes(Rc::new(self.only(read, &[])?))
                 }
+                Blobs::File(file) => self.alloc(Obj::Blob { file, offset, len }),
             },
             F::Struct(fields) => {
                 let mut out = Vec::with_capacity(fields.len());
@@ -649,46 +768,37 @@ impl<'a> Vm<'a> {
         let &Obj::Cursor { file, position } = self.object(cursor)? else {
             return trap("expected a cursor");
         };
-        let Some((spec, need)) = wire_spec(&module.wires[wire as usize], len) else {
+        let Some(spec) = wire_spec(&module.wires[wire as usize], len) else {
             return trap("a cursor reads primitives, `format`s, and `[n]` of them");
         };
-        let size = self.size(file);
-        let size = self.only(size, DECLARED)?;
-        let left = size.saturating_sub(position);
-        // Without a known width, read more until it fits.
-        let mut window = need.unwrap_or(4096).min(left);
         let codecs = UserCodecs::nested(module, self.heap.is_stressed(), self.codec_depth);
-        loop {
-            let data = self.read(file, position, window);
-            let data = self.only(data, DECLARED)?;
-            let decoded = BinarySession::new(&Slice(&data), ResourceId(0))
-                .map_err(LunitteError::from)
-                .and_then(|mut session| {
-                    decode_at(
-                        &mut Slice(&data),
-                        &mut session,
-                        &spec,
-                        0,
-                        &module.formats,
-                        &codecs,
-                    )
-                });
-            self.codec_effects(&codecs)?;
-            match decoded {
-                Ok((value, used)) => {
-                    let value = self.convert(&value, ty, Blobs::Memory(&data))?;
-                    if advance && let Obj::Cursor { position, .. } = self.object_mut(cursor)? {
-                        *position += used;
-                    }
-                    return Ok(value);
+        let decoded = self.with_source(file, |host, id| {
+            let mut region = Region {
+                host,
+                base: position,
+            };
+            let mut session = BinarySession::new(&region, id)?;
+            Ok(decode_at(
+                &mut region,
+                &mut session,
+                &spec,
+                0,
+                &module.formats,
+                &codecs,
+            ))
+        });
+        self.codec_effects(&codecs)?;
+        match self.only(decoded, DECLARED)? {
+            Ok((value, used)) => {
+                let value = self.convert(&value, ty, Blobs::Copy(file, position))?;
+                if advance && let Obj::Cursor { position, .. } = self.object_mut(cursor)? {
+                    *position += used;
                 }
-                Err(_) if need.is_none() && window < left && window < MAX_WINDOW => {
-                    window = window.saturating_mul(16).min(MAX_WINDOW).min(left);
-                }
-                Err(e) => {
-                    let fault = Err(self.fault(e));
-                    return self.only(fault, DECLARED);
-                }
+                Ok(value)
+            }
+            Err(e) => {
+                let fault = Err(self.fault(e));
+                self.only(fault, DECLARED)
             }
         }
     }
@@ -739,69 +849,37 @@ impl<'a> Vm<'a> {
         if let Err(e) = registry.register_source(ZIP) {
             return trap(e);
         }
-        let Some(zip) = registry.get("Zip") else {
-            return trap("the ZIP format is missing");
-        };
         let id = self
             .host
             .open(&path, OpenMode::ReadOnly, &self.caps)
             .map_err(|e| self.io(&e))?;
-        let report = BinarySession::new(&*self.host, id)
-            .map_err(LunitteError::from)
-            .and_then(|mut session| inspect_format(self.host, &mut session, zip, &registry));
-        let report = match report {
-            Ok(r) if r.identity.matched || r.structure.ok => r,
-            other => {
-                let _ = self.host.close(id);
-                return Err(match other {
-                    Err(e) => self.fault(e),
-                    Ok(_) => Fault::Raise(self.tag("IoError", "Other")),
-                });
-            }
-        };
         let file = self.heap.alloc(Obj::File(Box::new(FileObj {
             path,
             source: Source::Open(id),
             closed: false,
         })));
-        if !report.structure.ok {
-            let _ = self.host.close(id);
-            return self.raise("IoError", "Other");
-        }
-        let mut entries = Vec::new();
-        if let Some(lunitte_formats::Value::List(items)) = report.structure.fields.get("directory")
-        {
-            for item in items {
-                let number = |v: Option<&lunitte_formats::Value>| match v {
-                    Some(lunitte_formats::Value::Int(n)) => u64::try_from(*n).unwrap_or(0),
-                    _ => 0,
-                };
-                let Some(lunitte_formats::Value::Str(name)) = item.field("name") else {
-                    continue;
-                };
-                if name.ends_with('/') {
-                    continue;
-                }
-                let local = item.field("local");
-                let header = |f: &str| number(local.and_then(|l| l.field(f)));
-                let data =
-                    number(item.field("position")) + 30 + header("name_len") + header("extra_len");
-                let entry = Entry {
-                    archive: file,
-                    method: u16::try_from(number(item.field("compression"))).unwrap_or(u16::MAX),
-                    encrypted: number(item.field("flags").and_then(|f| f.field("encrypted"))) != 0,
-                    position: data,
-                    packed: number(item.field("packed_size")),
-                    size: number(item.field("size")),
-                };
-                let entry = self.alloc(Obj::File(Box::new(FileObj {
-                    path: Rc::from(name.as_str()),
+        let listed = zip_entries(self.host, id, file, &registry);
+        let listed = match listed {
+            Ok(Listing::Entries(listed)) => listed,
+            other => {
+                let _ = self.host.close(id);
+                return Err(match other {
+                    Err(e) => self.fault(e),
+                    Ok(Listing::Broken) => Fault::Raise(self.tag("IoError", "Corrupted")),
+                    Ok(_) => Fault::Raise(self.tag("IoError", "Other")),
+                });
+            }
+        };
+        let entries = listed
+            .into_iter()
+            .map(|(path, entry)| {
+                self.alloc(Obj::File(Box::new(FileObj {
+                    path,
                     source: Source::Entry(Box::new(entry)),
                     closed: false,
-                })));
-                entries.push(entry);
-            }
-        }
+                })))
+            })
+            .collect();
         Ok(self.alloc(Obj::Archive {
             file,
             entries,
@@ -882,7 +960,7 @@ impl<'a> Vm<'a> {
             let entries = self
                 .host
                 .list_dir(&dir, &self.caps)
-                .map_err(|e| Fault::Trap(e.to_string()))?;
+                .map_err(|e| self.io(&e))?;
             for entry in entries {
                 // What a granted directory contains is readable too.
                 self.caps.grant_read(&entry.path);

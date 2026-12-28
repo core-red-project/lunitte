@@ -1,0 +1,9 @@
+class Node { pub let left: Node?; pub let right: Node?; }
+fn make(d: u64) -> Node? { if d == 0 { return None; } return Some(Node { left: make(d - 1), right: make(d - 1) }); }
+fn count(t: Node?) -> u64 {
+    match t {
+        Some(n) -> { return count(n.left) + count(n.right); },
+        None -> { return 1; },
+    }
+}
+fn main() { let mut a: u64 = 0; for i in 0..50 { a = a + count(make(15)); } emit a; }

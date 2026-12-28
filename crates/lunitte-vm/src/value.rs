@@ -149,6 +149,8 @@ pub struct Entry {
     pub position: u64,
     pub packed: u64,
     pub size: u64,
+    /// CRC32 of the uncompressed bytes.
+    pub crc: u32,
 }
 
 #[derive(Debug)]

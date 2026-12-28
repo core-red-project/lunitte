@@ -217,4 +217,28 @@ mod tests {
 
         let _ = fs::remove_file(&temp_path);
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn listing_skips_links_that_leave_the_directory() {
+        let root = std::env::temp_dir().join(format!("lunitte_links_{}", std::process::id()));
+        let inside = root.join("granted");
+        assert!(fs::create_dir_all(&inside).is_ok());
+        assert!(fs::write(root.join("secret"), b"secret").is_ok());
+        assert!(fs::write(inside.join("real"), b"real").is_ok());
+        assert!(std::os::unix::fs::symlink(root.join("secret"), inside.join("file_link")).is_ok());
+        assert!(std::os::unix::fs::symlink(&root, inside.join("dir_link")).is_ok());
+
+        let path = inside.to_string_lossy().into_owned();
+        let mut caps = CapSet::new();
+        caps.grant_read(&path);
+        let listed = NativeHost::new().list_dir(&path, &caps);
+        let _ = fs::remove_dir_all(&root);
+        let names: Vec<String> = listed
+            .unwrap_or_default()
+            .into_iter()
+            .map(|e| e.path)
+            .collect();
+        assert_eq!(names, [format!("{path}/real")]);
+    }
 }

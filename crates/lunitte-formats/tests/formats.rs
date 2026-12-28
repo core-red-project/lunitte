@@ -456,3 +456,17 @@ fn decompression_stops_at_the_limit() {
         Some(ParseError::LimitExceeded.into())
     );
 }
+
+#[test]
+fn a_meta_key_that_fails_keeps_the_rest_of_the_report() {
+    let spec = "format F {
+        layout { count: u8, items: [count]u32le }
+        meta { count: layout.count, first: layout.items[0] }
+    }";
+    let Ok(report) = inspect(spec, "F", vec![0]) else {
+        panic!("a failing key is not a failing inspection");
+    };
+    assert!(report.structure.ok);
+    assert_eq!(report.meta.get("count"), Some(&Value::Int(0)));
+    assert!(report.meta_errors.contains_key("first"));
+}

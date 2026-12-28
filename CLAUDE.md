@@ -7,15 +7,17 @@
 Cargo workspace (`edition = "2024"`, `rust-version = "1.93"`, `unsafe_code = "forbid"`):
 
 - `crates/lunitte-core`: Platform-agnostic core types (`Offset`, `Length`, `ByteCount`), typed errors, capability set, and `HostAdapter` trait.
-- `crates/lunitte-binary`: Platform-agnostic binary engine (`ByteView`, `BinaryCursor`, CRC32 verification, and lazy cached `BinarySession`).
+- `crates/lunitte-binary`: Platform-agnostic binary engine (`ByteView`, CRC32 verification, and lazy cached `BinarySession`).
 - `crates/lunitte-formats`: Declarative Format Registry and 3-layer `inspect` evaluator (`identity`, `structure`, `meta`).
 - `crates/lunitte-host-memory`: In-memory `HostAdapter` for deterministic tests and embedded sandboxes.
 - `crates/lunitte-host-native`: Native OS `HostAdapter` backed by `std::fs`.
-- `crates/lunitte-syntax`: Lexer, tokens, spans, AST, and parser for Lunitte v0.1 syntax.
+- `crates/lunitte-syntax`: Lexer, tokens, spans, AST, parser, and module resolution (one namespace per file, `pub` exports, `lunitte.toml` marks the root).
 - `crates/lunitte-typecheck`: Static type, capability (`cap::read`/`cap::write`), and `!` error-propagation checker.
 - `crates/lunitte-gc`: Generational mark-sweep heap over handles (no `unsafe`).
 - `crates/lunitte-vm`: Bytecode compiler, stack VM and the runtime's native library.
-- `crates/lunitte-cli`: Command-line interface (`lunitte lex`, `lunitte parse`, `lunitte check`, `lunitte run`, `lunitte inspect`, `lunitte --version`).
+- `crates/lunitte-native`: Cranelift backend of `lunitte build`: functions over scalars, bytes, local lists and plain structs become machine code, the rest stays interpreted.
+- `crates/lunitte-rt`: Static library a built program links against. The only crate that may write `unsafe(no_mangle)`, and nothing else unsafe (a test checks it).
+- `crates/lunitte-cli`: Command-line interface (`lunitte lex`, `lunitte parse`, `lunitte check`, `lunitte run`, `lunitte build`, `lunitte inspect`, `lunitte --version`).
 - `bench/`, `scripts/`: PGO training program, Python-twin benchmarks, release build.
 - `examples/`: Programs that must pass `lunitte check`; `audit_pngs`, `list_zip` and `patch_header` also run.
 - `formats/`: Bundled `.lun` format declarations (PNG, ZIP, ELF64).

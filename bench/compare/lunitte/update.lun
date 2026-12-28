@@ -1,0 +1,7 @@
+fn main() {
+    let mut a: []u64 = [];
+    for i in 0..1000 { a.push(0); }
+    let mut i: usize = 0;
+    while i < 1000000 { a[i % 1000] = a[i % 1000] + 1; i = i + 1; }
+    emit a[7];
+}

@@ -3,8 +3,9 @@
 // Each language construct reads best as one `match`.
 #![allow(clippy::too_many_lines)]
 
-use crate::bytecode::{Cast, Function, Module, Op, TypeInfo};
-use crate::value::{I64, IntTy, Value};
+use crate::bytecode::{Cast, Function, Module, Op, Scalar, TypeInfo};
+use crate::value::{I64, IntTy, U8, Value};
+use lunitte_syntax::ast::StructDecl;
 use lunitte_syntax::ast::{
     BinaryOp, Block, Expr, FieldDecl, FnDecl, Item, MatchArm, Program, Receiver, Stmt, TypeExpr,
     UnaryOp,
@@ -118,6 +119,68 @@ fn int_ty(ty: &Type) -> Option<IntTy> {
         Type::Optional(inner) | Type::Ref(_, inner) => int_ty(inner),
         _ => None,
     }
+}
+
+fn scalar(ty: &TypeExpr) -> Option<Scalar> {
+    let TypeExpr::Path(path) = ty else {
+        return None;
+    };
+    match path.as_slice() {
+        [n] if n == "bool" => Some(Scalar::Bool),
+        [n] if matches!(
+            n.as_str(),
+            "u8" | "u16" | "u32" | "u64" | "i8" | "i16" | "i32" | "i64" | "usize"
+        ) =>
+        {
+            Some(Scalar::Int(IntTy::from_name(n)))
+        }
+        _ => None,
+    }
+}
+
+/// The field types of a struct native code can hold in registers.
+fn plain(decl: &StructDecl) -> Option<Vec<Scalar>> {
+    // A register each, so there is a limit.
+    let small = decl.generics.is_empty() && decl.fields.len() <= 16;
+    let fields = decl.fields.iter().map(|f| scalar(&f.ty));
+    fields.collect::<Option<_>>().filter(|_| small)
+}
+
+/// What native code would be handed and give back, if it can hold all of it.
+fn scalar_signature(
+    decl: &FnDecl,
+    owner: Option<&str>,
+    module: &Module,
+) -> Option<(Vec<Scalar>, Scalar)> {
+    let structure = |name: &str| {
+        let id = *module.type_ids.get(name)?;
+        module.types[id as usize].plain.as_ref()?;
+        Some(Scalar::Struct(id))
+    };
+    let value = |ty: &TypeExpr| match ty {
+        TypeExpr::Path(path) if path.len() == 1 && path[0] == "Self" => structure(owner?),
+        TypeExpr::Path(path) => scalar(ty).or_else(|| structure(&path.join("::"))),
+        _ => None,
+    };
+    // Bytes only come in: native code reads the caller's and never changes them.
+    let param = |ty: &TypeExpr| match ty {
+        TypeExpr::Slice(of) if scalar(of) == Some(Scalar::Int(U8)) => Some(Scalar::Bytes),
+        other => value(other),
+    };
+    let ret = match &decl.ret {
+        TypeExpr::Void => Some(Scalar::Void),
+        other => value(other),
+    };
+    let receiver = match decl.receiver {
+        Some(_) => Some(structure(owner?)),
+        None => None,
+    };
+    let params = receiver
+        .into_iter()
+        .chain(decl.params.iter().map(|p| param(&p.ty)))
+        .collect::<Option<_>>()?;
+    let plain = decl.generics.is_empty() && decl.errors.is_empty() && decl.caps.is_empty();
+    plain.then_some((params, ret?))
 }
 
 /// Names that appear under `&` anywhere in `block`.
@@ -264,7 +327,11 @@ pub fn compile(program: &Program, facts: &Facts) -> Result<Module> {
                 c.module.format_names.push(f.name.clone());
                 c.module.formats.register(f.clone());
             }
-            Item::Struct(d) => c.declare_type(&d.name, &d.fields, &[]),
+            Item::Struct(d) => {
+                c.declare_type(&d.name, &d.fields, &[]);
+                let id = c.module.type_ids[&d.name];
+                c.module.types[id as usize].plain = plain(d);
+            }
             Item::Annotation(d) => {
                 c.declare_type(&d.name, &[], &[]);
                 let id = c.module.type_ids[&d.name];
@@ -413,6 +480,7 @@ impl<'p> Compiler<'p> {
             variants: variants.iter().map(|v| Rc::from(*v)).collect(),
             methods: HashMap::new(),
             vtable: Vec::new(),
+            plain: None,
         });
         self.module.type_ids.insert(name.to_owned(), id);
     }
@@ -572,6 +640,8 @@ impl<'p> Compiler<'p> {
             out: Function {
                 name,
                 module: p.module.clone(),
+                scalar: scalar_signature(decl, p.owner.as_deref(), &self.module),
+                receiver: decl.receiver,
                 copies_self: decl.receiver == Some(Receiver::Value),
                 ..Function::default()
             },
@@ -1069,6 +1139,33 @@ impl<'p> Compiler<'p> {
         }
     }
 
+    /// `list[i]` when it names bytes held in a list: they are moved out to be
+    /// changed, or each change would copy them.
+    fn bytes_in_list(&self, place: &'p Expr) -> Option<(&'p Expr, &'p Expr)> {
+        let Expr::Index { target, index } = place else {
+            return None;
+        };
+        let ty = self.facts.ty(place);
+        (is_bytes(ty) && !matches!(ty, Type::Ref(..)) && !is_bytes(self.facts.ty(target)))
+            .then_some((target, index))
+    }
+
+    /// Evaluates a list and an index once, into two temporaries.
+    fn locate(&mut self, list: &'p Expr, index: &'p Expr) -> Result<(u32, u32)> {
+        self.expr(list)?;
+        let list = self.stash();
+        self.expr(index)?;
+        Ok((list, self.stash()))
+    }
+
+    fn put_back(&mut self, list: u32, at: u32, value: u32) {
+        self.emit(Op::Load(list));
+        self.emit(Op::Load(at));
+        self.emit(Op::Take(value));
+        self.emit(Op::SetIndex);
+        self.emit(Op::Pop);
+    }
+
     /// Moves the value in the temporary `source` into the place `target`. A copy
     /// left behind would make the next change to a `[]u8` duplicate it.
     fn store(&mut self, target: &'p Expr, source: u32) -> Result {
@@ -1103,6 +1200,25 @@ impl<'p> Compiler<'p> {
             } => {
                 self.expr(at)?;
                 let at = self.stash();
+                if let Some((container, index)) = self.bytes_in_list(list) {
+                    let (container, inner) = self.locate(container, index)?;
+                    // Fails before the bytes are moved out of their place.
+                    self.emit(Op::Load(container));
+                    self.emit(Op::Load(inner));
+                    self.emit(Op::Index { catch: false });
+                    self.emit(Op::Load(at));
+                    self.emit(Op::Index { catch: false });
+                    self.emit(Op::Pop);
+                    self.emit(Op::Load(container));
+                    self.emit(Op::Load(inner));
+                    self.emit(Op::TakeIndex);
+                    self.emit(Op::Load(at));
+                    self.emit(Op::Take(source));
+                    self.emit(Op::SetIndex);
+                    let changed = self.stash();
+                    self.put_back(container, inner, changed);
+                    return Ok(());
+                }
                 if is_bytes(self.facts.ty(list)) {
                     // Fails before the bytes are moved out of their place.
                     self.expr(list)?;
@@ -1621,6 +1737,18 @@ impl<'p> Compiler<'p> {
             return Ok(());
         }
         let item = self.stash();
+        if let Some((container, index)) = self.bytes_in_list(list) {
+            let (container, at) = self.locate(container, index)?;
+            self.emit(Op::Load(container));
+            self.emit(Op::Load(at));
+            self.emit(Op::TakeIndex);
+            self.emit(Op::Load(item));
+            self.emit(Op::Push);
+            let grown = self.stash();
+            self.put_back(container, at, grown);
+            self.constant(Value::Void);
+            return Ok(());
+        }
         self.take(list)?;
         self.emit(Op::Load(item));
         self.emit(Op::Push);

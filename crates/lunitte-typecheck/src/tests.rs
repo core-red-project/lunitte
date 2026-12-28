@@ -338,3 +338,30 @@ fn inference_cases_the_compiler_depends_on() {
              match g() { Ok(_) -> {}, Err(e) -> return Err(e), } }",
     );
 }
+
+#[test]
+fn an_annotation_number_must_fit_its_type() {
+    let tokens = lunitte_syntax::lex("annotation v(x: u8); @v(300) struct S { a: u8 }")
+        .unwrap_or_else(|e| panic!("{e}"));
+    let program = lunitte_syntax::parse(&tokens).unwrap_or_else(|e| panic!("{e}"));
+    let errors = format!("{:?}", crate::analyze(&program).err());
+    assert!(errors.contains("wrong arguments for `@v`"), "{errors}");
+}
+
+/// A literal that reaches a name is an `i64`: left open, it would pass for a
+/// `u64` and skip the checks of one.
+#[test]
+fn a_name_holds_one_integer_width() {
+    let f = "fn f(n: u64) {}";
+    for body in [
+        "for i in 0..1 { f(i); }",
+        "for x in [0] { f(x); }",
+        "let a = [0]; f(a[0]);",
+        "let o = Some(0); match o { Some(v) -> { f(v); }, None -> {}, }",
+    ] {
+        rejects(&format!("{f} fn g() {{ {body} }}"), "i64");
+    }
+    rejects("fn g() { for i in 0..1 { let s: str = i; } }", "str");
+    accepts(&format!("{f} fn g() {{ for i: u64 in 0..1 {{ f(i); }} }}"));
+    accepts(&format!("{f} fn g(n: u64) {{ for i in 0..n {{ f(i); }} }}"));
+}

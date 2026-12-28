@@ -118,7 +118,7 @@ fn find_pngs(dir_path: Path) -> void ! IoError
     let dir = try Directory::open(dir_path);
     defer dir.close();
 
-    for file: File in dir.walk() {
+    for file: File in try dir.walk() {
         if file.matches(Png) {
             emit file.path();
         }
