@@ -19,3 +19,6 @@ Thumbs.db
 *.tmp
 *.bak
 dist/
+
+# Animoria cache & staged cleanup
+.animoria/

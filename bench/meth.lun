@@ -1,0 +1,3 @@
+open class Shape { pub let k: u64; pub open fn area(&self, i: u64) -> u64 { return self.k + i; } }
+class Sq extends Shape { @override pub fn area(&self, i: u64) -> u64 { return self.k * 2 + i; } }
+fn main() { let mut s: u64 = 0; let a = Sq { k: 3 }; for i in 0..3000000 { s = s + a.area(i); } emit s; }

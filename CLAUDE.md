@@ -13,7 +13,11 @@ Cargo workspace (`edition = "2024"`, `rust-version = "1.93"`, `unsafe_code = "fo
 - `crates/lunitte-host-native`: Native OS `HostAdapter` backed by `std::fs`.
 - `crates/lunitte-syntax`: Lexer, tokens, spans, AST, and parser for Lunitte v0.1 syntax.
 - `crates/lunitte-typecheck`: Static type, capability (`cap::read`/`cap::write`), and `!` error-propagation checker.
-- `crates/lunitte-cli`: Command-line interface (`lunitte lex`, `lunitte parse`, `lunitte check`, `lunitte inspect`, `lunitte --version`).
+- `crates/lunitte-gc`: Generational mark-sweep heap over handles (no `unsafe`).
+- `crates/lunitte-vm`: Bytecode compiler, stack VM and the runtime's native library.
+- `crates/lunitte-cli`: Command-line interface (`lunitte lex`, `lunitte parse`, `lunitte check`, `lunitte run`, `lunitte inspect`, `lunitte --version`).
+- `bench/`, `scripts/`: PGO training program, Python-twin benchmarks, release build.
+- `examples/`: Programs that must pass `lunitte check`; `audit_pngs`, `list_zip` and `patch_header` also run.
 - `formats/`: Bundled `.lun` format declarations (PNG, ZIP, ELF64).
 - `spec/`: Language, binary model, and runtime specifications.
 - `docs/ROADMAP.md`: MVP phases and acceptance criteria.
@@ -23,6 +27,7 @@ Cargo workspace (`edition = "2024"`, `rust-version = "1.93"`, `unsafe_code = "fo
 - `just check`: Run `format-check`, `lint` (`clippy -D warnings`), `typecheck`, and `test`.
 - `just test`: Run workspace tests.
 - `just format`: Format all Rust code.
+- `just release` / `just bench`: profile-guided build; compare it with CPython.
 - `just dev`: Lex `example.txt` via `lunitte-cli`.
 
 ## Architectural Rules

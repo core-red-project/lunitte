@@ -1,0 +1,346 @@
+//! Semantic types and the declaration table they refer to.
+
+use lunitte_syntax::ast::{Expr, Receiver, Visibility};
+use std::collections::BTreeMap;
+use std::fmt;
+use std::rc::Rc;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Type {
+    Void,
+    Bool,
+    Str,
+    /// `None` is an integer literal that has not picked a width.
+    Int(Option<&'static str>),
+    Float(Option<&'static str>),
+    Named(String, Vec<Type>),
+    Param(String),
+    Array(Box<Type>),
+    Slice(Box<Type>),
+    Optional(Box<Type>),
+    Ref(bool, Box<Type>),
+    Tuple(Vec<Type>),
+    /// A struct produced by a `format` layout.
+    Record(Rc<Vec<(String, Type)>>),
+    /// A call that can fail and has not been handled yet.
+    Fallible(Box<Type>, Vec<String>),
+    /// The caught error of a call that fails with more than one enum.
+    ErrorSet(Vec<String>),
+    /// Follows a reported error, so it is compatible with everything.
+    Unknown,
+}
+
+pub const INTS: [&str; 14] = [
+    "u8",
+    "u16",
+    "u32",
+    "u64",
+    "u128",
+    "i8",
+    "i16",
+    "i32",
+    "i64",
+    "i128",
+    "usize",
+    "Offset",
+    "Length",
+    "ByteCount",
+];
+/// `f128` is stored exactly but has no arithmetic: convert it with `as f64`.
+pub const FLOATS: [&str; 3] = ["f32", "f64", "f128"];
+
+impl Type {
+    #[must_use]
+    pub fn named(name: &str) -> Self {
+        Self::Named(name.to_owned(), Vec::new())
+    }
+
+    /// Looks through `&` and `&mut`.
+    #[must_use]
+    pub fn peeled(&self) -> &Self {
+        match self {
+            Self::Ref(_, inner) => inner.peeled(),
+            other => other,
+        }
+    }
+
+    /// Whether some part of the type could not be determined.
+    pub fn is_partial(&self) -> bool {
+        match self {
+            Self::Unknown => true,
+            Self::Named(_, ts) | Self::Tuple(ts) => ts.iter().any(Self::is_partial),
+            Self::Array(t) | Self::Slice(t) | Self::Optional(t) | Self::Ref(_, t) => t.is_partial(),
+            _ => false,
+        }
+    }
+
+    #[must_use]
+    pub fn is_numeric(&self) -> bool {
+        matches!(self.peeled(), Self::Int(_) | Self::Float(_))
+    }
+
+    /// Replaces generic parameters by their arguments.
+    #[must_use]
+    pub fn substitute(&self, map: &BTreeMap<String, Type>) -> Type {
+        let sub = |t: &Type| Box::new(t.substitute(map));
+        let all = |ts: &[Type]| ts.iter().map(|t| t.substitute(map)).collect();
+        match self {
+            Self::Param(name) => map.get(name).cloned().unwrap_or_else(|| self.clone()),
+            Self::Named(name, args) => Self::Named(name.clone(), all(args)),
+            Self::Array(t) => Self::Array(sub(t)),
+            Self::Slice(t) => Self::Slice(sub(t)),
+            Self::Optional(t) => Self::Optional(sub(t)),
+            Self::Ref(m, t) => Self::Ref(*m, sub(t)),
+            Self::Tuple(ts) => Self::Tuple(all(ts)),
+            Self::Fallible(t, e) => Self::Fallible(sub(t), e.clone()),
+            other => other.clone(),
+        }
+    }
+}
+
+impl fmt::Display for Type {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let list = |ts: &[Type]| {
+            ts.iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        match self {
+            Self::Void => f.write_str("void"),
+            Self::Bool => f.write_str("bool"),
+            Self::Str => f.write_str("str"),
+            Self::Int(n) => f.write_str(n.unwrap_or("integer")),
+            Self::Float(n) => f.write_str(n.unwrap_or("float")),
+            Self::Named(n, a) if a.is_empty() => f.write_str(n),
+            Self::Named(n, a) => write!(f, "{n}<{}>", list(a)),
+            Self::Param(n) => f.write_str(n),
+            Self::Array(t) => write!(f, "[_]{t}"),
+            Self::Slice(t) => write!(f, "[]{t}"),
+            Self::Optional(t) => write!(f, "{t}?"),
+            Self::Ref(true, t) => write!(f, "&mut {t}"),
+            Self::Ref(false, t) => write!(f, "&{t}"),
+            Self::Tuple(ts) => write!(f, "({})", list(ts)),
+            Self::Record(_) => f.write_str("format record"),
+            Self::Fallible(t, e) => write!(f, "{t} ! {}", e.join(", ")),
+            Self::ErrorSet(e) => write!(f, "{}", e.join(" | ")),
+            Self::Unknown => f.write_str("?"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DefKind {
+    Struct,
+    Class,
+    Enum,
+    Interface,
+}
+
+#[derive(Debug, Clone)]
+pub struct Field {
+    pub name: String,
+    pub ty: Type,
+    pub visibility: Visibility,
+    pub mutable: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct Sig {
+    pub generics: Vec<(String, Vec<Type>)>,
+    pub receiver: Option<Receiver>,
+    pub params: Vec<(String, Type)>,
+    pub ret: Type,
+    pub errors: Vec<String>,
+    /// `(is_write, target)` pairs from the `with` clause.
+    pub caps: Vec<(bool, Expr)>,
+    pub visibility: Visibility,
+    pub open: bool,
+    pub is_abstract: bool,
+    pub has_body: bool,
+    /// The type that declares the method, empty for free functions.
+    pub owner: String,
+}
+
+impl Sig {
+    pub fn result(&self, ret: Type) -> Type {
+        if self.errors.is_empty() {
+            ret
+        } else {
+            Type::Fallible(Box::new(ret), self.errors.clone())
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Def {
+    pub kind: DefKind,
+    pub generics: Vec<(String, Vec<Type>)>,
+    pub fields: Vec<Field>,
+    pub methods: BTreeMap<String, Sig>,
+    pub variants: Vec<(String, Vec<Type>)>,
+    pub open: bool,
+    pub is_abstract: bool,
+    pub base: Option<Type>,
+    /// Implemented interfaces, or extended ones for an interface.
+    pub interfaces: Vec<Type>,
+    pub prelude: bool,
+}
+
+impl Def {
+    pub fn new(kind: DefKind, prelude: bool) -> Self {
+        Self {
+            kind,
+            generics: Vec::new(),
+            fields: Vec::new(),
+            methods: BTreeMap::new(),
+            variants: Vec::new(),
+            open: false,
+            is_abstract: false,
+            base: None,
+            interfaces: Vec::new(),
+            prelude,
+        }
+    }
+
+    pub fn bindings(&self, args: &[Type]) -> BTreeMap<String, Type> {
+        self.generics
+            .iter()
+            .map(|(n, _)| n.clone())
+            .zip(args.iter().cloned())
+            .collect()
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct Table {
+    pub defs: BTreeMap<String, Def>,
+    pub fns: BTreeMap<String, Sig>,
+    pub formats: BTreeMap<String, Type>,
+    pub annotations: BTreeMap<String, Vec<Type>>,
+}
+
+impl Table {
+    /// The class and its bases, or the type alone, with generics applied.
+    pub fn chain(&self, ty: &Type) -> Vec<(String, Vec<Type>)> {
+        let mut out: Vec<(String, Vec<Type>)> = Vec::new();
+        let mut next = Some(ty.clone());
+        while let Some(Type::Named(name, args)) = next {
+            if out.iter().any(|(n, _)| *n == name) {
+                break;
+            }
+            let Some(def) = self.defs.get(&name) else {
+                break;
+            };
+            next = def
+                .base
+                .as_ref()
+                .map(|b| b.substitute(&def.bindings(&args)));
+            out.push((name, args));
+        }
+        out
+    }
+
+    /// Every type `ty` can stand in for, including itself.
+    pub fn supertypes(&self, ty: &Type) -> Vec<Type> {
+        let mut out = vec![ty.clone()];
+        let mut i = 0;
+        while i < out.len() {
+            if let Type::Named(name, args) = out[i].clone()
+                && let Some(def) = self.defs.get(&name)
+            {
+                let map = def.bindings(&args);
+                for parent in def.base.iter().chain(&def.interfaces) {
+                    let parent = parent.substitute(&map);
+                    if !out.contains(&parent) {
+                        out.push(parent);
+                    }
+                }
+            }
+            i += 1;
+        }
+        out
+    }
+
+    pub fn field(&self, ty: &Type, name: &str) -> Option<(String, Field)> {
+        for (owner, args) in self.chain(ty) {
+            let def = self.defs.get(&owner)?;
+            if let Some(field) = def.fields.iter().find(|f| f.name == name) {
+                let mut field = field.clone();
+                field.ty = field.ty.substitute(&def.bindings(&args));
+                return Some((owner, field));
+            }
+        }
+        None
+    }
+
+    /// Own and inherited methods first, then interface defaults.
+    pub fn method(&self, ty: &Type, name: &str) -> Option<Sig> {
+        let classes = self.chain(ty).len();
+        for (i, parent) in self.supertypes_ordered(ty).into_iter().enumerate() {
+            let Type::Named(owner, args) = parent else {
+                continue;
+            };
+            let Some(def) = self.defs.get(&owner) else {
+                continue;
+            };
+            if let Some(sig) = def.methods.get(name) {
+                let mut map = def.bindings(&args);
+                if i >= classes {
+                    map.insert("Self".to_owned(), ty.clone());
+                }
+                let mut sig = sig.clone();
+                sig.ret = sig.ret.substitute(&map);
+                for param in &mut sig.params {
+                    param.1 = param.1.substitute(&map);
+                }
+                return Some(sig);
+            }
+        }
+        None
+    }
+
+    fn supertypes_ordered(&self, ty: &Type) -> Vec<Type> {
+        let chain: Vec<Type> = self
+            .chain(ty)
+            .into_iter()
+            .map(|(n, a)| Type::Named(n, a))
+            .collect();
+        let mut rest = self.supertypes(ty);
+        rest.retain(|t| !chain.contains(t));
+        chain.into_iter().chain(rest).collect()
+    }
+
+    pub fn assignable(&self, from: &Type, to: &Type) -> bool {
+        use Type as T;
+        // Classes and interfaces are references already, so `&File` is `File`.
+        let normal = |t: &Type| match t {
+            T::Ref(_, inner)
+                if matches!(&**inner, T::Named(n, _) if self.defs.get(n)
+                    .is_some_and(|d| matches!(d.kind, DefKind::Class | DefKind::Interface))) =>
+            {
+                (**inner).clone()
+            }
+            other => other.clone(),
+        };
+        let (from, to) = (normal(from), normal(to));
+        match (&from, &to) {
+            (T::Unknown, _)
+            | (_, T::Unknown)
+            | (T::Int(None), T::Int(_))
+            | (T::Float(None), T::Float(_)) => true,
+            (T::Optional(f), T::Optional(t)) => self.assignable(f, t),
+            (_, T::Optional(t)) => self.assignable(&from, t),
+            (T::Array(f) | T::Slice(f), T::Slice(t)) | (T::Array(f), T::Array(t)) => {
+                self.assignable(f, t) && self.assignable(t, f)
+            }
+            (T::Ref(fm, f), T::Ref(tm, t)) => (*fm || !*tm) && self.assignable(f, t),
+            (T::Ref(_, f), _) => self.assignable(f, &to),
+            (T::Tuple(f), T::Tuple(t)) => {
+                f.len() == t.len() && f.iter().zip(t).all(|(f, t)| self.assignable(f, t))
+            }
+            (T::Named(..), T::Named(..)) => self.supertypes(&from).contains(&to),
+            _ => from == to,
+        }
+    }
+}

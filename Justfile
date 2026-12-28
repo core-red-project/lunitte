@@ -7,7 +7,7 @@ default:
 
 # Bootstrap toolchain components and install the git hooks
 install:
-    rustup component add rustfmt clippy
+    rustup component add rustfmt clippy llvm-tools
 
 # Run CLI against the syntax baseline example
 dev:
@@ -16,6 +16,14 @@ dev:
 # Produce build artifacts for all workspace crates
 build:
     cargo build --workspace
+
+# Optimized binary (profile-guided); this is the one to ship and to measure
+release:
+    ./scripts/release.sh
+
+# Compare the release binary with CPython
+bench: release
+    ./scripts/bench.sh
 
 # Run complete test suite across all workspace crates
 test:

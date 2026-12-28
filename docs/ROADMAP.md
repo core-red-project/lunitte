@@ -7,9 +7,9 @@ The MVP is all of the phases below, tooling included.
 |---|---|---|
 | 0 | Git, README, exit codes, unsupported constructs fail loudly | Done |
 | 1 | Complete format engine, validated on PNG, ZIP, ELF | Done |
-| 2 | Type system: explicit signatures, local inference, `format` as a type, interfaces, implementations, `@annotations`; decide on OOP | Next |
-| 3 | `lunitte run`: bytecode VM, diagnostics with line and column | |
-| 4 | Safe writes: temporary file plus rename | |
+| 2 | Type system and `format` design: [language](../spec/LANGUAGE_SPEC.md) §6–7, [binary model](../spec/BINARY_MODEL.md) §5–6, [runtime](../spec/RUNTIME_SPEC.md) §5 | Done |
+| 3 | `lunitte run`: bytecode VM, garbage collector, diagnostics with line and column | Done |
+| 4 | `format` writing and editing, through a temporary file plus rename | |
 | 5 | Formatter | |
 | 6 | Language server | |
 | 7 | WASM host | |
@@ -19,11 +19,24 @@ Formatter and language server come after the syntax of phase 2 settles.
 
 ## MVP acceptance
 
-- Three programs run: audit a folder of PNGs, list a ZIP, patch a header safely.
-- A 1 GB file is processed with under 50 MB of memory.
+- Three programs run: [audit a folder of PNGs](../examples/audit_pngs.lun),
+  [list a ZIP](../examples/list_zip.lun),
+  [patch a header safely](../examples/patch_header.lun). Done.
+- A 1 GB file is processed with under 50 MB of memory. Done: 3 MB hashing it in
+  64 KiB chunks, 19 MB auditing a 1 GB PNG with 64 KiB chunks.
 
 ## Open items
 
-- Memory grows with the number of parsed items (every value is retained): a
+- Speed: Lunitte is a bytecode interpreter. With `just release` it is on a par
+  with CPython 3.15 or ahead on the programs in `bench/` (CPU seconds, Apple
+  silicon; `fib`, `meth`, `arr` and `bytes` are within timer noise, `loop` and
+  `obj` faster). It is far behind compiled code: reaching that needs native code
+  generation. A plain `cargo build --release` is slower still.
+- A user codec has no time or memory limit of its own, and `inspect` runs the
+  codecs of the spec it is given. They cannot touch files.
+- `Codec::encode` is checked but not called until phase 4.
+- One decompressed ZIP entry is cached: reading two in turns repeats the work.
+- Phase 4: rejecting a `format` that cannot be written back.
+- Phase 8: `use` only imports from `std` until then.
+- `inspect` memory grows with the number of parsed items (every value is retained): a
   1 GB PNG peaks near 13 MB with 64 KiB chunks and 69 MB with 8 KiB chunks.
-- `@` marks binary offsets today; annotations in phase 2 must not collide with it.

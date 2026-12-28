@@ -1,0 +1,50 @@
+// ISO base media: MP4, M4A, MOV, HEIC. A box holds bytes or more boxes.
+format Boxes {
+    layout {
+        items: repeat struct {
+            size: u32be,
+            kind: fourcc,
+            // 1 means a 64-bit size follows; 0 means "to the end".
+            total: match size {
+                1 -> struct { n: u64be, header: value 16 },
+                0 -> struct { n: value remaining + 8, header: value 8 },
+                _ -> struct { n: value size, header: value 8 },
+            },
+            body: match kind {
+                b"moov" -> [total.n - total.header]u8 via Boxes,
+                b"trak" -> [total.n - total.header]u8 via Boxes,
+                b"mdia" -> [total.n - total.header]u8 via Boxes,
+                b"minf" -> [total.n - total.header]u8 via Boxes,
+                b"stbl" -> [total.n - total.header]u8 via Boxes,
+                _ -> [total.n - total.header]u8,
+            },
+        } until end,
+    }
+}
+
+format Mp4 {
+    mime: "video/mp4",
+    ext:  ["mp4", "m4a", "m4v", "mov", "heic"],
+
+    sig @4 { b"ftyp" }
+
+    layout @0 {
+        boxes: repeat struct {
+            size: u32be,
+            kind: fourcc,
+            total: match size {
+                1 -> struct { n: u64be, header: value 16 },
+                0 -> struct { n: value remaining + 8, header: value 8 },
+                _ -> struct { n: value size, header: value 8 },
+            },
+            body: match kind {
+                b"moov" -> [total.n - total.header]u8 via Boxes,
+                _ -> [total.n - total.header]u8,
+            },
+        } until end,
+    }
+
+    meta {
+        boxes: len(layout.boxes),
+    }
+}

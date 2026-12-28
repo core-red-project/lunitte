@@ -1,9 +1,10 @@
 //! Evaluates `sig`, `layout`, `verify`, and `meta` blocks over a lazy `BinarySession`.
 
+use crate::registry::FormatRegistry;
 use lunitte_binary::{BinarySession, Crc32, PAGE_SIZE};
 use lunitte_core::{
     BoundsError, ByteCount, Endianness, HostAdapter, Length, LunitteError, Offset, ParseError,
-    PrimitiveType,
+    PrimitiveType, TextEncoding,
 };
 use lunitte_syntax::ast::{BinaryOp, Expr, FieldSpec, FormatDecl, LayoutField, TypeExpr};
 use std::collections::{BTreeMap, BTreeSet};
@@ -13,20 +14,28 @@ use std::sync::Arc;
 const INLINE_BYTES: u64 = 256;
 // shortcut: every parsed value is kept in memory; a lazy report would lift this cap.
 const MAX_VALUES: usize = 4_000_000;
+/// Bounds recursion driven by the file's contents.
+const MAX_DEPTH: usize = 64;
+/// Total output of `via Deflate`/`via Zlib`, against decompression bombs.
+const MAX_DECOMPRESSED: usize = 256 * 1024 * 1024;
 
 /// Runtime value produced while evaluating `layout` and `meta`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Value {
     Int(i128),
+    /// A `u128` too large for `Int`.
+    Wide(u128),
     /// IEEE-754 bits of an `f64`.
     Float(u64),
-    Bytes(Vec<u8>),
+    /// IEEE-754 bits of a binary128. Holds `f80` and `f128` without loss.
+    Quad(u128),
+    Bytes(Arc<Vec<u8>>),
     /// A large byte region that was not loaded.
     Blob {
         offset: u64,
         len: u64,
     },
-    Str(String),
+    Str(Arc<String>),
     Bool(bool),
     Struct(Vec<(Arc<str>, Self)>),
     List(Vec<Self>),
@@ -82,6 +91,38 @@ pub fn inspect_format(
     host: &mut dyn HostAdapter,
     session: &mut BinarySession,
     format: &FormatDecl,
+    registry: &FormatRegistry,
+) -> Result<InspectReport, LunitteError> {
+    inspect_with(host, session, format, registry, &NoCodecs)
+}
+
+/// Decoders written by the user, for `[n]u8 via Name`.
+pub trait Codecs {
+    fn has(&self, name: &str) -> bool;
+    /// Must consume all of `input`.
+    fn decode(&self, name: &str, input: &[u8]) -> Result<Value, LunitteError>;
+}
+
+/// Only the built-in codecs.
+pub struct NoCodecs;
+
+impl Codecs for NoCodecs {
+    fn has(&self, _: &str) -> bool {
+        false
+    }
+
+    fn decode(&self, name: &str, _: &[u8]) -> Result<Value, LunitteError> {
+        Err(spec_error(format!("unknown codec `{name}`")))
+    }
+}
+
+/// [`inspect_format`] for specs that use codecs of their own.
+pub fn inspect_with(
+    host: &mut dyn HostAdapter,
+    session: &mut BinarySession,
+    format: &FormatDecl,
+    registry: &FormatRegistry,
+    codecs: &dyn Codecs,
 ) -> Result<InspectReport, LunitteError> {
     let size = session.size();
     let mut eval = Evaluator {
@@ -93,16 +134,22 @@ pub fn inspect_format(
         names: BTreeSet::new(),
         values: 0,
         path: Vec::new(),
+        registry,
+        codecs,
+        starts: vec![0],
+        decompressed: 0,
     };
 
     let identity = eval.identity(format)?;
     let outcome = match &format.layout {
         Some(layout) => {
             eval.pos = const_offset(layout.offset.as_ref())?;
+            eval.starts = vec![eval.pos];
             eval.fields(&layout.fields, false)
         }
         None => Ok(()),
     };
+    let outcome = outcome.and_then(|()| eval.require_all(&format.require));
     let error = match outcome {
         Ok(()) => None,
         Err(err @ (LunitteError::Io(_) | LunitteError::Spec(_))) => return Err(err),
@@ -110,16 +157,27 @@ pub fn inspect_format(
     };
     let failed_at = error.as_ref().map(|_| eval.path.join("."));
     let fields = eval.scopes.swap_remove(0);
+    // When `meta` runs, the fields are lent to it as `layout`.
+    let (fields, unevaluated) = if error.is_none() {
+        (fields, Vec::new())
+    } else {
+        (Vec::new(), fields)
+    };
 
     let mut meta = BTreeMap::new();
     if error.is_none() {
-        eval.scopes = vec![vec![(Arc::from("layout"), Value::Struct(fields.clone()))]];
+        // Moved, not cloned: large files have large value trees.
+        eval.scopes = vec![vec![(Arc::from("layout"), Value::Struct(fields))]];
         eval.limit = size.0;
         for (key, expr) in &format.meta {
             let value = eval.expr(expr)?;
             meta.insert(key.clone(), value);
         }
     }
+    let fields = match eval.scopes.pop().and_then(|mut s| s.pop()) {
+        Some((_, Value::Struct(fields))) if error.is_none() => fields,
+        _ => unevaluated,
+    };
     eval.session.ensure_unchanged(&*eval.host)?;
 
     Ok(InspectReport {
@@ -136,6 +194,34 @@ pub fn inspect_format(
         },
         meta,
     })
+}
+
+/// Decodes one field starting at `offset`, returning it with where it ends.
+pub fn decode_at(
+    host: &mut dyn HostAdapter,
+    session: &mut BinarySession,
+    spec: &FieldSpec,
+    offset: u64,
+    registry: &FormatRegistry,
+    codecs: &dyn Codecs,
+) -> Result<(Value, u64), LunitteError> {
+    let limit = session.size().0;
+    let mut eval = Evaluator {
+        host,
+        session,
+        pos: offset,
+        limit,
+        scopes: vec![Vec::new()],
+        names: BTreeSet::new(),
+        values: 0,
+        path: Vec::new(),
+        registry,
+        codecs,
+        starts: vec![offset],
+        decompressed: 0,
+    };
+    let value = eval.spec(spec)?;
+    Ok((value, eval.pos))
 }
 
 fn spec_error(message: impl Into<String>) -> LunitteError {
@@ -164,6 +250,11 @@ struct Evaluator<'a> {
     names: BTreeSet<Arc<str>>,
     values: usize,
     path: Vec<Arc<str>>,
+    registry: &'a FormatRegistry,
+    codecs: &'a dyn Codecs,
+    /// Start offset of each struct being built, for `self`.
+    starts: Vec<u64>,
+    decompressed: usize,
 }
 
 impl Evaluator<'_> {
@@ -251,10 +342,9 @@ impl Evaluator<'_> {
 
             let resume = match &field.offset {
                 Some(expr) => {
-                    let target = self.integer(expr)?;
                     let resume = (self.pos, self.limit);
-                    self.pos = target;
                     self.limit = self.session.size().0;
+                    self.pos = self.integer(expr)?;
                     Some(resume)
                 }
                 None => None,
@@ -277,7 +367,10 @@ impl Evaluator<'_> {
                 if !self.equal(&value, &expected)? {
                     return Err(match (expected, value) {
                         (Value::Bytes(expected), Value::Bytes(actual)) => {
-                            ParseError::UnexpectedTag { expected, actual }
+                            ParseError::UnexpectedTag {
+                                expected: expected.to_vec(),
+                                actual: actual.to_vec(),
+                            }
                         }
                         _ => ParseError::ConstraintFailed,
                     }
@@ -291,7 +384,65 @@ impl Evaluator<'_> {
             spans.push((field.name.as_str(), start, end));
             self.path.pop();
         }
-        self.verify(fields, &spans)
+        self.verify(fields, &spans)?;
+        self.derived(fields)
+    }
+
+    /// `derive` runs after the struct, so it may refer to later fields.
+    fn derived(&mut self, fields: &[LayoutField]) -> Result<(), LunitteError> {
+        for field in fields {
+            let Some(expr) = &field.derive else {
+                continue;
+            };
+            let name = self.intern(&field.name);
+            self.path.push(name);
+            let expected = self.expr(expr)?;
+            let actual = self.expr(&Expr::Ident(field.name.clone()))?;
+            if !self.equal(&actual, &expected)? {
+                return Err(ParseError::ConstraintFailed.into());
+            }
+            self.path.pop();
+        }
+        Ok(())
+    }
+
+    /// `require` conditions see `layout`, like `meta`.
+    fn require_all(&mut self, conditions: &[Expr]) -> Result<(), LunitteError> {
+        if conditions.is_empty() {
+            return Ok(());
+        }
+        let fields = self.scopes.pop().unwrap_or_default();
+        let fields: BTreeMap<String, Value> = fields
+            .into_iter()
+            .map(|(n, v)| (n.to_string(), v))
+            .collect();
+        let layout = Value::Struct(
+            fields
+                .iter()
+                .map(|(n, v)| (self.intern(n), v.clone()))
+                .collect(),
+        );
+        self.scopes.push(vec![(Arc::from("layout"), layout)]);
+        let mut outcome = Ok(());
+        for condition in conditions {
+            match self.expr(condition) {
+                Ok(Value::Bool(true)) => continue,
+                Ok(Value::Bool(false)) => {
+                    self.path = vec![Arc::from("require")];
+                    outcome = Err(ParseError::ConstraintFailed.into());
+                }
+                Ok(_) => outcome = Err(spec_error("`require` takes comparisons")),
+                Err(err) => outcome = Err(err),
+            }
+            break;
+        }
+        self.scopes = vec![
+            fields
+                .into_iter()
+                .map(|(n, v)| (self.intern(&n), v))
+                .collect(),
+        ];
+        outcome
     }
 
     /// Checksums run after the whole struct, so they may cover later fields.
@@ -352,62 +503,217 @@ impl Evaluator<'_> {
     }
 
     fn structure(&mut self, fields: &[LayoutField], chunk: bool) -> Result<Value, LunitteError> {
+        if self.starts.len() > MAX_DEPTH {
+            return Err(ParseError::LimitExceeded.into());
+        }
+        self.starts.push(self.pos);
         self.scopes.push(Vec::with_capacity(fields.len()));
         // On error the scope is left behind; only the outermost one is reported.
         self.fields(fields, chunk)?;
+        self.starts.pop();
         Ok(Value::Struct(self.scopes.pop().unwrap_or_default()))
+    }
+
+    /// The layout of another format, placed here.
+    fn nested(&mut self, name: &str) -> Result<Value, LunitteError> {
+        let registry = self.registry;
+        let layout = registry
+            .get(name)
+            .and_then(|f| f.layout.as_ref())
+            .ok_or_else(|| spec_error(format!("unknown layout type `{name}`")))?;
+        self.structure(&layout.fields, false)
     }
 
     fn spec(&mut self, spec: &FieldSpec) -> Result<Value, LunitteError> {
         match spec {
             FieldSpec::Struct { fields } => self.structure(fields, false),
             FieldSpec::Chunk { fields, .. } => self.structure(fields, true),
-            FieldSpec::Typed { ty, .. } => self.primitive(ty),
-            FieldSpec::Array { len, elem } => {
-                let len = self.integer(len)?;
-                if matches!(&**elem, FieldSpec::Typed { ty, verify: None } if is_u8(ty)) {
-                    return self.bytes(len);
+            FieldSpec::Typed { ty, .. } => match ty {
+                TypeExpr::Path(p) if p.len() == 1 && PrimitiveType::from_name(&p[0]).is_none() => {
+                    self.nested(&p[0])
                 }
-                let mut items = Vec::new();
-                for _ in 0..len {
-                    let before = self.pos;
-                    self.count()?;
-                    items.push(self.spec(elem)?);
-                    if self.pos == before {
-                        return Err(ParseError::NoProgress.into());
+                _ => self.primitive(ty),
+            },
+            FieldSpec::Bits { lsb_first, fields } => self.bits(*lsb_first, fields),
+            FieldSpec::Match { on, arms } => {
+                let value = self.expr(on)?;
+                for (pattern, arm) in arms {
+                    let hit = match pattern {
+                        Some(pattern) => {
+                            let pattern = self.expr(pattern)?;
+                            self.equal(&value, &pattern)?
+                        }
+                        None => true,
+                    };
+                    if hit {
+                        return self.spec(arm);
                     }
                 }
-                Ok(Value::List(items))
+                Err(ParseError::ConstraintFailed.into())
             }
+            FieldSpec::Via { input, codec } => self.via(input, codec),
+            FieldSpec::Value(expr) => self.expr(expr),
+            FieldSpec::Array { len, elem } => self.array(len, elem),
             FieldSpec::Repeat {
                 inner,
                 binding,
                 until,
-            } => {
-                let chunk_binding = match &**inner {
-                    FieldSpec::Chunk { binding, .. } => binding.as_deref(),
-                    _ => None,
-                };
-                let name = binding.as_deref().or(chunk_binding).unwrap_or("current");
-                let name = self.intern(name);
-                let mut items = Vec::new();
-                loop {
-                    let before = self.pos;
-                    self.count()?;
-                    let item = self.spec(inner)?;
-                    self.scopes.push(vec![(Arc::clone(&name), item)]);
-                    let done = self.expr(until)?;
-                    items.extend(self.scopes.pop().into_iter().flatten().map(|(_, v)| v));
-                    match done {
-                        Value::Bool(true) => break,
-                        Value::Bool(false) if self.pos > before => {}
-                        Value::Bool(false) => return Err(ParseError::NoProgress.into()),
-                        _ => return Err(spec_error("`until` must be a comparison")),
-                    }
-                }
-                Ok(Value::List(items))
+            } => self.repeat(inner, binding.as_deref(), until),
+        }
+    }
+
+    fn array(&mut self, len: &Expr, elem: &FieldSpec) -> Result<Value, LunitteError> {
+        let len = self.integer(len)?;
+        if let FieldSpec::Typed { ty, verify: None } = elem {
+            if is_u8(ty) {
+                return self.bytes(len);
+            }
+            if let Some(PrimitiveType::Text(encoding, false)) = named(ty) {
+                let raw = self.load(len)?;
+                return decode_text(encoding, raw);
             }
         }
+        let mut items = Vec::new();
+        for _ in 0..len {
+            let before = self.pos;
+            self.count()?;
+            items.push(self.spec(elem)?);
+            if self.pos == before {
+                return Err(ParseError::NoProgress.into());
+            }
+        }
+        Ok(Value::List(items))
+    }
+
+    fn repeat(
+        &mut self,
+        inner: &FieldSpec,
+        binding: Option<&str>,
+        until: &Expr,
+    ) -> Result<Value, LunitteError> {
+        let chunk_binding = match inner {
+            FieldSpec::Chunk { binding, .. } => binding.as_deref(),
+            _ => None,
+        };
+        let name = binding.or(chunk_binding).unwrap_or("current");
+        let name = self.intern(name);
+        // `until end` fills the current region, and may hold nothing.
+        let to_end = matches!(until, Expr::Ident(n) if n == "end") && self.lookup(until).is_none();
+        let mut items = Vec::new();
+        while !(to_end && self.pos >= self.limit) {
+            let before = self.pos;
+            self.count()?;
+            let item = self.spec(inner)?;
+            let done = if to_end {
+                items.push(item);
+                Value::Bool(false)
+            } else {
+                self.scopes.push(vec![(Arc::clone(&name), item)]);
+                let done = self.expr(until)?;
+                items.extend(self.scopes.pop().into_iter().flatten().map(|(_, v)| v));
+                done
+            };
+            match done {
+                Value::Bool(true) => break,
+                Value::Bool(false) if self.pos > before => {}
+                Value::Bool(false) => return Err(ParseError::NoProgress.into()),
+                _ => return Err(spec_error("`until` must be a comparison")),
+            }
+        }
+        Ok(Value::List(items))
+    }
+
+    fn bits(&mut self, lsb_first: bool, fields: &[(String, u8)]) -> Result<Value, LunitteError> {
+        let total: u32 = fields.iter().map(|f| u32::from(f.1)).sum();
+        let bytes = self.load(u64::from(total / 8))?;
+        let push = |acc: u64, b: &u8| (acc << 8) | u64::from(*b);
+        let word = if lsb_first {
+            bytes.iter().rev().fold(0, push)
+        } else {
+            bytes.iter().fold(0, push)
+        };
+        let mut used = 0;
+        let mut out = Vec::with_capacity(fields.len());
+        for (name, width) in fields {
+            let width = u32::from(*width);
+            let shift = if lsb_first {
+                used
+            } else {
+                total - used - width
+            };
+            let value = (word >> shift) & (u64::MAX >> (64 - width));
+            used += width;
+            self.count()?;
+            out.push((self.intern(name), Value::Int(i128::from(value))));
+        }
+        Ok(Value::Struct(out))
+    }
+
+    /// Decodes the bytes `input` covers.
+    fn via(&mut self, input: &FieldSpec, codec: &str) -> Result<Value, LunitteError> {
+        let FieldSpec::Array { len, elem } = input else {
+            return Err(spec_error("`via` needs a `[n]u8` input"));
+        };
+        if !matches!(&**elem, FieldSpec::Typed { ty, .. } if is_u8(ty)) {
+            return Err(spec_error("`via` needs a `[n]u8` input"));
+        }
+        let len = self.integer(len)?;
+        self.require(len)?;
+        let zlib = match codec {
+            "Deflate" => false,
+            "Zlib" => true,
+            user if self.codecs.has(user) => {
+                if len > MAX_DECOMPRESSED as u64 {
+                    return Err(ParseError::LimitExceeded.into());
+                }
+                let input = self.load(len)?;
+                return self.codecs.decode(user, &input);
+            }
+            format => {
+                // A format parses exactly these bytes, no more.
+                let outer = self.limit;
+                self.limit = self.pos + len;
+                let value = self.nested(format)?;
+                if self.pos != self.limit {
+                    return Err(ParseError::InvalidLength(Length(len)).into());
+                }
+                self.limit = outer;
+                return Ok(value);
+            }
+        };
+        let packed = self.load(len)?;
+        let room = MAX_DECOMPRESSED - self.decompressed;
+        let out = if zlib {
+            miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(&packed, room)
+        } else {
+            miniz_oxide::inflate::decompress_to_vec_with_limit(&packed, room)
+        }
+        .map_err(|err| {
+            if err.status == miniz_oxide::inflate::TINFLStatus::HasMoreOutput {
+                ParseError::LimitExceeded
+            } else {
+                ParseError::InvalidValue
+            }
+        })?;
+        self.decompressed += out.len();
+        Ok(Value::Bytes(Arc::new(out)))
+    }
+
+    /// Reads `len` bytes into memory and moves past them.
+    fn load(&mut self, len: u64) -> Result<Vec<u8>, LunitteError> {
+        self.require(len)?;
+        let offset = Offset(self.pos);
+        let bytes = if len > PAGE_SIZE {
+            let size = usize::try_from(len).map_err(|_| ParseError::LimitExceeded)?;
+            let mut bytes = vec![0; size];
+            self.session.read_into(self.host, offset, &mut bytes)?;
+            bytes
+        } else {
+            let view = self.session.read_view(self.host, offset, Length(len))?;
+            view.as_bytes().to_vec()
+        };
+        self.pos += len;
+        Ok(bytes)
     }
 
     fn bytes(&mut self, len: u64) -> Result<Value, LunitteError> {
@@ -416,7 +722,7 @@ impl Evaluator<'_> {
             let view = self
                 .session
                 .read_view(self.host, Offset(self.pos), Length(len))?;
-            Value::Bytes(view.as_bytes().to_vec())
+            Value::Bytes(Arc::new(view.as_bytes().to_vec()))
         } else {
             Value::Blob {
                 offset: self.pos,
@@ -428,62 +734,138 @@ impl Evaluator<'_> {
     }
 
     fn byte(&mut self) -> Result<u8, LunitteError> {
-        Ok(self.word(1)?[0])
-    }
-
-    /// Reads up to 8 bytes into the front of a fixed buffer.
-    fn word(&mut self, width: u64) -> Result<[u8; 8], LunitteError> {
-        self.require(width)?;
+        self.require(1)?;
         let view = self
             .session
-            .read_view(self.host, Offset(self.pos), Length(width))?;
-        let mut out = [0_u8; 8];
-        for (slot, byte) in out.iter_mut().zip(view.as_bytes()) {
-            *slot = *byte;
-        }
-        self.pos += width;
-        Ok(out)
+            .read_view(self.host, Offset(self.pos), Length(1))?;
+        let byte = view.as_bytes()[0];
+        self.pos += 1;
+        Ok(byte)
     }
 
     fn primitive(&mut self, ty: &TypeExpr) -> Result<Value, LunitteError> {
         use PrimitiveType as P;
-        let primitive = match ty {
-            TypeExpr::Path(p) => p.last().and_then(|n| P::from_name(n)),
-            _ => None,
-        }
-        .ok_or_else(|| spec_error(format!("unknown layout type {ty:?}")))?;
+        let primitive =
+            named(ty).ok_or_else(|| spec_error(format!("unknown layout type {ty:?}")))?;
 
         let Some(Length(width)) = primitive.fixed_byte_width() else {
-            return self.leb128(primitive == P::Sleb128);
+            return match primitive {
+                P::Uleb128 => self.leb128(false),
+                P::Sleb128 => self.leb128(true),
+                P::Zigzag => match self.leb128(false)? {
+                    Value::Int(n) => Ok(Value::Int((n >> 1) ^ -(n & 1))),
+                    other => Ok(other),
+                },
+                P::Vlq => self.vlq(),
+                P::Text(encoding, true) => self.terminated(encoding),
+                _ => Err(spec_error("text needs a length, as in `[n]utf8`")),
+            };
         };
-        let mut bytes = self.word(width)?;
+        let mut raw = self.load(width)?;
+        // Normalize numbers to little-endian; identifiers keep file order.
         let order = match primitive {
-            P::U16(o)
-            | P::I16(o)
-            | P::U32(o)
-            | P::I32(o)
+            P::Uint(_, o)
+            | P::Sint(_, o)
+            | P::F16(o)
+            | P::Bf16(o)
             | P::F32(o)
-            | P::U64(o)
-            | P::I64(o)
-            | P::F64(o) => o,
+            | P::F64(o)
+            | P::F80(o)
+            | P::F128(o)
+            | P::Fixed(_, _, o)
+            | P::Unix32(o)
+            | P::Unix64(o) => o,
+            P::HfsTime => Endianness::Big,
             _ => Endianness::Little,
         };
         if order == Endianness::Big {
-            bytes[..usize::try_from(width).unwrap_or(8)].reverse();
+            raw.reverse();
         }
-        let raw = u64::from_le_bytes(bytes);
+        let mut wide = [0_u8; 16];
+        wide[..raw.len().min(16)].copy_from_slice(&raw[..raw.len().min(16)]);
+        let unsigned = u128::from_le_bytes(wide);
+        let bits = u32::try_from(width * 8).unwrap_or(128).min(128);
+        let signed = if bits == 128 {
+            unsigned.cast_signed()
+        } else {
+            (unsigned.cast_signed() << (128 - bits)) >> (128 - bits)
+        };
+        let int = |v: u128| i128::try_from(v).map_or(Value::Wide(v), Value::Int);
+        let float = |v: f64| Value::Float(v.to_bits());
         Ok(match primitive {
-            P::I8 | P::I16(_) | P::I32(_) | P::I64(_) => {
-                let shift = 128 - width * 8;
-                Value::Int((i128::from(raw) << shift) >> shift)
+            P::Uint(..) => int(unsigned),
+            P::Sint(..) | P::Unix32(_) | P::Unix64(_) => Value::Int(signed),
+            P::F16(_) => float(half_to_f64(unsigned)),
+            P::Bf16(_) => float(f64::from(f32::from_bits(low32(unsigned) << 16))),
+            P::F32(_) => float(f64::from(f32::from_bits(low32(unsigned)))),
+            P::F64(_) => float(f64::from_bits(low64(unsigned))),
+            P::F80(_) => Value::Quad(quad_from_f80(unsigned)),
+            P::F128(_) => Value::Quad(unsigned),
+            #[allow(clippy::cast_precision_loss)]
+            P::Fixed(_, frac, _) => float(signed as f64 / 2_f64.powi(i32::from(frac))),
+            P::Bool => match unsigned {
+                0 | 1 => Value::Bool(unsigned == 1),
+                _ => return Err(ParseError::InvalidValue.into()),
+            },
+            P::Bcd => match (unsigned >> 4, unsigned & 0xF) {
+                (high @ 0..=9, low @ 0..=9) => int(high * 10 + low),
+                _ => return Err(ParseError::InvalidValue.into()),
+            },
+            P::Synchsafe => {
+                // `raw` was read in file order: most significant byte first.
+                if raw.iter().any(|b| b & 0x80 != 0) {
+                    return Err(ParseError::InvalidValue.into());
+                }
+                int(raw.iter().fold(0, |acc, b| (acc << 7) | u128::from(*b)))
             }
-            P::F32(_) => {
-                let single = f32::from_bits(u32::try_from(raw).unwrap_or(0));
-                Value::Float(f64::from(single).to_bits())
+            P::Fourcc => Value::Bytes(Arc::new(raw)),
+            P::Uuid => Value::Str(Arc::new(uuid_text(&raw))),
+            P::Guid => {
+                raw[..4].reverse();
+                raw[4..6].reverse();
+                raw[6..8].reverse();
+                Value::Str(Arc::new(uuid_text(&raw)))
             }
-            P::F64(_) => Value::Float(raw),
-            _ => Value::Int(i128::from(raw)),
+            P::DosDatetime => Value::Int(dos_time(low32(unsigned))?),
+            P::Filetime => Value::Int(i128::from(low64(unsigned) / 10_000_000) - 11_644_473_600),
+            P::HfsTime => int(unsigned).minus(2_082_844_800),
+            P::Uleb128 | P::Sleb128 | P::Vlq | P::Zigzag | P::Text(..) => {
+                return Err(spec_error("variable-size type read as fixed"));
+            }
         })
+    }
+
+    fn vlq(&mut self) -> Result<Value, LunitteError> {
+        let mut out = 0_u128;
+        for _ in 0..10 {
+            let byte = self.byte()?;
+            out = (out << 7) | u128::from(byte & 0x7F);
+            if byte & 0x80 == 0 {
+                return u64::try_from(out)
+                    .map(|v| Value::Int(i128::from(v)))
+                    .map_err(|_| ParseError::InvalidValue.into());
+            }
+        }
+        Err(ParseError::InvalidValue.into())
+    }
+
+    fn terminated(&mut self, encoding: TextEncoding) -> Result<Value, LunitteError> {
+        let unit = if matches!(encoding, TextEncoding::Utf16(_)) {
+            2
+        } else {
+            1
+        };
+        let mut raw = Vec::new();
+        loop {
+            let next = self.load(unit)?;
+            if next.iter().all(|b| *b == 0) {
+                return decode_text(encoding, raw);
+            }
+            raw.extend(next);
+            if raw.len() > 1 << 20 {
+                return Err(ParseError::LimitExceeded.into());
+            }
+        }
     }
 
     fn leb128(&mut self, signed: bool) -> Result<Value, LunitteError> {
@@ -509,6 +891,59 @@ impl Evaluator<'_> {
         Err(ParseError::InvalidValue.into())
     }
 
+    /// First struct of `list` for which `condition` holds.
+    fn find(&mut self, list: &Expr, condition: &Expr) -> Result<Value, LunitteError> {
+        let Value::List(items) = self.expr(list)? else {
+            return Err(spec_error("`find` needs a list"));
+        };
+        for item in items {
+            let Value::Struct(fields) = &item else {
+                return Err(spec_error("`find` needs a list of structs"));
+            };
+            self.count()?;
+            self.scopes.push(fields.clone());
+            let hit = self.expr(condition);
+            self.scopes.pop();
+            if hit? == Value::Bool(true) {
+                return Ok(item);
+            }
+        }
+        Err(ParseError::ConstraintFailed.into())
+    }
+
+    /// Last position of `needle`, scanning backwards from the end of the file.
+    fn find_last(&mut self, needle: &[u8]) -> Result<u64, LunitteError> {
+        let size = self.session.size().0;
+        let n = needle.len() as u64;
+        if n == 0 || n > PAGE_SIZE {
+            return Err(spec_error("`find_last` needs a short, non-empty pattern"));
+        }
+        let mut end = size;
+        while end >= n {
+            let start = end.saturating_sub(PAGE_SIZE);
+            let view = self
+                .session
+                .read_view(self.host, Offset(start), Length(end - start))?;
+            if let Some(at) = view
+                .as_bytes()
+                .windows(needle.len())
+                .rposition(|w| w == needle)
+            {
+                return Ok(start + at as u64);
+            }
+            if start == 0 {
+                break;
+            }
+            // Overlap windows so a match across the boundary is not missed.
+            end = start + n - 1;
+        }
+        Err(ParseError::UnexpectedTag {
+            expected: needle.to_vec(),
+            actual: Vec::new(),
+        }
+        .into())
+    }
+
     /// Resolves `a.b.c` without cloning the intermediate structs.
     fn lookup(&self, expr: &Expr) -> Option<&Value> {
         match expr {
@@ -529,6 +964,8 @@ impl Evaluator<'_> {
     fn equal(&mut self, left: &Value, right: &Value) -> Result<bool, LunitteError> {
         match (left, right) {
             (Value::Int(a), Value::Int(b)) => Ok(a == b),
+            (Value::Wide(a), Value::Wide(b)) => Ok(a == b),
+            (Value::Int(_), Value::Wide(_)) | (Value::Wide(_), Value::Int(_)) => Ok(false),
             (Value::Bytes(a), Value::Bytes(b)) => Ok(a == b),
             (Value::Str(a), Value::Str(b)) => Ok(a == b),
             (Value::Bool(a), Value::Bool(b)) => Ok(a == b),
@@ -546,12 +983,60 @@ impl Evaluator<'_> {
         }
     }
 
+    // One arm per expression form.
+    #[allow(clippy::too_many_lines)]
     fn expr(&mut self, expr: &Expr) -> Result<Value, LunitteError> {
         match expr {
             Expr::Int(v) => Ok(Value::Int(i128::from(*v))),
-            Expr::Bytes(b) => Ok(Value::Bytes(b.clone())),
-            Expr::Str(s) => Ok(Value::Str(s.clone())),
+            Expr::Bytes(b) => Ok(Value::Bytes(Arc::new(b.clone()))),
+            Expr::Str(s) => Ok(Value::Str(Arc::new(s.clone()))),
             Expr::Bool(b) => Ok(Value::Bool(*b)),
+            Expr::Ident(name) if name == "self" => Ok(Value::Int(i128::from(
+                self.starts.last().copied().unwrap_or(0),
+            ))),
+            Expr::Call { callee, args, .. }
+                if matches!(&**callee, Expr::Ident(n) if n == "len") && args.len() == 1 =>
+            {
+                let len = match self.expr(&args[0])? {
+                    Value::Bytes(b) => b.len() as u64,
+                    Value::Str(s) => s.len() as u64,
+                    Value::Blob { len, .. } => len,
+                    Value::List(items) => items.len() as u64,
+                    _ => return Err(spec_error("`len` needs bytes, text, or a list")),
+                };
+                Ok(Value::Int(i128::from(len)))
+            }
+            Expr::Call { callee, args, .. } if matches!(&**callee, Expr::Ident(n) if n == "find_last") =>
+            {
+                let [Expr::Bytes(needle)] = args.as_slice() else {
+                    return Err(spec_error("use `find_last(b\"...\")`"));
+                };
+                Ok(Value::Int(i128::from(self.find_last(needle)?)))
+            }
+            // Bytes left in the current region, unless a field has that name.
+            Expr::Ident(name) if name == "remaining" && self.lookup(expr).is_none() => {
+                Ok(Value::Int(i128::from(self.limit.saturating_sub(self.pos))))
+            }
+            Expr::Index { target, index } => {
+                let index = usize::try_from(self.integer(index)?)
+                    .map_err(|_| ParseError::ConstraintFailed)?;
+                let item = match self.expr(target)? {
+                    Value::List(mut items) if index < items.len() => items.swap_remove(index),
+                    Value::List(_) => return Err(ParseError::ConstraintFailed.into()),
+                    _ => return Err(spec_error("only lists can be indexed")),
+                };
+                Ok(item)
+            }
+            Expr::Field { target, field } if self.lookup(expr).is_none() => self
+                .expr(target)?
+                .field(field)
+                .cloned()
+                .ok_or_else(|| ParseError::ConstraintFailed.into()),
+            Expr::Call { callee, args, .. }
+                if matches!(&**callee, Expr::Ident(n) if n == "find") && args.len() == 2 =>
+            {
+                self.find(&args[0], &args[1])
+            }
             Expr::Ident(_) | Expr::Field { .. } => self
                 .lookup(expr)
                 .cloned()
@@ -565,12 +1050,38 @@ impl Evaluator<'_> {
                         .ok_or_else(|| ParseError::InvalidValue.into()),
                     _ => Err(spec_error("arithmetic needs integers")),
                 };
+                let order = |f: fn(std::cmp::Ordering) -> bool| match (&left, &right) {
+                    (Value::Int(a), Value::Int(b)) => Ok(Value::Bool(f(a.cmp(b)))),
+                    _ => Err(spec_error("ordering needs integers")),
+                };
+                let logic = |f: fn(bool, bool) -> bool| match (&left, &right) {
+                    (Value::Bool(a), Value::Bool(b)) => Ok(Value::Bool(f(*a, *b))),
+                    _ => Err(spec_error("`&&` and `||` need booleans")),
+                };
                 match op {
                     BinaryOp::Eq => Ok(Value::Bool(self.equal(&left, &right)?)),
                     BinaryOp::Ne => Ok(Value::Bool(!self.equal(&left, &right)?)),
                     BinaryOp::Add => math(i128::checked_add),
                     BinaryOp::Sub => math(i128::checked_sub),
                     BinaryOp::Mul => math(i128::checked_mul),
+                    BinaryOp::Div => math(i128::checked_div),
+                    BinaryOp::Rem => math(i128::checked_rem),
+                    BinaryOp::BitAnd => math(|a, b| Some(a & b)),
+                    BinaryOp::BitOr => math(|a, b| Some(a | b)),
+                    BinaryOp::BitXor => math(|a, b| Some(a ^ b)),
+                    // A shift that loses bits is a bad value, as an overflow is.
+                    BinaryOp::Shl => math(|a, b| {
+                        let n = u32::try_from(b).ok()?;
+                        a.checked_shl(n).filter(|v| v >> n == a)
+                    }),
+                    BinaryOp::Shr => math(|a, b| a.checked_shr(u32::try_from(b).ok()?)),
+                    BinaryOp::Lt => order(std::cmp::Ordering::is_lt),
+                    BinaryOp::Le => order(std::cmp::Ordering::is_le),
+                    BinaryOp::Gt => order(std::cmp::Ordering::is_gt),
+                    BinaryOp::Ge => order(std::cmp::Ordering::is_ge),
+                    BinaryOp::And => logic(|a, b| a && b),
+                    BinaryOp::Or => logic(|a, b| a || b),
+                    BinaryOp::Same => Err(spec_error("`===` has no meaning in a format")),
                 }
             }
             // `peek::<[N]u8>()` looks ahead; past the end it matches nothing.
@@ -587,16 +1098,141 @@ impl Evaluator<'_> {
                 }
                 let len = self.integer(len)?;
                 if len > INLINE_BYTES || self.require(len).is_err() {
-                    return Ok(Value::Bytes(Vec::new()));
+                    return Ok(Value::Bytes(Arc::default()));
                 }
                 let view = self
                     .session
                     .read_view(self.host, Offset(self.pos), Length(len))?;
-                Ok(Value::Bytes(view.as_bytes().to_vec()))
+                Ok(Value::Bytes(Arc::new(view.as_bytes().to_vec())))
             }
             _ => Err(spec_error(format!("unsupported expression {expr:?}"))),
         }
     }
+}
+
+fn named(ty: &TypeExpr) -> Option<PrimitiveType> {
+    match ty {
+        TypeExpr::Path(p) => p.last().and_then(|n| PrimitiveType::from_name(n)),
+        _ => None,
+    }
+}
+
+fn low32(v: u128) -> u32 {
+    u32::try_from(v & u128::from(u32::MAX)).unwrap_or(0)
+}
+
+fn low64(v: u128) -> u64 {
+    u64::try_from(v & u128::from(u64::MAX)).unwrap_or(0)
+}
+
+impl Value {
+    fn minus(self, n: i128) -> Self {
+        match self {
+            Self::Int(v) => Self::Int(v - n),
+            other => other,
+        }
+    }
+}
+
+fn half_to_f64(raw: u128) -> f64 {
+    let bits = low32(raw);
+    let sign = if bits & 0x8000 != 0 { -1.0 } else { 1.0 };
+    let exponent = i32::try_from((bits >> 10) & 0x1F).unwrap_or(0);
+    let mantissa = f64::from(bits & 0x3FF);
+    sign * match exponent {
+        0 => mantissa * 2_f64.powi(-24),
+        31 if mantissa == 0.0 => f64::INFINITY,
+        31 => f64::NAN,
+        _ => (1.0 + mantissa / 1024.0) * 2_f64.powi(exponent - 15),
+    }
+}
+
+/// Widens an 80-bit extended float to binary128. Exact: same exponent, and the
+/// 63 fraction bits fit in 112. The explicit integer bit is implied there.
+fn quad_from_f80(raw: u128) -> u128 {
+    let sign_exponent = raw >> 64;
+    let fraction = raw & ((1 << 63) - 1);
+    (sign_exponent << 112) | (fraction << 49)
+}
+
+/// Nearest `f64`, for display.
+#[must_use]
+#[allow(clippy::cast_precision_loss)]
+pub fn quad_to_f64(raw: u128) -> f64 {
+    let exponent = i32::try_from((raw >> 112) & 0x7FFF).unwrap_or(0);
+    let sign = if raw >> 127 == 0 { 1.0 } else { -1.0 };
+    let fraction = raw & ((1 << 112) - 1);
+    if exponent == 0x7FFF {
+        return if fraction == 0 {
+            sign * f64::INFINITY
+        } else {
+            f64::NAN
+        };
+    }
+    let significand = fraction as f64 * 2_f64.powi(-112) + f64::from(u8::from(exponent != 0));
+    let power = exponent.max(1) - 16383;
+    // Two steps, so a huge exponent does not overflow before scaling.
+    sign * significand * 2_f64.powi(power / 2) * 2_f64.powi(power - power / 2)
+}
+
+fn uuid_text(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(36);
+    for (i, byte) in bytes.iter().enumerate() {
+        if matches!(i, 4 | 6 | 8 | 10) {
+            out.push('-');
+        }
+        for nibble in [byte >> 4, byte & 0xF] {
+            out.extend(char::from_digit(u32::from(nibble), 16));
+        }
+    }
+    out
+}
+
+/// Seconds since 1970 for a DOS date and time. All zeros means "unset".
+fn dos_time(raw: u32) -> Result<i128, ParseError> {
+    if raw == 0 {
+        return Ok(0);
+    }
+    let (time, date) = (i64::from(raw & 0xFFFF), i64::from(raw >> 16));
+    let (second, minute, hour) = ((time & 31) * 2, (time >> 5) & 63, time >> 11);
+    let (day, month, year) = (date & 31, (date >> 5) & 15, 1980 + (date >> 9));
+    if !(1..=12).contains(&month) || day == 0 || hour > 23 || minute > 59 || second > 59 {
+        return Err(ParseError::InvalidValue);
+    }
+    // Days from 1970-01-01 in the proleptic Gregorian calendar.
+    let y = year - i64::from(month <= 2);
+    let era = y / 400;
+    let year_of_era = y - era * 400;
+    let day_of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    let days = era * 146_097 + day_of_era - 719_468;
+    Ok(i128::from(
+        days * 86_400 + hour * 3600 + minute * 60 + second,
+    ))
+}
+
+fn decode_text(encoding: TextEncoding, raw: Vec<u8>) -> Result<Value, LunitteError> {
+    let bad = || LunitteError::from(ParseError::InvalidValue);
+    let text = match encoding {
+        TextEncoding::Utf8 => String::from_utf8(raw).map_err(|_| bad())?,
+        TextEncoding::Ascii if raw.is_ascii() => String::from_utf8(raw).map_err(|_| bad())?,
+        TextEncoding::Ascii => return Err(bad()),
+        TextEncoding::Latin1 => raw.iter().map(|b| char::from(*b)).collect(),
+        TextEncoding::Utf16(order) => {
+            if !raw.len().is_multiple_of(2) {
+                return Err(bad());
+            }
+            let units: Vec<u16> = raw
+                .chunks_exact(2)
+                .map(|c| match order {
+                    Endianness::Little => u16::from_le_bytes([c[0], c[1]]),
+                    Endianness::Big => u16::from_be_bytes([c[0], c[1]]),
+                })
+                .collect();
+            String::from_utf16(&units).map_err(|_| bad())?
+        }
+    };
+    Ok(Value::Str(Arc::new(text)))
 }
 
 fn is_u8(ty: &TypeExpr) -> bool {
@@ -606,7 +1242,6 @@ fn is_u8(ty: &TypeExpr) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::registry::FormatRegistry;
     use lunitte_binary::crc32;
     use lunitte_core::{CapSet, HostAdapter, IoError, OpenMode};
     use lunitte_host_memory::MemoryHost;
@@ -658,7 +1293,7 @@ mod tests {
         let Ok(mut session) = BinarySession::new(&host, id) else {
             panic!("session should open");
         };
-        let Ok(report) = inspect_format(&mut host, &mut session, png_fmt) else {
+        let Ok(report) = inspect_format(&mut host, &mut session, png_fmt, &registry) else {
             panic!("inspect should succeed");
         };
 
@@ -693,7 +1328,7 @@ mod tests {
         let Ok(mut session) = BinarySession::new(&host, id) else {
             panic!("session should open");
         };
-        let Ok(report) = inspect_format(&mut host, &mut session, png_fmt) else {
+        let Ok(report) = inspect_format(&mut host, &mut session, png_fmt, &registry) else {
             panic!("inspect should return structured report");
         };
 

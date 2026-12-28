@@ -1,0 +1,21 @@
+// Lists the entries of a ZIP with their sizes and SHA-256:
+// `lunitte run examples/list_zip.lun archive.zip`.
+use std::{Archive, Digest};
+
+fn main(args: []Path) -> void ! IoError
+    with cap::read(args[0])
+{
+    let archive = try Archive::open(args[0]);
+    defer archive.close();
+
+    for entry in archive.entries() {
+        let mut size: usize = 0;
+        let mut hasher = Digest::sha256();
+        for chunk in try entry.stream(64 * 1024) {
+            size = size + chunk.len();
+            hasher.update(chunk);
+        }
+        let digest = hasher.finalize();
+        emit (entry.path(), size, digest.encode(Encoding::Hex));
+    }
+}

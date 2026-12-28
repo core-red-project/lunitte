@@ -3,5 +3,8 @@
 pub mod eval;
 pub mod registry;
 
-pub use eval::{IdentityReport, InspectReport, StructureReport, Value, inspect_format};
+pub use eval::{
+    Codecs, IdentityReport, InspectReport, NoCodecs, StructureReport, Value, decode_at,
+    inspect_format, inspect_with, quad_to_f64,
+};
 pub use registry::FormatRegistry;

@@ -18,6 +18,7 @@ lunitte-formats.workspace = true
 lunitte-host-native.workspace = true
 lunitte-syntax.workspace = true
 lunitte-typecheck.workspace = true
+lunitte-vm.workspace = true
 
 [lints]
 workspace = true

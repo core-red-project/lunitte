@@ -91,8 +91,21 @@ impl<'a> Lexer<'a> {
 
             if b.is_ascii_digit() {
                 let value = self.lex_int(start)?;
+                let kind = if self.peek() == Some(b'.')
+                    && self.peek_at(1).is_some_and(|c| c.is_ascii_digit())
+                {
+                    self.pos += 1;
+                    while self.peek().is_some_and(|c| c.is_ascii_digit()) {
+                        self.pos += 1;
+                    }
+                    TokenKind::Float(
+                        String::from_utf8_lossy(&self.src[start..self.pos]).into_owned(),
+                    )
+                } else {
+                    TokenKind::Int(value)
+                };
                 tokens.push(Token {
-                    kind: TokenKind::Int(value),
+                    kind,
                     span: Span {
                         start,
                         end: self.pos,
@@ -157,6 +170,27 @@ impl<'a> Lexer<'a> {
     }
 
     fn lex_int(&mut self, start: usize) -> Result<u64, LexError> {
+        if self.peek() == Some(b'0') && self.peek_at(1) == Some(b'x') {
+            self.pos += 2;
+            while self
+                .peek()
+                .is_some_and(|c| c.is_ascii_hexdigit() || c == b'_')
+            {
+                self.pos += 1;
+            }
+            let digits: String = self.src[start + 2..self.pos]
+                .iter()
+                .filter(|&&b| b != b'_')
+                .map(|&b| char::from(b))
+                .collect();
+            return u64::from_str_radix(&digits, 16).map_err(|_| LexError {
+                message: "invalid hexadecimal literal".to_owned(),
+                span: Span {
+                    start,
+                    end: self.pos,
+                },
+            });
+        }
         if self.peek() == Some(b'0') && matches!(self.peek_at(1), Some(b'x' | b'X')) {
             self.pos += 2;
             let digits_start = self.pos;
@@ -313,11 +347,21 @@ impl<'a> Lexer<'a> {
             (b'.', Some(b'.')) if self.peek_at(2) == Some(b'=') => (TokenKind::DotDotEq, 3),
             (b'.', Some(b'.')) => (TokenKind::DotDot, 2),
             (b'-', Some(b'>')) => (TokenKind::Arrow, 2),
+            (b'=', Some(b'=')) if self.peek_at(2) == Some(b'=') => (TokenKind::EqEqEq, 3),
             (b'=', Some(b'=')) => (TokenKind::EqEq, 2),
+            (b'<', Some(b'=')) => (TokenKind::LtEq, 2),
+            (b'>', Some(b'=')) => (TokenKind::GtEq, 2),
+            (b'&', Some(b'&')) => (TokenKind::AndAnd, 2),
+            (b'|', Some(b'|')) => (TokenKind::OrOr, 2),
+            (b'/', _) => (TokenKind::Slash, 1),
+            (b'%', _) => (TokenKind::Percent, 1),
             (b'!', Some(b'=')) => (TokenKind::BangEq, 2),
             (b'@', _) => (TokenKind::At, 1),
             (b'!', _) => (TokenKind::Bang, 1),
             (b'&', _) => (TokenKind::Amp, 1),
+            (b'|', _) => (TokenKind::Pipe, 1),
+            (b'^', _) => (TokenKind::Caret, 1),
+            (b'~', _) => (TokenKind::Tilde, 1),
             (b'*', _) => (TokenKind::Star, 1),
             (b'+', _) => (TokenKind::Plus, 1),
             (b'-', _) => (TokenKind::Minus, 1),

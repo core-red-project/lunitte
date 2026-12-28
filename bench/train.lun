@@ -1,0 +1,39 @@
+// Training run for the profile-guided build: the shapes of common code.
+// Kept apart from the benchmarks so they measure programs it has not seen.
+struct V { x: i64, y: i64 }
+impl V { fn sum(&self) -> i64 { return self.x + self.y; } }
+enum Shape { Dot, Line(u32) }
+
+fn depth(n: u32) -> u32 {
+    if n == 0 { return 0; }
+    return depth(n - 1) + 1;
+}
+
+fn main() {
+    let mut total: i64 = 0;
+    for i in 0..400000 {
+        let v = V { x: i, y: i * 2 };
+        total = total + v.sum() % 11;
+    }
+    let mut list = [3, 1, 4, 1, 5, 9, 2, 6];
+    let mut data = b"abcdefgh";
+    let mut k: usize = 0;
+    while k < 600000 {
+        let at = k % 8;
+        list[at] = list[at] + 1;
+        data[at] = data[(at + 1) % 8];
+        if list[at] > 100 || data[at] == 0 { list[at] = 0; }
+        k = k + 1;
+    }
+    let mut seen: u32 = 0;
+    for i in 0..3000 {
+        seen = seen + depth(i as u32 % 200);
+        let s = Shape::Line(i as u32);
+        match s {
+            Line(n) -> seen = seen + n % 3,
+            Dot -> {},
+        }
+    }
+    for b in data { total = total + b as i64; }
+    emit (total, list, seen);
+}

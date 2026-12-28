@@ -1,0 +1,86 @@
+// Signatures of the standard library. Bodiless methods are provided by the runtime.
+enum IoError { NotFound, PermissionDenied, UnexpectedEof, ConcurrentModification, ClosedResource, Other }
+enum BoundsError { OutOfRange }
+enum ParseError { UnexpectedTag, InvalidLength, Truncated }
+enum IntegrityError { ChecksumMismatch }
+enum FormatError { Signature, Bounds, Parse, Integrity }
+enum OpenMode { ReadOnly, ReadWrite }
+enum Encoding { Hex, Utf8, Base64 }
+
+interface Eq {}
+interface Ord {}
+
+class Path {}
+
+class File {
+    pub fn open(path: Path, mode: OpenMode) -> File ! IoError with cap::read(path);
+    pub fn close(&self) -> void ! IoError;
+    pub fn flush(&mut self) -> void ! IoError;
+    pub fn write_all_at(&mut self, offset: Offset, data: []u8) -> void ! IoError, BoundsError;
+    pub fn binary(&self) -> Binary;
+    pub fn stream(&self, chunk: usize) -> Stream;
+    pub fn path(&self) -> Path;
+    pub fn matches(&self, wanted: Format) -> bool;
+}
+
+class Binary {
+    pub fn cursor(&self) -> Cursor;
+    pub fn len(&self) -> ByteCount;
+}
+
+class Cursor {
+    pub fn read<T>(&mut self) -> T ! ParseError, BoundsError;
+    pub fn peek<T>(&self) -> T ! ParseError, BoundsError;
+    pub fn seek(&mut self, position: Offset) -> void ! BoundsError;
+    pub fn skip(&mut self, count: Length) -> void ! BoundsError;
+    pub fn align(&mut self, boundary: Length) -> void ! BoundsError;
+    pub fn position(&self) -> Offset;
+    pub fn remaining(&self) -> ByteCount;
+}
+
+class Writer {}
+
+interface Codec<T> {
+    fn decode(&self, input: &mut Cursor) -> T ! ParseError;
+    fn encode(&self, value: T, out: &mut Writer) -> void ! IoError;
+}
+
+class Stream {}
+
+class Digest {
+    pub fn sha256() -> Digest;
+    pub fn update(&mut self, data: []u8);
+    pub fn finalize(&self) -> [32]u8;
+}
+
+class Directory {
+    pub fn open(path: Path) -> Directory ! IoError with cap::read(path);
+    pub fn close(&self) -> void ! IoError;
+    pub fn walk(&self) -> []File;
+}
+
+class Archive {
+    pub fn open(path: Path) -> Archive ! IoError with cap::read(path);
+    pub fn close(&self) -> void ! IoError;
+    pub fn entries(&self) -> []File;
+}
+
+class Format {}
+class Signature {}
+class Metadata {}
+
+class Identity {
+    pub let sig: Signature;
+    pub fn matches(&self, wanted: Format) -> bool;
+}
+
+class Structure {
+    pub let ok: bool;
+    pub let err: FormatError;
+}
+
+class InspectReport {
+    pub let identity: Identity;
+    pub let structure: Structure;
+    pub let meta: Metadata;
+}

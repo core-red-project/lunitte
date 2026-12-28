@@ -2,11 +2,15 @@
 
 use lunitte_binary::BinarySession;
 use lunitte_core::{CapSet, HostAdapter, OpenMode};
-use lunitte_formats::{FormatRegistry, Value, inspect_format};
+use lunitte_formats::{FormatRegistry, Value, inspect_with, quad_to_f64};
 use lunitte_host_native::NativeHost;
-use lunitte_syntax::{Item, Program};
+use lunitte_syntax::{Item, Program, Span};
+use lunitte_typecheck::Facts;
+use lunitte_vm::RunError;
 use std::env;
 use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 const EXIT_INVALID: u8 = 1;
@@ -48,6 +52,13 @@ fn main() -> ExitCode {
                 return ExitCode::from(EXIT_ERROR);
             };
             run_check(&path)
+        }
+        "run" => {
+            let Some(path) = args.next() else {
+                eprintln!("error: usage: lunitte run <file> [args...]");
+                return ExitCode::from(EXIT_ERROR);
+            };
+            run_program(&path, &args.collect::<Vec<_>>())
         }
         "inspect" => {
             let (Some(spec_path), Some(format_name), Some(target_path)) =
@@ -113,43 +124,140 @@ fn run_parse(path: &str) -> ExitCode {
 fn run_check(path: &str) -> ExitCode {
     match load_checked(path) {
         Ok(_) => {
-            println!("ok: {path} passed format, name, and capability checks");
-            println!("note: function bodies are not type-checked yet");
+            println!("ok: {path} passed type, capability, and format checks");
             ExitCode::SUCCESS
         }
         Err(code) => code,
     }
 }
 
+/// `line:column` of a byte offset, both counted from 1.
+fn position(source: &str, offset: usize) -> String {
+    let before = &source.as_bytes()[..offset.min(source.len())];
+    let line = before.split(|&b| b == b'\n').count();
+    let start = before
+        .iter()
+        .rposition(|&b| b == b'\n')
+        .map_or(0, |i| i + 1);
+    let column = String::from_utf8_lossy(&before[start..]).chars().count() + 1;
+    format!("{line}:{column}")
+}
+
+fn run_program(path: &str, args: &[String]) -> ExitCode {
+    let (program, facts) = match load_checked(path) {
+        Ok(found) => found,
+        Err(code) => return code,
+    };
+    let module = match lunitte_vm::compile(&program, &facts) {
+        Ok(module) => module,
+        Err(err) => {
+            let place = locate(path, &err.module, err.span);
+            eprintln!("{place} error: {}", err.message);
+            return ExitCode::from(EXIT_ERROR);
+        }
+    };
+    let mut host = NativeHost::new();
+    let stdout = std::io::stdout();
+    let mut out = std::io::BufWriter::new(stdout.lock());
+    let result = lunitte_vm::run(&module, &mut host, args, &mut out);
+    // What the program emitted comes before how it ended.
+    let flushed = out.flush();
+    match result {
+        Ok(()) if flushed.is_ok() => ExitCode::SUCCESS,
+        Ok(()) => ExitCode::from(EXIT_ERROR),
+        Err(RunError::Usage(message)) => {
+            eprintln!("error: {message}");
+            ExitCode::from(EXIT_ERROR)
+        }
+        Err(RunError::Uncaught(error)) => {
+            eprintln!("error: `main` failed with {error}");
+            ExitCode::from(EXIT_INVALID)
+        }
+        Err(RunError::Trap {
+            message,
+            module,
+            span,
+        }) => {
+            let place = locate(path, &module, span);
+            eprintln!("{place} runtime error: {message}");
+            ExitCode::from(EXIT_ERROR)
+        }
+    }
+}
+
+/// `file:line:column:` for a position in the root file or an imported module.
+fn locate(root: &str, module: &str, span: Option<Span>) -> String {
+    let file = if module.is_empty() {
+        PathBuf::from(root)
+    } else {
+        module_path(root, module.split("::"))
+    };
+    // Read again only to report an error.
+    let text = fs::read_to_string(&file).unwrap_or_default();
+    let place = span.map_or_else(String::new, |s| format!("{}:", position(&text, s.start)));
+    format!("{}:{place}", file.display())
+}
+
+/// `use a::b::C;` reads `a/b.lun` next to the root file.
+fn module_path<'a>(root: &str, module: impl Iterator<Item = &'a str>) -> PathBuf {
+    let mut file = Path::new(root)
+        .parent()
+        .unwrap_or(Path::new("."))
+        .to_path_buf();
+    file.extend(module);
+    file.set_extension("lun");
+    file
+}
+
 /// Reads, parses, and statically checks a source file.
-fn load_checked(path: &str) -> Result<Program, ExitCode> {
+fn load_checked(path: &str) -> Result<(Program, Facts), ExitCode> {
     let fail = ExitCode::from(EXIT_ERROR);
     let Ok(source) = fs::read_to_string(path) else {
         eprintln!("error: could not read `{path}`");
         return Err(fail);
     };
     let tokens = lunitte_syntax::lex(&source).map_err(|err| {
-        eprintln!("lex error in `{path}`: {err}");
+        let place = position(&source, err.span.start);
+        eprintln!("{path}:{place}: lex error: {}", err.message);
         fail
     })?;
     let program = lunitte_syntax::parse(&tokens).map_err(|err| {
-        eprintln!("parse error in `{path}`: {err}");
+        let place = position(&source, err.span.start);
+        eprintln!("{path}:{place}: parse error: {}", err.message);
         fail
     })?;
-    lunitte_typecheck::check_program(&program).map_err(|errors| {
-        for err in errors {
-            eprintln!("type error in `{path}`: {err}");
+    let program = lunitte_syntax::link(program, &mut |module| {
+        let file = module_path(path, module.iter().map(String::as_str));
+        fs::read_to_string(&file).map_err(|err| format!("{}: {err}", file.display()))
+    })
+    .map_err(|err| {
+        eprintln!("error in `{path}`: {err}");
+        fail
+    })?;
+    let facts = lunitte_typecheck::analyze(&program).map_err(|diagnostics| {
+        for d in diagnostics {
+            let place = locate(path, &d.module, d.span);
+            eprintln!("{place} type error: {}", d.error);
         }
         fail
     })?;
-    Ok(program)
+    Ok((program, facts))
 }
 
 fn run_inspect(spec_path: &str, format_name: &str, target_path: &str) -> ExitCode {
-    let program = match load_checked(spec_path) {
-        Ok(program) => program,
+    let (program, facts) = match load_checked(spec_path) {
+        Ok(loaded) => loaded,
         Err(code) => return code,
     };
+    // Compiled for the codecs the spec declares.
+    let module = match lunitte_vm::compile(&program, &facts) {
+        Ok(module) => module,
+        Err(err) => {
+            eprintln!("error in `{spec_path}`: {err}");
+            return ExitCode::from(EXIT_ERROR);
+        }
+    };
+    let codecs = lunitte_vm::UserCodecs::new(&module);
     let mut registry = FormatRegistry::new();
     for item in program.items {
         if let Item::Format(decl) = item {
@@ -174,8 +282,15 @@ fn run_inspect(spec_path: &str, format_name: &str, target_path: &str) -> ExitCod
     };
     let report = BinarySession::new(&host, id)
         .map_err(Into::into)
-        .and_then(|mut session| inspect_format(&mut host, &mut session, format_decl));
+        .and_then(|mut session| {
+            inspect_with(&mut host, &mut session, format_decl, &registry, &codecs)
+        });
     let _ = host.close(id);
+    let _ = std::io::stdout().write_all(&codecs.take_output());
+    if let Some(trap) = codecs.take_trap() {
+        eprintln!("trap: {trap}");
+        return ExitCode::from(EXIT_ERROR);
+    }
 
     let report = match report {
         Ok(report) => report,
@@ -209,8 +324,10 @@ fn run_inspect(spec_path: &str, format_name: &str, target_path: &str) -> ExitCod
 fn format_value(val: &Value) -> String {
     match val {
         Value::Int(n) => n.to_string(),
+        Value::Wide(n) => n.to_string(),
         Value::Float(bits) => f64::from_bits(*bits).to_string(),
-        Value::Str(s) => s.clone(),
+        Value::Quad(bits) => quad_to_f64(*bits).to_string(),
+        Value::Str(s) => s.to_string(),
         Value::Bool(b) => b.to_string(),
         Value::Bytes(b) if b.iter().all(|c| c.is_ascii_graphic() || *c == b' ') => {
             format!("\"{}\"", String::from_utf8_lossy(b))
@@ -229,8 +346,23 @@ fn print_usage() {
     println!("  lunitte lex <file>                         Tokenize a Lunitte source file");
     println!("  lunitte parse <file>                       Parse a source file into an AST");
     println!("  lunitte check <file>                       Run static checks");
+    println!("  lunitte run <file> [args...]               Run `main`");
     println!("  lunitte inspect <spec> <format> <target>   Inspect a file using a format");
     println!("  lunitte --version                          Print version information");
     println!();
-    println!("Exit codes: 0 ok, 1 inspected file is invalid, 2 usage, spec, or i/o error");
+    println!(
+        "Exit codes: 0 ok, 1 invalid file or uncaught error, 2 usage, spec, i/o, or runtime error"
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::position;
+
+    #[test]
+    fn positions_count_characters_not_bytes() {
+        assert_eq!(position("a\nñb", 0), "1:1");
+        assert_eq!(position("a\nñb", 4), "2:2");
+        assert_eq!(position("ab", 99), "1:3");
+    }
 }

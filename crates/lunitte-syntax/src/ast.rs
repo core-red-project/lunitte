@@ -6,6 +6,10 @@ use crate::token::Span;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Program {
     pub items: Vec<Item>,
+    /// Where each item starts, parallel to `items`.
+    pub spans: Vec<Span>,
+    /// The module each item came from, parallel to `items`; empty for the root.
+    pub modules: Vec<String>,
 }
 
 /// Top-level declarations.
@@ -13,6 +17,104 @@ pub struct Program {
 pub enum Item {
     Format(FormatDecl),
     Fn(FnDecl),
+    Use(Vec<String>),
+    Struct(StructDecl),
+    Class(ClassDecl),
+    Enum(EnumDecl),
+    Interface(InterfaceDecl),
+    Impl(ImplDecl),
+    Annotation(AnnotationDecl),
+}
+
+/// `@name(args)` written before a declaration or member.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Annotation {
+    pub name: String,
+    pub args: Vec<Expr>,
+}
+
+/// Generic parameter with its interface bounds (`T: Ord + Eq`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GenericParam {
+    pub name: String,
+    pub bounds: Vec<TypeExpr>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Visibility {
+    #[default]
+    Default,
+    Protected,
+    Public,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FieldDecl {
+    pub name: String,
+    pub ty: TypeExpr,
+    pub visibility: Visibility,
+    pub mutable: bool,
+    pub annotations: Vec<Annotation>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StructDecl {
+    pub name: String,
+    pub generics: Vec<GenericParam>,
+    pub fields: Vec<FieldDecl>,
+    pub annotations: Vec<Annotation>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClassDecl {
+    pub name: String,
+    pub generics: Vec<GenericParam>,
+    pub open: bool,
+    pub is_abstract: bool,
+    pub extends: Option<TypeExpr>,
+    pub implements: Vec<TypeExpr>,
+    pub fields: Vec<FieldDecl>,
+    pub methods: Vec<FnDecl>,
+    pub annotations: Vec<Annotation>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EnumDecl {
+    pub name: String,
+    pub generics: Vec<GenericParam>,
+    pub variants: Vec<(String, Vec<TypeExpr>)>,
+    pub annotations: Vec<Annotation>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InterfaceDecl {
+    pub name: String,
+    pub generics: Vec<GenericParam>,
+    pub extends: Vec<TypeExpr>,
+    pub methods: Vec<FnDecl>,
+    pub annotations: Vec<Annotation>,
+}
+
+/// `impl Type { }` or `impl Interface for Type { }`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImplDecl {
+    pub generics: Vec<GenericParam>,
+    pub interface: Option<TypeExpr>,
+    pub target: TypeExpr,
+    pub methods: Vec<FnDecl>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AnnotationDecl {
+    pub name: String,
+    pub params: Vec<Param>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Receiver {
+    Value,
+    Ref,
+    RefMut,
 }
 
 /// Declarative format definition (`format Png { ... }`).
@@ -24,6 +126,10 @@ pub struct FormatDecl {
     pub sig: Option<SigBlock>,
     pub layout: Option<LayoutBlock>,
     pub meta: Vec<(String, Expr)>,
+    /// Base format; already merged into this declaration by the parser.
+    pub extends: Option<String>,
+    /// Conditions over `layout` that must hold.
+    pub require: Vec<Expr>,
     pub span: Span,
 }
 
@@ -50,6 +156,11 @@ pub struct LayoutField {
     pub spec: FieldSpec,
     /// `== value`: the field must equal this.
     pub constraint: Option<Expr>,
+    /// `derive expr`: computed from other fields, checked when reading.
+    pub derive: Option<Expr>,
+    /// Whether an extending format may replace this field.
+    pub open: bool,
+    pub annotations: Vec<Annotation>,
 }
 
 /// Specification of a binary layout field.
@@ -60,6 +171,23 @@ pub enum FieldSpec {
     Chunk {
         binding: Option<String>,
         fields: Vec<LayoutField>,
+    },
+    /// `bits { a: u1, b: u7 }`, most significant bit first unless `lsb`.
+    Bits {
+        lsb_first: bool,
+        fields: Vec<(String, u8)>,
+    },
+    /// A layout chosen by a value; a `None` pattern is `_`.
+    Match {
+        on: Expr,
+        arms: Vec<(Option<Expr>, Self)>,
+    },
+    /// `value expr`: computed from earlier fields, reads nothing.
+    Value(Expr),
+    /// The bytes of `input` decoded by `Deflate`, `Zlib`, or another format.
+    Via {
+        input: Box<Self>,
+        codec: String,
     },
     Array {
         len: Expr,
@@ -90,11 +218,18 @@ pub struct VerifyClause {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FnDecl {
     pub name: String,
+    pub generics: Vec<GenericParam>,
+    pub receiver: Option<Receiver>,
+    pub visibility: Visibility,
+    pub open: bool,
+    pub is_abstract: bool,
+    pub annotations: Vec<Annotation>,
     pub params: Vec<Param>,
     pub ret: TypeExpr,
     pub errors: Vec<TypeExpr>,
     pub caps: Vec<Expr>,
-    pub body: Block,
+    /// `None` for abstract, interface, and native signatures.
+    pub body: Option<Block>,
     pub span: Span,
 }
 
@@ -112,12 +247,17 @@ pub enum TypeExpr {
     Void,
     Ref { mutable: bool, inner: Box<Self> },
     Array { len: Box<Expr>, elem: Box<Self> },
+    Slice(Box<Self>),
+    Optional(Box<Self>),
+    Generic { path: Vec<String>, args: Vec<Self> },
 }
 
 /// Block of statements.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Block {
     pub stmts: Vec<Stmt>,
+    /// Where each statement starts, parallel to `stmts`.
+    pub spans: Vec<Span>,
 }
 
 /// Imperative statement.
@@ -148,6 +288,17 @@ pub enum Stmt {
         arms: Vec<MatchArm>,
     },
     Expr(Expr),
+    Assign {
+        target: Expr,
+        value: Expr,
+    },
+    While {
+        cond: Expr,
+        body: Block,
+    },
+    Break,
+    Continue,
+    Block(Block),
 }
 
 /// Arm of a `match` expression/statement.
@@ -169,6 +320,7 @@ pub struct InspectClause {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Expr {
     Int(u64),
+    Float(String),
     Str(String),
     Bytes(Vec<u8>),
     Bool(bool),
@@ -209,6 +361,15 @@ pub enum Expr {
         name: Option<String>,
         fields: Vec<(String, Option<Self>)>,
     },
+    Unary {
+        op: UnaryOp,
+        expr: Box<Self>,
+    },
+    /// `inspect file using Format`, which yields a typed value.
+    InspectAs {
+        target: Box<Self>,
+        format: String,
+    },
     Inspect {
         target: Box<Self>,
         clauses: Vec<InspectClause>,
@@ -223,4 +384,29 @@ pub enum BinaryOp {
     Add,
     Sub,
     Mul,
+    Div,
+    Rem,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    And,
+    Or,
+    /// `===`: identity.
+    Same,
+    BitAnd,
+    BitOr,
+    BitXor,
+    Shl,
+    Shr,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnaryOp {
+    Not,
+    /// `~`: every bit inverted.
+    BitNot,
+    Neg,
+    Ref,
+    RefMut,
 }

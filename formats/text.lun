@@ -1,0 +1,13 @@
+// Plain text and Markdown: the whole file must be valid UTF-8.
+format Text {
+    mime: "text/plain",
+    ext:  ["txt", "md"],
+
+    layout @0 {
+        body: [remaining]utf8,
+    }
+
+    meta {
+        bytes: len(layout.body),
+    }
+}

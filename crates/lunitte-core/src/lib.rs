@@ -6,4 +6,4 @@ pub mod types;
 
 pub use error::{BoundsError, CapabilityError, IntegrityError, IoError, LunitteError, ParseError};
 pub use host::{CapSet, DirEntry, HostAdapter, OpenMode, ResourceId, ResourceStat};
-pub use types::{ByteCount, Endianness, Length, Offset, PrimitiveType};
+pub use types::{ByteCount, Endianness, Length, Offset, PrimitiveType, TextEncoding};

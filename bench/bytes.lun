@@ -1,0 +1,8 @@
+fn main() {
+    let mut b = b"";
+    for i in 0..3000000 { b.push((i % 251) as u8); }
+    for i in 0..3000000 { b[i] = b[i] / 2; }
+    let mut s: u64 = 0;
+    for x in b { s = s + x as u64; }
+    emit (b.len(), s);
+}

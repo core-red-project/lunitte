@@ -1,0 +1,28 @@
+// Repairs a PNG signature damaged by a text-mode transfer. Nothing is written
+// unless the rest of the header still looks like a PNG.
+// `lunitte run examples/patch_header.lun image.png`
+use std::File;
+
+fn main(args: []Path) -> void ! IoError, BoundsError
+    with cap::read(args[0]), cap::write(args[0])
+{
+    let mut file = try File::open(args[0], OpenMode::ReadWrite);
+    defer file.close();
+    let bytes = file.binary();
+
+    let signature = b"\x89PNG\r\n\x1a\n";
+    if try bytes[0..8] == signature {
+        emit "already correct";
+        return;
+    }
+    let name = try bytes[1..4];
+    let header = try bytes[12..16];
+    if name != b"PNG" || header != b"IHDR" {
+        emit "not a PNG: left unchanged";
+        return;
+    }
+
+    try file.write_all_at(0 as Offset, signature);
+    try file.flush();
+    emit "repaired";
+}

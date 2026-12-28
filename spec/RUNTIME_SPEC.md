@@ -10,7 +10,7 @@
 | :--- | :--- | :--- |
 | `File` | Recurso de archivo físico o virtual | Recurso con dueño (`close()` explícito o `defer`). |
 | `Binary` | Secuencia de bytes direccionable | Prestado o ligado al `File`/`ArchiveEntry` origen. |
-| `ByteView` | Vista inmutable zero-copy de una región | Prestado (`lifetime <=` recurso padre). No sobrevive al cierre. |
+| `ByteView` | Vista inmutable zero-copy de una región | Referencia gestionada. Usarla tras cerrar el recurso es un error. |
 | `Stream` | Flujo incremental de bytes | Consume chunks bajo demanda; ligado al `File` origen. |
 | `Directory` | Colección jerárquica de recursos | Recurso con dueño; `walk()` respeta `cap::read`. |
 | `Archive` | Contenedor de recursos (ZIP, TAR, etc.) | Recurso con dueño; sus `entry` no sobreviven al cierre del `Archive`. |
@@ -63,3 +63,37 @@ pub trait HostAdapter {
 * **`ParseError`:** `UnexpectedTag`, `InvalidLength`, `TruncatedStructure`.
 * **`IntegrityError`:** `ChecksumMismatch { expected, actual }`.
 * **`CapabilityError`:** `MissingReadCap(Path)`, `MissingWriteCap(Path)`.
+
+---
+
+## 5. Memoria y referencias
+
+* Recolector de basura generacional y preciso; el bytecode incluye barreras de
+  escritura desde su primera versión.
+* Las instancias de `class` son referencias. `&T` y `&mut T` apuntan a valores,
+  se pueden guardar y devolver, y el recolector los mantiene vivos.
+* El recolector libera memoria, **no cierra recursos**: `File`, `Directory` y
+  `Archive` se cierran con `defer` o `close()`. Usar una vista de un recurso
+  cerrado produce `IoError::ClosedResource`.
+* El recolector vive en un crate propio (`lunitte-gc`). Los objetos se alcanzan
+  mediante identificadores a una tabla, nunca punteros: no necesita `unsafe`, y
+  un identificador ya recolectado no puede leer otro objeto.
+
+---
+
+## 6. Ejecución
+
+* `lunitte run <archivo> [args...]` compila a bytecode y ejecuta `main`, que no
+  devuelve valor y recibe nada o los argumentos (`[]Path` o `[]str`).
+* Las capacidades del programa son las que declara el `with` de `main`, sobre
+  los argumentos recibidos. El host no abre nada fuera de ellas.
+* **Error:** valor de un `enum`, declarado con `!`. Si sale de `main`, el proceso
+  termina con código 1.
+* **Trampa:** desbordamiento, división por cero, índice fuera de rango o
+  profundidad de llamadas (10 000). No se puede capturar; termina con código 2 e
+  indica `archivo:línea:columna`. Antes de salir se ejecutan los `defer`
+  pendientes, de dentro hacia fuera; el host libera los recursos que queden.
+* `write_all_at` sobrescribe bytes existentes; escribir más allá del final es
+  `BoundsError`. Cambiar el tamaño de un archivo corresponde a `format`.
+* `Directory::walk()` y `list_dir` no siguen enlaces simbólicos y omiten todo lo
+  que no sea archivo o directorio.

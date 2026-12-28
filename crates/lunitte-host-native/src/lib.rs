@@ -117,9 +117,10 @@ impl HostAdapter for NativeHost {
         let Some(handle) = self.handles.get_mut(&id) else {
             return Err(IoError::ClosedResource);
         };
+        // `File::flush` is a no-op: only a sync makes a patch durable.
         handle
             .file
-            .flush()
+            .sync_data()
             .map_err(|e| IoError::Other(e.to_string()))
     }
 
@@ -158,10 +159,15 @@ impl HostAdapter for NativeHost {
         let mut entries = Vec::new();
         for item in read_dir {
             let entry = item.map_err(|e| IoError::Other(e.to_string()))?;
-            let is_dir = entry
+            let kind = entry
                 .file_type()
-                .map_err(|e| IoError::Other(e.to_string()))?
-                .is_dir();
+                .map_err(|e| IoError::Other(e.to_string()))?;
+            // A link could lead out of the granted directory, and opening a
+            // pipe or device can block: list only real files and directories.
+            if !kind.is_dir() && !kind.is_file() {
+                continue;
+            }
+            let is_dir = kind.is_dir();
             entries.push(DirEntry {
                 path: entry.path().to_string_lossy().into_owned(),
                 is_dir,

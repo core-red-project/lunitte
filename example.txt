@@ -136,3 +136,18 @@ fn patch_header(path: Path, magic: ByteView) -> void ! IoError, BoundsError
     try file.flush();
     try file.close();
 }
+
+
+// 6. TIPOS PROPIOS
+enum AuditReport {
+    valid(Metadata),
+    corrupt(FormatError),
+    unknown(Signature),
+}
+
+struct CustomHeader {
+    magic:          [4]u8,
+    version:        u16,
+    flags:          u16,
+    payload_length: u32,
+}

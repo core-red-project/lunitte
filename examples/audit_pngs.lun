@@ -1,0 +1,54 @@
+// Audits every PNG under a folder: `lunitte run examples/audit_pngs.lun photos`.
+use std::{Directory, File};
+
+format Png {
+    mime: "image/png",
+    ext:  ["png"],
+
+    sig @0 { b"\x89PNG\r\n\x1a\n" }
+
+    layout @8 {
+        ihdr: chunk b"IHDR" {
+            data: struct {
+                width:       u32be,
+                height:      u32be,
+                bit_depth:   u8,
+                color_type:  u8,
+                compression: u8,
+                filter:      u8,
+                interlace:   u8,
+            },
+            crc: u32be verify CRC32 { covers: kind..data },
+        },
+
+        chunks: repeat chunk as current {
+            crc: u32be verify CRC32 { covers: kind..data },
+        } until current.kind == b"IEND",
+    }
+}
+
+fn main(args: []Path) -> void ! IoError
+    with cap::read(args[0])
+{
+    let folder = try Directory::open(args[0]);
+    defer folder.close();
+
+    let mut good = 0;
+    let mut bad = 0;
+    for file: File in folder.walk() {
+        if !file.matches(Png) {
+            continue;
+        }
+        match inspect file using Png {
+            Ok(png) -> {
+                good = good + 1;
+                emit (file.path(), png.ihdr.data.width, png.ihdr.data.height);
+            },
+            Err(e) -> {
+                bad = bad + 1;
+                emit (file.path(), e);
+            },
+        }
+    }
+    emit ("valid", good, "corrupt", bad);
+}

@@ -53,6 +53,18 @@ impl BinarySession {
         }
     }
 
+    /// Fills `buf` directly from the host, without caching: for large reads.
+    pub fn read_into(
+        &mut self,
+        host: &mut dyn HostAdapter,
+        offset: Offset,
+        buf: &mut [u8],
+    ) -> Result<(), LunitteError> {
+        self.ensure_unchanged(host)?;
+        fill(host, self.id, offset, buf)?;
+        Ok(())
+    }
+
     /// Reads `len` bytes starting at `offset`.
     pub fn read_view(
         &mut self,

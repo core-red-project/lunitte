@@ -11,6 +11,7 @@ repository.workspace = true
 lunitte-binary.workspace = true
 lunitte-core.workspace = true
 lunitte-syntax.workspace = true
+miniz_oxide = "0.9.1"
 
 [dev-dependencies]
 lunitte-host-memory.workspace = true

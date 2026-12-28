@@ -1,0 +1,33 @@
+// AIFF and AIFF-C audio. The sample rate is an 80-bit float.
+format Aiff {
+    mime: "audio/aiff",
+    ext:  ["aiff", "aif", "aifc"],
+
+    sig @0 { b"FORM" }
+
+    layout @0 {
+        form: [4]u8 == b"FORM",
+        size: u32be,
+        kind: [4]u8,
+
+        chunks: repeat struct {
+            id:   fourcc,
+            size: u32be,
+            body: match id {
+                b"COMM" -> struct {
+                    channels:    u16be,
+                    frames:      u32be,
+                    bits:        u16be,
+                    sample_rate: f80be,
+                    extension:   [size - 18]u8,
+                },
+                _ -> [size]u8,
+            },
+            pad: [size % 2]u8,
+        } until end,
+    }
+
+    meta {
+        chunks: len(layout.chunks),
+    }
+}

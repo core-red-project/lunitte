@@ -1,0 +1,35 @@
+// RIFF/WAVE audio. Chunks are padded to an even size.
+format Wave {
+    mime: "audio/wav",
+    ext:  ["wav"],
+
+    sig @0 { b"RIFF" }
+
+    layout @0 {
+        riff: [4]u8 == b"RIFF",
+        size: u32le,
+        kind: [4]u8 == b"WAVE",
+
+        chunks: repeat struct {
+            id:   fourcc,
+            size: u32le,
+            body: match id {
+                b"fmt " -> struct {
+                    encoding:    u16le,
+                    channels:    u16le,
+                    sample_rate: u32le,
+                    byte_rate:   u32le,
+                    block_align: u16le,
+                    bits:        u16le,
+                    extension:   [size - 16]u8,
+                },
+                _ -> [size]u8,
+            },
+            pad: [size % 2]u8,
+        } until end,
+    }
+
+    meta {
+        chunks: len(layout.chunks),
+    }
+}

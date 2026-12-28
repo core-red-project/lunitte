@@ -1,11 +1,23 @@
-//! Static semantic checks for `format` declarations, `fn` capabilities, and `!` error propagation.
+//! Collects declarations, validates their relationships, then checks bodies.
 
-use lunitte_core::PrimitiveType;
+// Each grammar rule or language construct reads best as one `match`.
+#![allow(clippy::too_many_lines)]
+
+use crate::body::Body;
+use crate::facts::Facts;
+use crate::formats;
+use crate::reflect::{self, Reflected};
+use crate::types::{Def, DefKind, FLOATS, Field, INTS, Sig, Table, Type};
 use lunitte_syntax::ast::{
-    Block, Expr, FieldSpec, FnDecl, FormatDecl, Item, LayoutField, Program, Stmt, TypeExpr,
+    Annotation, Expr, FieldDecl, FieldSpec, FnDecl, GenericParam, Item, LayoutField, Program,
+    TypeExpr, Visibility,
 };
-use std::collections::{BTreeMap, BTreeSet};
+use lunitte_syntax::{Span, lex, parse};
+use std::collections::BTreeSet;
 use std::fmt;
+
+/// Source of the standard library signatures.
+pub const PRELUDE: &str = include_str!("std.lun");
 
 /// Static semantic or type error reported by `lunitte-typecheck`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -22,6 +34,7 @@ pub enum TypeError {
     UnknownField { format: String, name: String },
     NonConstantSignature(String),
     UnsupportedCall(String),
+    Invalid { context: String, message: String },
 }
 
 impl fmt::Display for TypeError {
@@ -46,7 +59,7 @@ impl fmt::Display for TypeError {
             Self::InvalidVerifyAlgorithm(alg) => {
                 write!(f, "unsupported verify algorithm `{alg}`")
             }
-            Self::UnknownType(ty) => write!(f, "unknown layout type `{ty}`"),
+            Self::UnknownType(ty) => write!(f, "unknown type `{ty}`"),
             Self::UnknownField { format, name } => {
                 write!(f, "format `{format}` has no field `{name}` in scope here")
             }
@@ -55,531 +68,845 @@ impl fmt::Display for TypeError {
                 "format `{format}`: `sig` takes literal offsets and byte patterns"
             ),
             Self::UnsupportedCall(call) => write!(f, "`{call}` is not supported"),
+            Self::Invalid { context, message } => write!(f, "in `{context}`: {message}"),
         }
     }
 }
 
-#[derive(Debug, Clone, Copy)]
-struct Binding {
-    mutable: bool,
+/// An error and where it was found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Diagnostic {
+    /// Empty for the root file.
+    pub module: String,
+    /// The statement, or else the declaration, that the error is in.
+    pub span: Option<Span>,
+    pub error: TypeError,
 }
 
-#[derive(Debug, Default)]
-struct FnContext {
-    name: String,
-    has_error_spec: bool,
-    read_caps: BTreeSet<String>,
-    write_caps: BTreeSet<String>,
-    scopes: Vec<BTreeMap<String, Binding>>,
-}
-
-impl FnContext {
-    fn push_scope(&mut self) {
-        self.scopes.push(BTreeMap::new());
-    }
-
-    fn pop_scope(&mut self) {
-        let _ = self.scopes.pop();
-    }
-
-    fn insert(&mut self, name: String, mutable: bool) {
-        if let Some(top) = self.scopes.last_mut() {
-            top.insert(name, Binding { mutable });
-        }
-    }
-
-    fn lookup(&self, name: &str) -> Option<Binding> {
-        self.scopes.iter().rev().find_map(|s| s.get(name).copied())
-    }
-}
-
-/// Validates all `format` and `fn` declarations in `program`.
+/// Validates every declaration and function body in `program`.
 pub fn check_program(program: &Program) -> Result<(), Vec<TypeError>> {
-    let mut errors = Vec::new();
-    let mut formats = BTreeSet::new();
-    let mut functions = BTreeSet::new();
-
-    for item in &program.items {
-        match item {
-            Item::Format(fmt_decl) => {
-                if !formats.insert(fmt_decl.name.clone()) {
-                    errors.push(TypeError::DuplicateFormat(fmt_decl.name.clone()));
-                }
-                check_format(fmt_decl, &mut errors);
-            }
-            Item::Fn(fn_decl) => {
-                if !functions.insert(fn_decl.name.clone()) {
-                    errors.push(TypeError::DuplicateFunction(fn_decl.name.clone()));
-                }
-            }
-        }
-    }
-
-    for item in &program.items {
-        if let Item::Fn(fn_decl) = item {
-            check_fn(fn_decl, &formats, &mut errors);
-        }
-    }
-
-    if errors.is_empty() {
-        Ok(())
-    } else {
-        Err(errors)
-    }
+    check_located(program).map_err(|all| all.into_iter().map(|d| d.error).collect())
 }
 
-/// Checks layout types, checksum clauses, and that every name refers to an
-/// earlier field. Value types are only checked when a file is inspected.
-struct FormatCheck<'a> {
-    format: &'a str,
-    names: Vec<&'a str>,
-    errors: &'a mut Vec<TypeError>,
+/// Like [`check_program`], keeping the position of each error.
+pub fn check_located(program: &Program) -> Result<(), Vec<Diagnostic>> {
+    analyze(program).map(|_| ())
 }
 
-fn check_format(fmt_decl: &FormatDecl, errors: &mut Vec<TypeError>) {
-    let literal_offset = |o: &Option<Expr>| matches!(o, None | Some(Expr::Int(_)));
-    let bad_sig = fmt_decl.sig.as_ref().is_some_and(|sig| {
-        !literal_offset(&sig.offset) || !sig.patterns.iter().all(|p| matches!(p, Expr::Bytes(_)))
-    });
-    let bad_layout = fmt_decl
-        .layout
-        .as_ref()
-        .is_some_and(|l| !literal_offset(&l.offset));
-    if bad_sig || bad_layout {
-        errors.push(TypeError::NonConstantSignature(fmt_decl.name.clone()));
-    }
-
-    let mut check = FormatCheck {
-        format: &fmt_decl.name,
-        names: Vec::new(),
-        errors,
+/// Like [`check_located`], returning what was inferred. The facts are keyed by
+/// node address, so they are only valid while `program` is alive and unchanged.
+pub fn analyze(program: &Program) -> Result<Facts, Vec<Diagnostic>> {
+    let prelude = lex(PRELUDE)
+        .map_err(|e| e.to_string())
+        .and_then(|t| parse(&t).map_err(|e| e.to_string()));
+    let prelude = match prelude {
+        Ok(prelude) => prelude,
+        Err(message) => {
+            return Err(vec![Diagnostic {
+                module: "std".to_owned(),
+                span: None,
+                error: TypeError::Invalid {
+                    context: "std".to_owned(),
+                    message,
+                },
+            }]);
+        }
     };
-    if let Some(layout) = &fmt_decl.layout {
-        check.fields(&layout.fields);
+
+    let mut checker = Checker::default();
+    checker.declare(&prelude, true);
+    checker.declare(program, false);
+    checker.resolve(&prelude, true);
+    checker.resolve(program, false);
+    checker.hierarchy(program);
+    checker.reflected = reflect::collect(program);
+    checker.bodies(program);
+
+    checker.locate(None);
+    if checker.errors.is_empty() {
+        return Ok(checker.facts);
     }
-    check.names = vec!["layout"];
-    for (_, expr) in &fmt_decl.meta {
-        check.expr(expr);
-    }
+    let sites = checker.sites;
+    Err(checker
+        .errors
+        .into_iter()
+        .zip(sites)
+        .map(|(error, (item, span))| Diagnostic {
+            module: item
+                .and_then(|i| program.modules.get(i).cloned())
+                .unwrap_or_default(),
+            span,
+            error,
+        })
+        .collect())
 }
 
-impl<'a> FormatCheck<'a> {
-    fn fields(&mut self, fields: &'a [LayoutField]) {
-        let outer = self.names.len();
-        for field in fields {
-            if let Some(offset) = &field.offset {
-                self.expr(offset);
+#[derive(Default)]
+pub(crate) struct Checker {
+    pub table: Table,
+    pub facts: Facts,
+    pub reflected: std::collections::BTreeMap<String, Reflected>,
+    pub errors: Vec<TypeError>,
+    /// The item and span that errors reported from now on belong to.
+    item: Option<usize>,
+    pub at: Option<Span>,
+    sites: Vec<(Option<usize>, Option<Span>)>,
+}
+
+impl Checker {
+    /// Attributes pending errors to the current position, then moves to `at`.
+    pub fn locate(&mut self, at: Option<Span>) {
+        self.sites.resize(self.errors.len(), (self.item, self.at));
+        self.at = at;
+    }
+
+    fn enter(&mut self, program: &Program, item: usize) {
+        self.locate(program.spans.get(item).copied());
+        self.item = Some(item);
+    }
+
+    pub fn report(&mut self, context: &str, message: impl Into<String>) {
+        self.errors.push(TypeError::Invalid {
+            context: context.to_owned(),
+            message: message.into(),
+        });
+    }
+
+    /// Registers names, so declarations can refer to each other in any order.
+    fn declare(&mut self, program: &Program, prelude: bool) {
+        let layouts = layouts(program);
+        let mut memo = formats::Memo::with_codecs(&codecs(program));
+        for (index, item) in program.items.iter().enumerate() {
+            if !prelude {
+                self.enter(program, index);
             }
-            self.spec(&field.spec);
-            if let Some(expected) = &field.constraint {
-                self.expr(expected);
-            }
-            self.names.push(&field.name);
-        }
-        for field in fields {
-            if let FieldSpec::Typed {
-                verify: Some(verify),
-                ..
-            } = &field.spec
-            {
-                if verify.algorithm != "CRC32" {
-                    self.errors
-                        .push(TypeError::InvalidVerifyAlgorithm(verify.algorithm.clone()));
-                }
-                let covered = match &verify.covers {
-                    Expr::Range { start, end, .. } => vec![&**start, &**end],
-                    one => vec![one],
-                };
-                for expr in covered {
-                    if !matches!(expr, Expr::Ident(n) if fields.iter().any(|f| &f.name == n)) {
-                        self.errors.push(TypeError::UnknownField {
-                            format: self.format.to_owned(),
-                            name: "covers".to_owned(),
-                        });
+            let (name, kind) = match item {
+                Item::Struct(d) => (&d.name, DefKind::Struct),
+                Item::Class(d) => (&d.name, DefKind::Class),
+                Item::Enum(d) => (&d.name, DefKind::Enum),
+                Item::Interface(d) => (&d.name, DefKind::Interface),
+                // An annotation is also the struct reflection hands back.
+                Item::Annotation(d) => (&d.name, DefKind::Struct),
+                Item::Format(d) => {
+                    if self.taken(&d.name) {
+                        self.errors.push(TypeError::DuplicateFormat(d.name.clone()));
                     }
+                    self.table
+                        .formats
+                        .insert(d.name.clone(), formats::record(d, &layouts, &mut memo));
+                    continue;
                 }
+                _ => continue,
+            };
+            if self.taken(name) {
+                self.report(name, "a type with this name already exists");
+                continue;
             }
-        }
-        self.names.truncate(outer);
-    }
-
-    fn spec(&mut self, spec: &'a FieldSpec) {
-        match spec {
-            FieldSpec::Chunk { fields, .. } | FieldSpec::Struct { fields } => self.fields(fields),
-            FieldSpec::Array { len, elem } => {
-                self.expr(len);
-                self.spec(elem);
-            }
-            FieldSpec::Repeat {
-                inner,
-                binding,
-                until,
-            } => {
-                self.spec(inner);
-                let chunk_binding = match &**inner {
-                    FieldSpec::Chunk { binding, .. } => binding.as_deref(),
-                    _ => None,
-                };
-                self.names
-                    .push(binding.as_deref().or(chunk_binding).unwrap_or("current"));
-                self.expr(until);
-                self.names.pop();
-            }
-            FieldSpec::Typed { ty, .. } => {
-                let known = matches!(ty, TypeExpr::Path(p)
-                    if p.last().is_some_and(|n| PrimitiveType::from_name(n).is_some()));
-                if !known {
-                    let name = match ty {
-                        TypeExpr::Path(p) => p.join("::"),
-                        other => format!("{other:?}"),
-                    };
-                    self.errors.push(TypeError::UnknownType(name));
-                }
-            }
+            self.table
+                .defs
+                .insert(name.clone(), Def::new(kind, prelude));
         }
     }
 
-    /// Only the root of `a.b.c` is resolved here.
-    fn expr(&mut self, expr: &Expr) {
+    fn taken(&self, name: &str) -> bool {
+        self.table.defs.contains_key(name) || self.table.formats.contains_key(name)
+    }
+
+    /// Turns a written type into a semantic one, reporting unknown names.
+    pub fn ty(&mut self, expr: &TypeExpr, generics: &BTreeSet<String>) -> Type {
         match expr {
-            Expr::Ident(name) => {
-                if !self.names.contains(&name.as_str()) {
-                    self.errors.push(TypeError::UnknownField {
-                        format: self.format.to_owned(),
-                        name: name.clone(),
-                    });
-                }
+            TypeExpr::Void => Type::Void,
+            TypeExpr::Ref { mutable, inner } => {
+                Type::Ref(*mutable, Box::new(self.ty(inner, generics)))
             }
-            Expr::Field { target, .. } => self.expr(target),
-            Expr::As { expr, .. } => self.expr(expr),
-            Expr::Binary { left, right, .. } => {
-                self.expr(left);
-                self.expr(right);
+            TypeExpr::Array { elem, .. } => Type::Array(Box::new(self.ty(elem, generics))),
+            TypeExpr::Slice(elem) => Type::Slice(Box::new(self.ty(elem, generics))),
+            TypeExpr::Optional(inner) => Type::Optional(Box::new(self.ty(inner, generics))),
+            TypeExpr::Path(path) => self.named_type(&path.join("::"), &[], generics),
+            TypeExpr::Generic { path, args } => {
+                let args: Vec<Type> = args.iter().map(|a| self.ty(a, generics)).collect();
+                self.named_type(&path.join("::"), &args, generics)
             }
-            _ => {}
         }
     }
-}
 
-fn check_fn(fn_decl: &FnDecl, formats: &BTreeSet<String>, errors: &mut Vec<TypeError>) {
-    let mut ctx = FnContext {
-        name: fn_decl.name.clone(),
-        has_error_spec: !fn_decl.errors.is_empty(),
-        ..FnContext::default()
-    };
-
-    for cap in &fn_decl.caps {
-        if let Expr::Call { callee, args, .. } = cap
-            && let Expr::Path(segs) = callee.as_ref()
-            && segs.first().map(String::as_str) == Some("cap")
-        {
-            let target = args.first().and_then(expr_root_ident).unwrap_or_default();
-            match segs.get(1).map(String::as_str) {
-                Some("read") => {
-                    ctx.read_caps.insert(target);
-                }
-                Some("write") => {
-                    ctx.write_caps.insert(target);
-                }
+    fn named_type(&mut self, name: &str, args: &[Type], generics: &BTreeSet<String>) -> Type {
+        if args.is_empty() {
+            if generics.contains(name) {
+                return Type::Param(name.to_owned());
+            }
+            if let Some(n) = INTS.iter().find(|n| **n == name) {
+                return Type::Int(Some(n));
+            }
+            if let Some(n) = FLOATS.iter().find(|n| **n == name) {
+                return Type::Float(Some(n));
+            }
+            match name {
+                "bool" => return Type::Bool,
+                "str" => return Type::Str,
+                "ByteView" => return Type::Slice(Box::new(Type::Int(Some("u8")))),
                 _ => {}
             }
-        }
-    }
-
-    ctx.push_scope();
-    for param in &fn_decl.params {
-        let is_mut = matches!(param.ty, TypeExpr::Ref { mutable: true, .. });
-        ctx.insert(param.name.clone(), is_mut);
-    }
-
-    check_block(&fn_decl.body, &mut ctx, formats, errors);
-    ctx.pop_scope();
-}
-
-fn check_block(
-    block: &Block,
-    ctx: &mut FnContext,
-    formats: &BTreeSet<String>,
-    errors: &mut Vec<TypeError>,
-) {
-    ctx.push_scope();
-    for stmt in &block.stmts {
-        check_stmt(stmt, ctx, formats, errors);
-    }
-    ctx.pop_scope();
-}
-
-fn check_stmt(
-    stmt: &Stmt,
-    ctx: &mut FnContext,
-    formats: &BTreeSet<String>,
-    errors: &mut Vec<TypeError>,
-) {
-    match stmt {
-        Stmt::Let {
-            mutable,
-            name,
-            value,
-            ..
-        } => {
-            check_expr(value, ctx, formats, errors);
-            ctx.insert(name.clone(), *mutable);
-        }
-        Stmt::Defer(expr) | Stmt::Emit(expr) | Stmt::Expr(expr) => {
-            check_expr(expr, ctx, formats, errors);
-        }
-        Stmt::Return(Some(expr)) => check_expr(expr, ctx, formats, errors),
-        Stmt::Return(None) => {}
-        Stmt::For {
-            binding,
-            iter,
-            body,
-            ..
-        } => {
-            check_expr(iter, ctx, formats, errors);
-            ctx.push_scope();
-            ctx.insert(binding.clone(), false);
-            check_block(body, ctx, formats, errors);
-            ctx.pop_scope();
-        }
-        Stmt::If {
-            cond,
-            then_branch,
-            else_branch,
-        } => {
-            check_expr(cond, ctx, formats, errors);
-            check_block(then_branch, ctx, formats, errors);
-            if let Some(eb) = else_branch {
-                check_block(eb, ctx, formats, errors);
+            if let Some(record) = self.table.formats.get(name) {
+                return record.clone();
             }
         }
-        Stmt::Match { scrutinee, arms } => {
-            check_expr(scrutinee, ctx, formats, errors);
-            for arm in arms {
-                check_stmt(&arm.body, ctx, formats, errors);
+        match self.table.defs.get(name) {
+            Some(def) if def.generics.len() == args.len() => {
+                Type::Named(name.to_owned(), args.to_vec())
+            }
+            Some(def) => {
+                let expected = def.generics.len();
+                self.report(
+                    name,
+                    format!("takes {expected} type arguments, got {}", args.len()),
+                );
+                Type::Unknown
+            }
+            None => {
+                self.errors.push(TypeError::UnknownType(name.to_owned()));
+                Type::Unknown
             }
         }
     }
-}
 
-fn check_expr(
-    expr: &Expr,
-    ctx: &mut FnContext,
-    formats: &BTreeSet<String>,
-    errors: &mut Vec<TypeError>,
-) {
-    match expr {
-        Expr::Try(inner) => {
-            if !ctx.has_error_spec {
-                errors.push(TypeError::TryWithoutErrorSpec {
-                    function: ctx.name.clone(),
-                });
-            }
-            check_expr(inner, ctx, formats, errors);
-        }
-        Expr::Inspect { target, clauses } => {
-            check_expr(target, ctx, formats, errors);
-            for clause in clauses {
-                if let Some(fmt_name) = &clause.using_format
-                    && !formats.contains(fmt_name)
+    fn generics(
+        &mut self,
+        params: &[GenericParam],
+        outer: &BTreeSet<String>,
+    ) -> (Vec<(String, Vec<Type>)>, BTreeSet<String>) {
+        let mut scope = outer.clone();
+        scope.extend(params.iter().map(|p| p.name.clone()));
+        let resolved = params
+            .iter()
+            .map(|p| {
+                let bounds: Vec<Type> = p.bounds.iter().map(|b| self.ty(b, &scope)).collect();
+                for bound in &bounds {
+                    let interface = matches!(bound, Type::Named(n, _)
+                        if self.table.defs.get(n).is_some_and(|d| d.kind == DefKind::Interface));
+                    // Unresolved names were already reported; forward ones are checked later.
+                    let pending = matches!(bound, Type::Unknown | Type::Named(..));
+                    if !interface && !pending {
+                        self.report(&p.name, format!("bound `{bound}` is not an interface"));
+                    }
+                }
+                (p.name.clone(), bounds)
+            })
+            .collect();
+        (resolved, scope)
+    }
+
+    fn signature(&mut self, decl: &FnDecl, owner: &str, outer: &BTreeSet<String>) -> Sig {
+        let (generics, scope) = self.generics(&decl.generics, outer);
+        let params = decl
+            .params
+            .iter()
+            .map(|p| (p.name.clone(), self.ty(&p.ty, &scope)))
+            .collect();
+        let ret = self.ty(&decl.ret, &scope);
+        let errors = decl
+            .errors
+            .iter()
+            .map(|e| match self.ty(e, &scope) {
+                Type::Named(name, _)
+                    if self.table.defs.get(&name).map(|d| d.kind) == Some(DefKind::Enum) =>
                 {
-                    errors.push(TypeError::UnknownFormat(fmt_name.clone()));
+                    name
                 }
-            }
-        }
-        Expr::Call { callee, args, .. } => {
-            check_call_capabilities(callee, args, ctx, formats, errors);
-            check_expr(callee, ctx, formats, errors);
-            for arg in args {
-                check_expr(arg, ctx, formats, errors);
-            }
-        }
-        Expr::Field { target, .. } => check_expr(target, ctx, formats, errors),
-        Expr::Index { target, index } => {
-            check_expr(target, ctx, formats, errors);
-            check_expr(index, ctx, formats, errors);
-        }
-        Expr::Range { start, end, .. } => {
-            check_expr(start, ctx, formats, errors);
-            check_expr(end, ctx, formats, errors);
-        }
-        Expr::As { expr: inner, .. } => check_expr(inner, ctx, formats, errors),
-        Expr::Binary { left, right, .. } => {
-            check_expr(left, ctx, formats, errors);
-            check_expr(right, ctx, formats, errors);
-        }
-        Expr::Tuple(items) | Expr::Array(items) => {
-            for item in items {
-                check_expr(item, ctx, formats, errors);
-            }
-        }
-        Expr::StructLit { fields, .. } => {
-            for (_, val) in fields {
-                if let Some(v) = val {
-                    check_expr(v, ctx, formats, errors);
+                Type::Unknown => "?".to_owned(),
+                other => {
+                    self.report(&decl.name, format!("error type `{other}` must be an enum"));
+                    "?".to_owned()
                 }
+            })
+            .collect();
+        let mut caps = Vec::new();
+        for cap in &decl.caps {
+            match cap {
+                Expr::Call { callee, args, .. }
+                    if args.len() == 1
+                        && matches!(&**callee, Expr::Path(p) if p.len() == 2 && p[0] == "cap"
+                            && (p[1] == "read" || p[1] == "write")) =>
+                {
+                    let write = matches!(&**callee, Expr::Path(p) if p[1] == "write");
+                    caps.push((write, args[0].clone()));
+                }
+                _ => self.report(&decl.name, "expected `cap::read(x)` or `cap::write(x)`"),
             }
         }
-        Expr::Ident(name) => {
-            if !formats.contains(name) && ctx.lookup(name).is_none() {
-                errors.push(TypeError::UndefinedIdent(name.clone()));
-            }
+        Sig {
+            generics,
+            receiver: decl.receiver,
+            params,
+            ret,
+            errors,
+            caps,
+            visibility: decl.visibility,
+            open: decl.open,
+            is_abstract: decl.is_abstract,
+            has_body: decl.body.is_some(),
+            owner: owner.to_owned(),
         }
-        Expr::Int(_)
-        | Expr::Str(_)
-        | Expr::Bytes(_)
-        | Expr::Bool(_)
-        | Expr::Wildcard
-        | Expr::Path(_) => {}
     }
-}
 
-fn check_call_capabilities(
-    callee: &Expr,
-    args: &[Expr],
-    ctx: &FnContext,
-    formats: &BTreeSet<String>,
-    errors: &mut Vec<TypeError>,
-) {
-    if let Expr::Path(segs) = callee
-        && let (Some(ns), Some(method)) = (
-            segs.first().map(String::as_str),
-            segs.get(1).map(String::as_str),
-        )
-        && matches!(ns, "File" | "Directory" | "Archive")
-    {
-        if method != "open" {
-            errors.push(TypeError::UnsupportedCall(format!("{ns}::{method}")));
+    fn methods(&mut self, owner: &str, methods: &[FnDecl], outer: &BTreeSet<String>) {
+        for decl in methods {
+            let sig = self.signature(decl, owner, outer);
+            if let Some(def) = self.table.defs.get_mut(owner)
+                && def.methods.insert(decl.name.clone(), sig).is_some()
+            {
+                self.report(owner, format!("duplicate method `{}`", decl.name));
+            }
+        }
+    }
+
+    /// Fills in fields, variants, and signatures.
+    fn resolve(&mut self, program: &Program, prelude: bool) {
+        let none = BTreeSet::new();
+        // Generic arity must be known before any type mentions these names.
+        for item in &program.items {
+            let (name, params) = match item {
+                Item::Struct(d) => (&d.name, &d.generics),
+                Item::Class(d) => (&d.name, &d.generics),
+                Item::Enum(d) => (&d.name, &d.generics),
+                Item::Interface(d) => (&d.name, &d.generics),
+                _ => continue,
+            };
+            if let Some(def) = self.table.defs.get_mut(name) {
+                def.generics = params
+                    .iter()
+                    .map(|p| (p.name.clone(), Vec::new()))
+                    .collect();
+            }
+        }
+        for (index, item) in program.items.iter().enumerate() {
+            if !prelude {
+                self.enter(program, index);
+            }
+            match item {
+                Item::Annotation(d) => {
+                    let params: Vec<Type> =
+                        d.params.iter().map(|p| self.ty(&p.ty, &none)).collect();
+                    if let Some(def) = self.table.defs.get_mut(&d.name) {
+                        def.fields = d
+                            .params
+                            .iter()
+                            .zip(&params)
+                            .map(|(p, ty)| Field {
+                                name: p.name.clone(),
+                                ty: ty.clone(),
+                                visibility: Visibility::Public,
+                                mutable: false,
+                            })
+                            .collect();
+                    }
+                    if self
+                        .table
+                        .annotations
+                        .insert(d.name.clone(), params)
+                        .is_some()
+                        || matches!(
+                            d.name.as_str(),
+                            "override" | "test" | "deprecated" | "endian"
+                        )
+                    {
+                        self.report(&d.name, "duplicate annotation");
+                    }
+                }
+                Item::Struct(d) => {
+                    let (generics, scope) = self.generics(&d.generics, &none);
+                    let fields = self.fields(&d.name, &d.fields, &scope);
+                    if let Some(def) = self.table.defs.get_mut(&d.name) {
+                        def.generics = generics;
+                        def.fields = fields;
+                    }
+                }
+                Item::Enum(d) => {
+                    let (generics, scope) = self.generics(&d.generics, &none);
+                    let variants: Vec<(String, Vec<Type>)> = d
+                        .variants
+                        .iter()
+                        .map(|(n, ts)| (n.clone(), ts.iter().map(|t| self.ty(t, &scope)).collect()))
+                        .collect();
+                    let unique: BTreeSet<&String> = variants.iter().map(|v| &v.0).collect();
+                    if unique.len() != variants.len() {
+                        self.report(&d.name, "duplicate variant");
+                    }
+                    if let Some(def) = self.table.defs.get_mut(&d.name) {
+                        def.generics = generics;
+                        def.variants = variants;
+                    }
+                }
+                Item::Class(d) => {
+                    let (generics, scope) = self.generics(&d.generics, &none);
+                    let fields = self.fields(&d.name, &d.fields, &scope);
+                    let base = d.extends.as_ref().map(|t| self.ty(t, &scope));
+                    let interfaces = d.implements.iter().map(|t| self.ty(t, &scope)).collect();
+                    if let Some(def) = self.table.defs.get_mut(&d.name) {
+                        def.generics = generics;
+                        def.fields = fields;
+                        def.base = base;
+                        def.interfaces = interfaces;
+                        def.open = d.open || d.is_abstract;
+                        def.is_abstract = d.is_abstract;
+                    }
+                    self.methods(&d.name, &d.methods, &scope);
+                }
+                Item::Interface(d) => {
+                    let (generics, mut scope) = self.generics(&d.generics, &none);
+                    let interfaces = d.extends.iter().map(|t| self.ty(t, &scope)).collect();
+                    if let Some(def) = self.table.defs.get_mut(&d.name) {
+                        def.generics = generics;
+                        def.interfaces = interfaces;
+                    }
+                    scope.insert("Self".to_owned());
+                    self.methods(&d.name, &d.methods, &scope);
+                }
+                Item::Fn(d) => {
+                    let sig = self.signature(d, "", &none);
+                    if self.table.fns.insert(d.name.clone(), sig).is_some() {
+                        self.errors
+                            .push(TypeError::DuplicateFunction(d.name.clone()));
+                    }
+                }
+                Item::Use(path) => {
+                    let known = path.first().is_some_and(|p| p == "std")
+                        && path
+                            .last()
+                            .is_some_and(|n| self.table.defs.get(n).is_some_and(|d| d.prelude));
+                    if !known && !prelude {
+                        self.report(
+                            "use",
+                            format!(
+                                "cannot import `{}`: only `std` is available",
+                                path.join("::")
+                            ),
+                        );
+                    }
+                }
+                Item::Impl(_) | Item::Format(_) => {}
+            }
+        }
+        // `impl` blocks come last: their targets must already be filled in.
+        for (index, item) in program.items.iter().enumerate() {
+            if !prelude {
+                self.enter(program, index);
+            }
+            let Item::Impl(d) = item else {
+                continue;
+            };
+            let (_, scope) = self.generics(&d.generics, &none);
+            let interface = d.interface.as_ref().map(|t| self.ty(t, &scope));
+            let target = self.ty(&d.target, &scope);
+            let Type::Named(name, _) = &target else {
+                if target != Type::Unknown {
+                    self.report("impl", format!("cannot add methods to `{target}`"));
+                }
+                continue;
+            };
+            if self.table.defs.get(name).is_none_or(|d| d.prelude) {
+                self.report("impl", format!("cannot add methods to `{name}`"));
+                continue;
+            }
+            if let Some(interface) = interface
+                && let Some(def) = self.table.defs.get_mut(name)
+            {
+                def.interfaces.push(interface);
+            }
+            self.methods(name, &d.methods, &scope);
+        }
+    }
+
+    fn fields(
+        &mut self,
+        owner: &str,
+        fields: &[FieldDecl],
+        scope: &BTreeSet<String>,
+    ) -> Vec<Field> {
+        let mut seen = BTreeSet::new();
+        fields
+            .iter()
+            .map(|f| {
+                if !seen.insert(&f.name) {
+                    self.report(owner, format!("duplicate field `{}`", f.name));
+                }
+                Field {
+                    name: f.name.clone(),
+                    ty: self.ty(&f.ty, scope),
+                    visibility: f.visibility,
+                    mutable: f.mutable,
+                }
+            })
+            .collect()
+    }
+
+    /// Inheritance, overrides, and interface obligations.
+    fn hierarchy(&mut self, program: &Program) {
+        let names: Vec<String> = self
+            .table
+            .defs
+            .iter()
+            .filter(|(_, d)| !d.prelude)
+            .map(|(n, _)| n.clone())
+            .collect();
+        // Break cycles first, so later walks terminate.
+        for name in &names {
+            if self.reaches(name, name, &mut BTreeSet::new()) {
+                self.report(name, "inheritance cycle");
+                if let Some(def) = self.table.defs.get_mut(name) {
+                    def.base = None;
+                    def.interfaces.clear();
+                }
+            }
+        }
+        for name in &names {
+            let Some(def) = self.table.defs.get(name).cloned() else {
+                continue;
+            };
+            let item = program.items.iter().position(|i| match i {
+                Item::Struct(d) => d.name == *name,
+                Item::Class(d) => d.name == *name,
+                Item::Enum(d) => d.name == *name,
+                _ => false,
+            });
+            if let Some(item) = item {
+                self.enter(program, item);
+            }
+            if let Some(Type::Named(base, _)) = &def.base {
+                let ok = self
+                    .table
+                    .defs
+                    .get(base)
+                    .is_some_and(|b| b.kind == DefKind::Class && b.open);
+                if !ok {
+                    self.report(name, format!("`{base}` is not an `open` class"));
+                }
+            }
+            for interface in &def.interfaces {
+                if let Type::Named(i, _) = interface
+                    && self.table.defs.get(i).map(|d| d.kind) != Some(DefKind::Interface)
+                {
+                    self.report(name, format!("`{i}` is not an interface"));
+                }
+            }
+            if def.kind == DefKind::Class {
+                self.class_rules(name, &def, program);
+            }
+            if def.kind != DefKind::Interface {
+                self.obligations(name, &def);
+            }
+        }
+    }
+
+    fn reaches(&self, from: &str, goal: &str, seen: &mut BTreeSet<String>) -> bool {
+        let Some(def) = self.table.defs.get(from) else {
+            return false;
+        };
+        def.base.iter().chain(&def.interfaces).any(|parent| {
+            matches!(parent, Type::Named(n, _)
+                if n == goal || (seen.insert(n.clone()) && self.reaches(n, goal, seen)))
+        })
+    }
+
+    fn class_rules(&mut self, name: &str, def: &Def, program: &Program) {
+        let inherited = def.base.clone();
+        if let Some(base) = &inherited {
+            for field in &def.fields {
+                if self.table.field(base, &field.name).is_some() {
+                    self.report(name, format!("field `{}` is already inherited", field.name));
+                }
+            }
+        }
+        let decls = program.items.iter().find_map(|i| match i {
+            Item::Class(c) if c.name == name => Some(&c.methods),
+            _ => None,
+        });
+        for decl in decls.into_iter().flatten() {
+            let Some(sig) = def.methods.get(&decl.name) else {
+                continue;
+            };
+            let overrides = decl.annotations.iter().any(|a| a.name == "override");
+            let parent = inherited
+                .as_ref()
+                .and_then(|b| self.table.method(b, &decl.name));
+            match parent {
+                Some(parent) => {
+                    if !overrides {
+                        self.report(name, format!("`{}` needs `@override`", decl.name));
+                    }
+                    if !(parent.open || parent.is_abstract) {
+                        self.report(name, format!("`{}` is not `open` in the base", decl.name));
+                    }
+                    if !same_signature(sig, &parent) {
+                        self.report(
+                            name,
+                            format!("`{}` does not match the base signature", decl.name),
+                        );
+                    }
+                }
+                None if overrides
+                    && !def
+                        .interfaces
+                        .iter()
+                        .any(|i| self.table.method(i, &decl.name).is_some()) =>
+                {
+                    self.report(name, format!("`{}` overrides nothing", decl.name));
+                }
+                None => {}
+            }
+            if sig.is_abstract && (!def.is_abstract || sig.has_body) {
+                self.report(
+                    name,
+                    format!(
+                        "abstract `{}` needs an abstract class and no body",
+                        decl.name
+                    ),
+                );
+            }
+        }
+    }
+
+    /// Concrete types must provide every abstract and interface method.
+    fn obligations(&mut self, name: &str, def: &Def) {
+        if def.is_abstract {
             return;
         }
-        let target = args.first().and_then(expr_root_ident).unwrap_or_default();
-        if !ctx.read_caps.contains(&target) {
-            errors.push(TypeError::MissingCapability {
-                function: ctx.name.clone(),
-                required: format!("cap::read({target})"),
-            });
-        }
-        let is_rw = args.get(1).is_some_and(
-            |a| matches!(a, Expr::Path(p) if p.last().map(String::as_str) == Some("ReadWrite")),
-        );
-        if is_rw && !ctx.write_caps.contains(&target) {
-            errors.push(TypeError::MissingCapability {
-                function: ctx.name.clone(),
-                required: format!("cap::write({target})"),
-            });
+        let args = def
+            .generics
+            .iter()
+            .map(|(n, _)| Type::Param(n.clone()))
+            .collect();
+        let me = Type::Named(name.to_owned(), args);
+        for parent in self.table.supertypes(&me) {
+            let Type::Named(owner, owner_args) = &parent else {
+                continue;
+            };
+            let Some(owner_def) = self.table.defs.get(owner) else {
+                continue;
+            };
+            let mut map = owner_def.bindings(owner_args);
+            map.insert("Self".to_owned(), me.clone());
+            let required: Vec<(String, Sig)> = owner_def
+                .methods
+                .iter()
+                .filter(|(_, s)| {
+                    s.is_abstract || (owner_def.kind == DefKind::Interface && !s.has_body)
+                })
+                .map(|(n, s)| (n.clone(), s.clone()))
+                .collect();
+            for (method, mut wanted) in required {
+                wanted.ret = wanted.ret.substitute(&map);
+                for param in &mut wanted.params {
+                    param.1 = param.1.substitute(&map);
+                }
+                match self.table.method(&me, &method) {
+                    Some(found) if found.has_body => {
+                        if !same_signature(&found, &wanted) {
+                            self.report(
+                                name,
+                                format!("`{method}` does not match `{owner}::{method}`"),
+                            );
+                        }
+                    }
+                    _ => self.report(name, format!("missing `{owner}::{method}`")),
+                }
+            }
         }
     }
 
-    if let Expr::Field { target, field } = callee {
-        if matches!(field.as_str(), "write_all_at" | "flush")
-            && let Some(ident) = expr_root_ident(target)
-            && let Some(binding) = ctx.lookup(&ident)
-            && !binding.mutable
-        {
-            errors.push(TypeError::ImmutableMutation(ident));
+    pub fn annotations(&mut self, context: &str, list: &[Annotation], allowed: &[&str]) {
+        for a in list {
+            let builtin = matches!(
+                a.name.as_str(),
+                "override" | "test" | "deprecated" | "endian"
+            );
+            if builtin {
+                let args_ok = match a.name.as_str() {
+                    "deprecated" => matches!(a.args.as_slice(), [] | [Expr::Str(_)]),
+                    _ => a.args.is_empty(),
+                };
+                if !allowed.contains(&a.name.as_str()) || !args_ok {
+                    self.report(context, format!("`@{}` is not valid here", a.name));
+                }
+                continue;
+            }
+            let Some(params) = self.table.annotations.get(&a.name).cloned() else {
+                self.report(context, format!("unknown annotation `@{}`", a.name));
+                continue;
+            };
+            let fits = params.len() == a.args.len()
+                && a.args.iter().zip(&params).all(|(arg, ty)| {
+                    matches!(
+                        (arg, ty),
+                        (Expr::Int(_), Type::Int(_))
+                            | (Expr::Str(_), Type::Str)
+                            | (Expr::Bool(_), Type::Bool)
+                    )
+                });
+            if !fits {
+                self.report(context, format!("wrong arguments for `@{}`", a.name));
+            }
         }
+    }
 
-        if field == "matches"
-            && let Some(Expr::Ident(fmt_name)) = args.first()
-            && !formats.contains(fmt_name)
-        {
-            errors.push(TypeError::UnknownFormat(fmt_name.clone()));
+    fn bodies(&mut self, program: &Program) {
+        let layouts = layouts(program);
+        let codecs = codecs(program);
+        for (index, item) in program.items.iter().enumerate() {
+            self.enter(program, index);
+            match item {
+                Item::Format(d) => {
+                    if let Some(layout) = &d.layout {
+                        self.layout_annotations(&layout.fields);
+                    }
+                    formats::check_format(d, &layouts, &codecs, &mut self.errors);
+                }
+                Item::Fn(d) => {
+                    let allowed: &[&str] = if d.params.is_empty() {
+                        &["test", "deprecated"]
+                    } else {
+                        &["deprecated"]
+                    };
+                    self.annotations(&d.name, &d.annotations, allowed);
+                    let Some(sig) = self.table.fns.get(&d.name).cloned() else {
+                        continue;
+                    };
+                    if d.body.is_none() {
+                        self.report(&d.name, "a function needs a body");
+                    }
+                    Body::check(self, d, &sig, None);
+                }
+                Item::Struct(d) => {
+                    self.annotations(&d.name, &d.annotations, &["deprecated"]);
+                    self.field_annotations(&d.fields);
+                }
+                Item::Enum(d) => self.annotations(&d.name, &d.annotations, &["deprecated"]),
+                Item::Class(d) => {
+                    self.annotations(&d.name, &d.annotations, &["deprecated"]);
+                    self.field_annotations(&d.fields);
+                    self.method_bodies(&d.name, &d.methods);
+                }
+                Item::Interface(d) => {
+                    self.annotations(&d.name, &d.annotations, &["deprecated"]);
+                    self.method_bodies(&d.name, &d.methods);
+                }
+                Item::Impl(d) => {
+                    if let TypeExpr::Path(p) | TypeExpr::Generic { path: p, .. } = &d.target {
+                        self.method_bodies(&p.join("::"), &d.methods);
+                    }
+                }
+                Item::Use(_) | Item::Annotation(_) => {}
+            }
+        }
+    }
+
+    fn field_annotations(&mut self, fields: &[FieldDecl]) {
+        for field in fields {
+            self.annotations(&field.name, &field.annotations, &["deprecated"]);
+        }
+    }
+
+    fn layout_annotations(&mut self, fields: &[LayoutField]) {
+        for field in fields {
+            self.annotations(&field.name, &field.annotations, &["deprecated"]);
+            self.spec_annotations(&field.spec);
+        }
+    }
+
+    fn spec_annotations(&mut self, spec: &FieldSpec) {
+        match spec {
+            FieldSpec::Struct { fields } | FieldSpec::Chunk { fields, .. } => {
+                self.layout_annotations(fields);
+            }
+            FieldSpec::Array { elem, .. } => self.spec_annotations(elem),
+            FieldSpec::Repeat { inner, .. } => self.spec_annotations(inner),
+            FieldSpec::Via { input, .. } => self.spec_annotations(input),
+            FieldSpec::Match { arms, .. } => {
+                for (_, arm) in arms {
+                    self.spec_annotations(arm);
+                }
+            }
+            FieldSpec::Typed { .. } | FieldSpec::Bits { .. } | FieldSpec::Value(_) => {}
+        }
+    }
+
+    fn method_bodies(&mut self, owner: &str, methods: &[FnDecl]) {
+        for decl in methods {
+            self.annotations(&decl.name, &decl.annotations, &["override", "deprecated"]);
+            let Some(def) = self.table.defs.get(owner) else {
+                continue;
+            };
+            let Some(sig) = def.methods.get(&decl.name).cloned() else {
+                continue;
+            };
+            let may_omit = def.kind == DefKind::Interface || sig.is_abstract;
+            if !sig.has_body && !may_omit {
+                self.report(owner, format!("`{}` has no body", decl.name));
+                continue;
+            }
+            let Some(def) = self.table.defs.get(owner) else {
+                continue;
+            };
+            let args = def
+                .generics
+                .iter()
+                .map(|(n, _)| Type::Param(n.clone()))
+                .collect();
+            let me = if def.kind == DefKind::Interface {
+                Type::Param("Self".to_owned())
+            } else {
+                Type::Named(owner.to_owned(), args)
+            };
+            Body::check(self, decl, &sig, Some((owner, me)));
         }
     }
 }
 
-fn expr_root_ident(expr: &Expr) -> Option<String> {
-    match expr {
-        Expr::Ident(name) => Some(name.clone()),
-        _ => None,
-    }
+/// Classes without state that implement `Codec<T>` for a plain `T`.
+fn codecs(program: &Program) -> formats::Codecs {
+    program
+        .items
+        .iter()
+        .filter_map(|item| {
+            let Item::Class(d) = item else {
+                return None;
+            };
+            if !d.fields.is_empty() || !d.generics.is_empty() || d.is_abstract {
+                return None;
+            }
+            let decoded = d.implements.iter().find_map(|i| match i {
+                TypeExpr::Generic { path, args } if path.join("::") == "Codec" => args.first(),
+                _ => None,
+            })?;
+            Some((d.name.clone(), formats::plain(decoded)?))
+        })
+        .collect()
+}
+
+fn layouts(program: &Program) -> formats::Formats<'_> {
+    program
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Format(f) => Some((f.name.as_str(), f)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn same_signature(a: &Sig, b: &Sig) -> bool {
+    a.receiver == b.receiver
+        && a.ret == b.ret
+        && a.params.len() == b.params.len()
+        && a.params.iter().zip(&b.params).all(|(x, y)| x.1 == y.1)
+        && a.errors.iter().all(|e| b.errors.contains(e))
+        // Callers only see `b`, so `a` may not demand capabilities `b` does not.
+        && a.caps.iter().all(|cap| {
+            b.caps.contains(cap) && a.params.iter().map(|p| &p.0).eq(b.params.iter().map(|p| &p.0))
+        })
+        && (a.visibility == b.visibility || b.visibility == Visibility::Default)
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use lunitte_syntax::{lex, parse};
-
-    #[test]
-    fn typechecks_example_baseline_cleanly() {
-        let src = include_str!("../../../example.txt");
-        let Ok(tokens) = lex(src) else {
-            panic!("example.txt should lex");
-        };
-        let Ok(program) = parse(&tokens) else {
-            panic!("example.txt should parse");
-        };
-        assert_eq!(check_program(&program), Ok(()));
-    }
-
-    #[test]
-    fn rejects_read_write_open_without_write_cap() {
-        let src = r"
-            fn bad(path: Path) -> void ! IoError with cap::read(path) {
-                let mut f = try File::open(path, OpenMode::ReadWrite);
-                defer f.close();
-            }
-        ";
-        let Ok(tokens) = lex(src) else {
-            panic!("should lex");
-        };
-        let Ok(program) = parse(&tokens) else {
-            panic!("should parse");
-        };
-        let err = check_program(&program);
-        assert!(matches!(
-            err,
-            Err(ref list) if list.contains(&TypeError::MissingCapability {
-                function: "bad".to_owned(),
-                required: "cap::write(path)".to_owned(),
-            })
-        ));
-    }
-
-    fn errors_of(src: &str) -> Vec<TypeError> {
-        let Ok(tokens) = lex(src) else {
-            panic!("should lex");
-        };
-        let Ok(program) = parse(&tokens) else {
-            panic!("should parse");
-        };
-        check_program(&program).err().unwrap_or_default()
-    }
-
-    #[test]
-    fn rejects_what_the_runtime_cannot_do() {
-        let errors = errors_of("fn f(p: Path) -> void ! IoError { try File::create(p); }");
-        assert_eq!(
-            errors,
-            [TypeError::UnsupportedCall("File::create".to_owned())]
-        );
-
-        let errors = errors_of("format F { layout { a: u24le, b: [missing]u8 } }");
-        assert!(errors.contains(&TypeError::UnknownType("u24le".to_owned())));
-        assert!(errors.contains(&TypeError::UnknownField {
-            format: "F".to_owned(),
-            name: "missing".to_owned(),
-        }));
-    }
-
-    #[test]
-    fn rejects_write_all_at_on_immutable_file() {
-        let src = r"
-            fn bad(path: Path, data: ByteView) -> void ! IoError with cap::read(path), cap::write(path) {
-                let f = try File::open(path, OpenMode::ReadWrite);
-                try f.write_all_at(0 as Offset, data);
-            }
-        ";
-        let Ok(tokens) = lex(src) else {
-            panic!("should lex");
-        };
-        let Ok(program) = parse(&tokens) else {
-            panic!("should parse");
-        };
-        let err = check_program(&program);
-        assert!(matches!(
-            err,
-            Err(ref list) if list.contains(&TypeError::ImmutableMutation("f".to_owned()))
-        ));
-    }
-}
+#[path = "tests.rs"]
+mod tests;

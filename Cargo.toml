@@ -18,10 +18,12 @@ categories = ["command-line-utilities", "development-tools"]
 lunitte-binary = { path = "crates/lunitte-binary", version = "0.1.0" }
 lunitte-core = { path = "crates/lunitte-core", version = "0.1.0" }
 lunitte-formats = { path = "crates/lunitte-formats", version = "0.1.0" }
+lunitte-gc = { path = "crates/lunitte-gc", version = "0.1.0" }
 lunitte-host-memory = { path = "crates/lunitte-host-memory", version = "0.1.0" }
 lunitte-host-native = { path = "crates/lunitte-host-native", version = "0.1.0" }
 lunitte-syntax = { path = "crates/lunitte-syntax", version = "0.1.0" }
 lunitte-typecheck = { path = "crates/lunitte-typecheck", version = "0.1.0" }
+lunitte-vm = { path = "crates/lunitte-vm", version = "0.1.0" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
@@ -38,3 +40,9 @@ missing_panics_doc = "allow"
 strip = true
 lto = true
 codegen-units = 1
+# Only the command line is built with it, and it never catches a panic.
+panic = "abort"
+
+# Decompression is unusably slow unoptimized.
+[profile.dev.package.miniz_oxide]
+opt-level = 3

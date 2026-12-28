@@ -1,0 +1,97 @@
+// A tour of the object model: structs, enums, interfaces, classes, inheritance.
+use std::File;
+
+annotation since(version: str);
+
+format Png {
+    mime: "image/png",
+    sig @0 { b"\x89PNG\r\n\x1a\n" }
+    layout @8 {
+        ihdr: chunk b"IHDR" {
+            data: struct { width: u32be, height: u32be, rest: [5]u8 },
+        },
+    }
+}
+
+interface Describe {
+    fn describe(&self) -> str;
+
+    fn print(&self) {
+        emit self.describe();
+    }
+}
+
+struct Size {
+    width:  u32,
+    height: u32,
+}
+
+impl Size {
+    fn pixels(&self) -> u64 {
+        return self.width as u64 * self.height as u64;
+    }
+}
+
+enum Audit {
+    Valid(Size),
+    Corrupt(FormatError),
+}
+
+impl Describe for Audit {
+    fn describe(&self) -> str {
+        match self {
+            Valid(size) -> {
+                if size.pixels() == 0 {
+                    return "empty";
+                }
+                return "ok";
+            },
+            Corrupt(_) -> return "corrupt",
+        }
+    }
+}
+
+@since("0.2")
+open class Auditor {
+    protected let file: File;
+
+    pub fn open(path: Path) -> Auditor ! IoError
+        with cap::read(path)
+    {
+        let file = try File::open(path, OpenMode::ReadOnly);
+        return Auditor { file: file };
+    }
+
+    pub open fn audit(&self) -> Audit ! IoError {
+        match inspect self.file using Png {
+            Ok(png) -> return Audit::Valid(Size {
+                width: png.ihdr.data.width,
+                height: png.ihdr.data.height,
+            }),
+            Err(FormatError::Signature) -> return Audit::Corrupt(FormatError::Signature),
+            Err(IoError::NotFound) -> return Err(IoError::NotFound),
+            Err(_) -> return Audit::Corrupt(FormatError::Parse),
+        }
+    }
+}
+
+class StrictAuditor extends Auditor {
+    @override
+    pub fn audit(&self) -> Audit ! IoError {
+        let result = try super.audit();
+        return result;
+    }
+}
+
+fn main(args: []Path) -> void ! IoError
+    with cap::read(args[0])
+{
+    let auditor = try Auditor::open(args[0]);
+    let result = try auditor.audit();
+    result.print();
+}
+
+@test
+fn counts_pixels() {
+    assert(Size { width: 2, height: 3 }.pixels() == 6);
+}
