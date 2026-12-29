@@ -1,0 +1,56 @@
+# Changelog
+
+All notable changes to **Lunitte** are documented here.
+
+This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
+and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+---
+
+## [Unreleased]
+
+First development version; nothing has been released yet. What it does not do
+yet is listed in [the roadmap](docs/ROADMAP.md).
+
+### Added
+
+#### Binary formats
+
+- `format` declarations with `sig`, `layout` and `meta`: sizes read from the
+  file, `struct`, `chunk`, `[n]T`, `repeat … until`, `peek`, offsets, constant
+  values and CRC32 verification.
+- Little and big endian integers, floats, `uleb128` and `sleb128`.
+- Decoding through `Deflate`, `Zlib`, another `format`, or a codec written in
+  Lunitte.
+- Bundled formats: PNG, ZIP and ZIP64, ELF64, WAV, AIFF, MP4/M4A/MOV and UTF-8
+  text.
+
+#### Language
+
+- Static types with structs, enums, classes with inheritance, interfaces,
+  generics, references and exhaustive `match`.
+- Errors as values, propagated with `try`, and cleanup with `defer`.
+- Annotations, which a program can read back.
+- Projects of several files with `use` and `pub`, rooted at `lunitte.toml`.
+
+#### Files
+
+- Reading and patching files, cursors, streams, directory walks, ZIP archives
+  and SHA-256.
+- `inspect`, which reports the identity, structure and metadata of a file.
+
+#### Tools
+
+- `lunitte check`: types, capabilities and formats.
+- `lunitte run`: a virtual machine over a typed intermediate representation,
+  with a garbage collector.
+- `lunitte build`: a native executable, through Cranelift.
+- `lunitte inspect`, `lunitte lex` and `lunitte parse`.
+
+### Security
+
+- A program reads and writes only what its `cap::read` and `cap::write` name,
+  and neither the compiler nor the runtime has an `unsafe` block.
+- Hostile input is bounded: limits on parsed values, nesting and decompressed
+  size, and checked arithmetic and indexes.
+- A patch never grows a file, and a directory walk does not follow links.

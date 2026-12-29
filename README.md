@@ -1,12 +1,99 @@
 # Lunitte
 
-A file-oriented programming language: binary formats are declared, and files are
-inspected against them, and programs run on a VM or compile to native
-executables, with a garbage collector. Early development (see [the roadmap](docs/ROADMAP.md)).
+![Lunitte banner](docs/assets/lunitte-banner.png)
+
+![Version](https://img.shields.io/badge/version-0.1.0-blue)
+![License](https://img.shields.io/badge/License-MIT-green)
+[![CI](https://github.com/core-red-project/lunitte/actions/workflows/ci.yml/badge.svg)](https://github.com/core-red-project/lunitte/actions/workflows/ci.yml)
+![MSRV](https://img.shields.io/badge/MSRV-1.93-orange)
+![Status](https://img.shields.io/badge/status-alpha-blueviolet)
+[![Discord](https://img.shields.io/badge/Discord-join-5865F2)](https://discord.gg/h3hhNY8VTE)
+[![Sponsor](https://img.shields.io/badge/Patreon-SxnnysideProject-F96854)](https://patreon.com/SxnnysideProject)
+
+<p align="center">
+  <strong>File-oriented ✦ Statically checked ✦ Compiles to native code</strong><br>
+  <em>A programming language where files and binary formats are first-class.</em>
+</p>
+
+<p align="center">
+  <a href="#about">About</a> ✦
+  <a href="#features">Features</a> ✦
+  <a href="#installation">Installation</a> ✦
+  <a href="#usage">Usage</a> ✦
+  <a href="#architecture">Architecture</a> ✦
+  <a href="#contributing">Contributing</a>
+</p>
+
+---
+
+## About
+
+**Lunitte** is a file-oriented, statically checked programming language designed
+around files, binary data, and structured formats as first-class language
+concepts.
+
+Unlike general-purpose languages that rely on external libraries and manually
+implemented parsers to interpret file structures, Lunitte provides native
+abstractions for defining formats, inspecting binary layouts, traversing
+archives, processing streams, and manipulating file resources.
+
+Its hybrid programming model combines declarative format definitions with
+imperative file operations, allowing developers to describe binary structures and
+build programs that process them.
+
+Lunitte supports interpreted execution through its virtual machine and
+compilation to native executables.
+
+It is currently in early development. See [the roadmap](docs/ROADMAP.md).
+
+### Philosophy
+
+> *"Files are first-class citizens."*
+
+Part of the Core Red Project realm within the Sxnnyside Project ecosystem.
+
+## Features
+
+- **Declared formats**: `sig`, `layout` and `meta`, sizes read from the file,
+  `repeat … until`, offsets and CRC32 verification, with user codecs.
+- **Bundled formats**: [PNG](formats/png.lun), [ZIP and ZIP64](formats/zip.lun),
+  [ELF64](formats/elf.lun), [WAV](formats/wav.lun), [AIFF](formats/aiff.lun),
+  [MP4/M4A/MOV](formats/mp4.lun) and [UTF-8 text](formats/text.lun).
+- **Static checks**: structs, enums, classes with inheritance, interfaces,
+  generics, exhaustive `match`, mutability, errors, capabilities and annotations.
+- **File operations**: streams, cursors, directories, ZIP archives, SHA-256 and
+  in-place patching.
+- **Two ways to run**: `run` interprets, `build` makes a native executable.
+
+## Installation
+
+### Prerequisites
+
+- Rust 1.93 (`rust-toolchain.toml` selects it)
+- [`just`](https://github.com/casey/just)
+- A system C compiler, for `lunitte build`
+
+### From Source
 
 ```bash
-cargo run -p lunitte-cli -- inspect formats/png.lun Png image.png
-cargo run -p lunitte-cli -- run examples/list_zip.lun archive.zip
+git clone https://github.com/core-red-project/lunitte.git
+cd lunitte
+
+just install
+just release
+```
+
+The binary is left in `target/release/lunitte`, next to the runtime library that
+`build` links. `just release` is a profile-guided build and needs the
+`llvm-tools` component, which `just install` adds. It has been tried on macOS
+only.
+
+## Usage
+
+```bash
+lunitte inspect formats/png.lun Png image.png
+lunitte run examples/list_zip.lun archive.zip
+lunitte build examples/list_zip.lun -o list_zip
 ```
 
 ```text
@@ -19,28 +106,30 @@ lunitte inspect <spec> <format> <target>
 ```
 
 `inspect` exits with 0 when the file is valid, 1 when it is not, and 2 on a
-usage, spec, or i/o error. `run` exits with 0, 1 on an uncaught error, and 2 on
-a runtime error or when the program does not compile.
+usage, spec or i/o error. `run` exits with 0, 1 on an uncaught error, and 2 on a
+runtime error or when the program does not compile.
 
-## What works today
+More programs: [audit PNGs](examples/audit_pngs.lun) and
+[patch a header](examples/patch_header.lun). The language is specified in
+[spec/](spec/).
 
-- `format` declarations: `sig`, `layout`, `meta`.
-- Integers `u8`–`u64` and `i8`–`i64` (`le`/`be`), `f32`/`f64`, `uleb128`, `sleb128`.
-- `struct`, `chunk`, `[n]T` with `n` read from the file, `repeat … until`,
-  `peek::<[N]u8>()`, `name @offset:`, `== value`, arithmetic, bit operators,
-  comparisons.
-- `verify CRC32 { covers: a..b }` over fields of the same struct.
-- Bundled formats: [PNG](formats/png.lun), [ZIP and ZIP64](formats/zip.lun),
-  [ELF64](formats/elf.lun), [WAV](formats/wav.lun), [AIFF](formats/aiff.lun),
-  [MP4/M4A/MOV](formats/mp4.lun), [UTF-8 text](formats/text.lun).
-- `check`: static types for structs, enums, classes with inheritance, interfaces,
-  generics, exhaustive `match`, mutability, error propagation, capabilities, and
-  annotations. See [the example](examples/audit.lun).
-- `run`: files, streams, cursors, directories, ZIP archives, SHA-256 and safe
-  in-place patching. See [audit PNGs](examples/audit_pngs.lun),
-  [list a ZIP](examples/list_zip.lun) and
-  [patch a header](examples/patch_header.lun).
+## Architecture
 
-Development: `just check`. For a fast binary use `just release` (profile-guided,
-needs the `llvm-tools` component); `just bench` compares it with CPython.
-`cargo build --release` alone is noticeably slower on call-heavy code.
+For a detailed breakdown, see [ARCHITECTURE.md](ARCHITECTURE.md).
+
+## Contributing
+
+Contributions are accepted. See [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines.
+
+Before contributing, read the [Code of Conduct](CODE_OF_CONDUCT.md).
+
+## License
+
+This project is licensed under **MIT** — see the [LICENSE](LICENSE) file for details.
+
+---
+
+<p align="center">
+  <strong>Lunitte</strong> — A Core Red Project<br>
+  <em>&copy; 2026 Sxnnyside Project</em>
+</p>

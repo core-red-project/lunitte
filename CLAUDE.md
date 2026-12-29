@@ -31,6 +31,22 @@ Cargo workspace (`edition = "2024"`, `rust-version = "1.93"`, `unsafe_code = "fo
 - `just release` / `just bench`: profile-guided build; compare it with CPython.
 - `just dev`: Lex `example.txt` via `lunitte-cli`.
 
+## Where things go
+
+| What | Where |
+|---|---|
+| A crate | `crates/lunitte-<name>` |
+| Crate tests | `crates/<crate>/tests` |
+| A bundled format | `formats/<name>.lun` |
+| An example program | `examples/<name>.lun` |
+| Language, binary model and runtime rules | `spec/` |
+| Roadmap and benchmarks | `docs/` |
+
+## Do not
+
+- Write `unsafe`, or call the filesystem or network from a core crate.
+- Change behaviour of `run` without `build` doing the same.
+
 ## Architectural Rules
 
 - Core crates (`lunitte-core`, `lunitte-syntax`) must remain free of OS-specific filesystem/network calls (`std::fs`, `std::net`). All external I/O goes through `HostAdapter`.

@@ -20,5 +20,5 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # rust-toolchain.toml says which one; rustup is on the runner.
       - run: rustup toolchain install
-      - run: cargo install just --locked
+      - run: cargo install just --locked --version 1.59.0
       - run: just check
