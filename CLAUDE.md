@@ -13,12 +13,10 @@ Cargo workspace (`edition = "2024"`, `rust-version = "1.93"`, `unsafe_code = "fo
 - `crates/lunitte-host-native`: Native OS `HostAdapter` backed by `std::fs`.
 - `crates/lunitte-syntax`: Lexer, tokens, spans, AST, parser, and module resolution (one namespace per file, `pub` exports, `lunitte.toml` marks the root).
 - `crates/lunitte-typecheck`: Static type, capability (`cap::read`/`cap::write`), and `!` error-propagation checker.
-- `crates/lunitte-gc`: Generational mark-sweep heap over handles (no `unsafe`).
-- `crates/lunitte-ir`: Typed IR with monomorphization, flat heap with a copying collector, and its VM. Behind `run --ir` and `build --ir`, which cover part of the language (see `docs/PROPUESTA_IR.md`).
-- `crates/lunitte-vm`: Bytecode compiler, stack VM and the runtime's native library.
-- `crates/lunitte-native`: Cranelift backend of `lunitte build`: functions over scalars, bytes, local lists and plain structs become machine code, the rest stays interpreted.
+- `crates/lunitte-ir`: Typed IR with monomorphization, flat heap with a copying collector, the VM of `run` and the file operations both ways of running share.
+- `crates/lunitte-native`: Cranelift backend of `lunitte build`: the whole IR becomes machine code.
 - `crates/lunitte-rt`: Static library a built program links against. The only crate that may write `unsafe(no_mangle)`, and nothing else unsafe (a test checks it).
-- `crates/lunitte-cli`: Command-line interface (`lunitte lex`, `lunitte parse`, `lunitte check`, `lunitte run`, `lunitte build`, `lunitte inspect`, `lunitte --version`).
+- `crates/lunitte-cli`: Command-line interface (`lunitte lex`, `lunitte parse`, `lunitte check`, `lunitte run`, `lunitte build`, `lunitte inspect`, `lunitte --version`). `tests/expected/` holds what its programs must print (`LUNITTE_BLESS=1` rewrites it).
 - `bench/`, `scripts/`: PGO training program, Python-twin benchmarks, release build.
 - `examples/`: Programs that must pass `lunitte check`; `audit_pngs`, `list_zip` and `patch_header` also run.
 - `formats/`: Bundled `.lun` format declarations (PNG, ZIP, ELF64).

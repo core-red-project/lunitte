@@ -1,0 +1,7 @@
+("502
+(Kind::Text(\"hi\"), 1)
+(Kind::Data(b\"abc\"), 3)
+(Kind::Empty, 0)
+Some(Kind::Empty)
+Tree::Node(Tree::Leaf, 1, Tree::Leaf)
+", "", Some(0))

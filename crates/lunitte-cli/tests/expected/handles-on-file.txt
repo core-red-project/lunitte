@@ -1,0 +1,6 @@
+(("H { f: data, n: 1 }
+data
+(Binary, Cursor, Stream)
+S { b: Binary, c: Cursor }
+Digest
+", "", Some(0)), [97, 98, 99])

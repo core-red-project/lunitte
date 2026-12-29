@@ -1,0 +1,10 @@
+("zero
+4
+12
+(\"big\", 11)
+nope
+Bad::TooBig(9)
+Log { seen: [9] }
+8
+", "error: `main` failed with Bad::TooBig(12)
+", Some(1))

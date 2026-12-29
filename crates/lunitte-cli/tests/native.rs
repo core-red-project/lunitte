@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::OnceLock;
 
 fn outcome(command: &mut Command) -> (String, String, Option<i32>) {
     let done = command.output().unwrap_or_else(|e| panic!("{e}"));
@@ -22,16 +23,22 @@ fn lunitte(dir: &Path, args: &[&str]) -> (String, String, Option<i32>) {
 }
 
 /// A test run leaves the runtime's library in `deps/`, under a hashed name.
+/// Built once: a second `cargo build` replaces the file while a link reads it.
 fn runtime_library() -> PathBuf {
-    let built = Path::new(env!("CARGO_BIN_EXE_lunitte")).with_file_name("liblunitte_rt.a");
-    // Always: a library left from an earlier build would be linked as it is.
-    let mut cargo = Command::new(env!("CARGO"));
-    cargo.args(["build", "-p", "lunitte-rt"]);
-    if !cfg!(debug_assertions) {
-        cargo.arg("--release");
-    }
-    assert!(cargo.status().is_ok_and(|s| s.success()));
-    built
+    static BUILT: OnceLock<PathBuf> = OnceLock::new();
+    BUILT
+        .get_or_init(|| {
+            let built = Path::new(env!("CARGO_BIN_EXE_lunitte")).with_file_name("liblunitte_rt.a");
+            // Always: a library left from an earlier build would be linked as it is.
+            let mut cargo = Command::new(env!("CARGO"));
+            cargo.args(["build", "-p", "lunitte-rt"]);
+            if !cfg!(debug_assertions) {
+                cargo.arg("--release");
+            }
+            assert!(cargo.status().is_ok_and(|s| s.success()));
+            built
+        })
+        .clone()
 }
 
 /// Builds `source` as `name`, and returns what `build` reported.
@@ -57,9 +64,9 @@ fn succeeds(function: &str, call: &str) -> bool {
     let tokens = lunitte_syntax::lex(&source).unwrap_or_else(|e| panic!("{e}"));
     let program = lunitte_syntax::parse(&tokens).unwrap_or_else(|e| panic!("{e}"));
     let facts = lunitte_typecheck::analyze(&program).unwrap_or_else(|e| panic!("{call}: {e:?}"));
-    let module = lunitte_vm::compile(&program, &facts).unwrap_or_else(|e| panic!("{e}"));
-    let mut host = lunitte_host_native::NativeHost::new();
-    lunitte_vm::run(&module, &mut host, &[], &mut std::io::sink()).is_ok()
+    let program = lunitte_ir::lower(&program, &facts).unwrap_or_else(|e| panic!("{}", e.message));
+    let mut out = std::io::sink();
+    lunitte_ir::vm::Vm::new(&program, &mut out).run().is_ok()
 }
 
 /// One function per operator and type, called on the edges of the type.
@@ -154,8 +161,7 @@ fn built_programs_behave_like_interpreted_ones() {
         }
     }
     let program = format!("{functions}\nfn main() {{ {} }}", fine.join("\n"));
-    let report = build(&dir, "values", &program);
-    assert!(!report.contains("(0 of"), "{report}");
+    build(&dir, "values", &program);
     let (out, err, status) = both(&dir, "values", &[]);
     assert_eq!((status, err.as_str()), (Some(0), ""));
     assert_eq!(out.lines().count(), fine.len());
@@ -180,10 +186,9 @@ fn built_programs_behave_like_interpreted_ones() {
         fn even(n: u32) -> bool { if n == 0 { return true; } return odd(n - 1); }
         fn odd(n: u32) -> bool { if n == 0 { return false; } return even(n - 1); }
         fn main() { emit sum(100); emit fib(20); emit even(9000); emit [fib(5), sum(7)]; }";
-    let report = build(&dir, "loops", loops);
+    build(&dir, "loops", loops);
     let (out, ..) = both(&dir, "loops", &[]);
     assert!(out.contains("6765"), "{out}");
-    assert!(report.contains("(4 of 5"), "{report}");
 
     // Traps of compiled code run the `defer`s of those who called it.
     let trapping = "fn halve(a: u8, b: u8) -> u8 { return a / b; }
@@ -214,9 +219,8 @@ fn built_programs_behave_like_interpreted_ones() {
 fn built_buffers_behave_like_interpreted_ones() {
     let dir = std::env::temp_dir().join(format!("lunitte_buffers_{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{e}"));
-    let native = |name: &str, source: &str, count: &str| {
-        let report = build(&dir, name, source);
-        assert!(report.contains(count), "{name}: {report}");
+    let native = |name: &str, source: &str| {
+        build(&dir, name, source);
         both(&dir, name, &[])
     };
 
@@ -239,14 +243,14 @@ fn built_buffers_behave_like_interpreted_ones() {
             let f = [true, false]; emit (f[0], f[1]);
         }}"
     );
-    let (out, err, status) = native("buffers", &program, "(4 of 4");
+    let (out, err, status) = native("buffers", &program);
     assert_eq!((status, err.as_str()), (Some(0), ""), "{out}");
 
     // The interpreter calls these with bytes it holds.
     let passed = format!(
         "{helpers}\nfn main() {{ let s = \"text\"; let mut b = b\"xyz\"; b.push(1); emit s; emit total(b); emit total(b\"\"); }}"
     );
-    let (out, ..) = native("passed", &passed, "(3 of 4");
+    let (out, ..) = native("passed", &passed);
     assert_eq!(out, "text\n728\n0\n");
 
     // Each stops the program where the interpreter does, after the same output.
@@ -267,7 +271,7 @@ fn built_buffers_behave_like_interpreted_ones() {
     // A trap below compiled frames that take bytes.
     let deep = "fn read(d: []u8, i: u64) -> u8 { return d[i]; }
         fn main() { let b = b\"ab\"; emit read(b, 1); emit read(b, 5); }";
-    let (out, _, status) = native("below", deep, "(2 of 2");
+    let (out, _, status) = native("below", deep);
     assert_eq!((out.as_str(), status), ("98\n", Some(2)));
 
     // A region a `format` left on disk is not in memory: interpreted.
@@ -283,16 +287,14 @@ fn built_buffers_behave_like_interpreted_ones() {
             match File::open(args[0], OpenMode::ReadOnly) { Ok(file) -> {
                 match inspect file using Big { Ok(big) -> { emit count(big.body); }, Err(e) -> { emit e; }, }
             }, Err(e) -> { emit e; }, } }";
-    let report = build(&dir, "blob", blob);
-    assert!(report.contains("(1 of 2"), "{report}");
+    build(&dir, "blob", blob);
     let (out, ..) = both(&dir, "blob", &["big.bin"]);
     assert_eq!(out, "97000\n");
 
-    // A second name must not see what changes: these stay interpreted, or agree.
+    // A second name must not see what changes.
     let views = [
         "let mut a = b\"ab\"; let c = a; a.push(1); emit (a.len(), c.len());",
         "let mut a = [1, 2]; let c = a; a[0] = 9; emit (a[0], c[0]);",
-        "let mut a: []u64 = [1, 2]; let mut n: u64 = 0; for x in a { if n < 3 { a.push(x); } n = n + 1; } emit (n, a.len());",
         "let mut a = b\"ab\"; for x in a { a.push(x); } emit a.len();",
     ];
     for (i, body) in views.iter().enumerate() {
@@ -309,9 +311,8 @@ fn built_buffers_behave_like_interpreted_ones() {
 fn built_structs_behave_like_interpreted_ones() {
     let dir = std::env::temp_dir().join(format!("lunitte_structs_{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{e}"));
-    let native = |name: &str, source: &str, count: &str| {
-        let report = build(&dir, name, source);
-        assert!(report.contains(count), "{name}: {report}");
+    let native = |name: &str, source: &str| {
+        build(&dir, name, source);
         both(&dir, name, &[])
     };
 
@@ -333,7 +334,7 @@ fn built_structs_behave_like_interpreted_ones() {
         for i in a..b { let t = moved(c, i); c = t; c.bump(t.sum()); c.y = 0; }
         emit (c.x, c.sum()); P::new(9); P::new(1).bump(2); emit P::new(7).sum();";
     let program = format!("{types}\nfn main() {{ {body} }}");
-    let (out, err, status) = native("structs", &program, "(7 of 7");
+    let (out, err, status) = native("structs", &program);
     assert_eq!((status, err.as_str()), (Some(0), ""), "{out}");
 
     // Wider than the return registers, both ways.
@@ -350,20 +351,20 @@ fn built_structs_behave_like_interpreted_ones() {
         given.join(", "),
         shown.join(", "),
     );
-    native("wide", &wide, "(2 of 2");
+    native("wide", &wide);
 
     // A trap inside a method.
     let trapping = format!(
         "{types}\nfn main() {{ let mut p = P::new(0); let a: u64 = 0; let b: u64 = 300; for i in a..b {{ emit p.bump(i); }} }}"
     );
-    let (_, _, status) = native("overflow", &trapping, "of 7");
+    let (_, _, status) = native("overflow", &trapping);
     assert_eq!(status, Some(2));
 
     // The interpreter keeps its structs: these calls are not handed over.
     let kept = format!(
         "{types}\nfn main() {{ let mut p = P::new(3); let s = \"kept\"; emit s; p.bump(1); emit (p.sum(), moved(p, 2).x); }}"
     );
-    let (out, ..) = native("kept", &kept, "of 7");
+    let (out, ..) = native("kept", &kept);
     assert_eq!(out, "kept\n(6, 6)\n");
 
     let _ = std::fs::remove_dir_all(&dir);

@@ -566,6 +566,23 @@ impl<'c> Body<'c> {
     fn expr(&mut self, expr: &Expr, expected: Option<&Type>) -> Type {
         let found = self.infer(expr, expected);
         self.checker.facts.record(expr, &found, expected);
+        if let Some(expected) = expected {
+            let bare = |mut ty: &Type| {
+                while let Type::Ref(_, inner) | Type::Optional(inner) = ty {
+                    ty = inner;
+                }
+                ty.clone()
+            };
+            let kind = |ty: &Type| match bare(ty) {
+                Type::Named(name, _) => self.checker.table.defs.get(&name).map(|d| d.kind),
+                _ => None,
+            };
+            if kind(expected) == Some(DefKind::Interface)
+                && matches!(kind(&found), Some(DefKind::Struct | DefKind::Enum))
+            {
+                self.checker.facts.use_as_interface(expr, bare(expected));
+            }
+        }
         self.checker.typed(expr, &found, &self.name);
         found
     }
@@ -673,12 +690,18 @@ impl<'c> Body<'c> {
             Expr::Inspect { target, clauses } => {
                 self.expr(target, None);
                 for clause in clauses {
-                    if let Some(format) = &clause.using_format
-                        && !self.checker.table.formats.contains_key(format)
-                    {
-                        self.checker
+                    let Some(format) = &clause.using_format else {
+                        continue;
+                    };
+                    match self.checker.table.formats.get(format) {
+                        Some(record) => {
+                            let record = record.clone();
+                            self.checker.facts.declare_format(format, record);
+                        }
+                        None => self
+                            .checker
                             .errors
-                            .push(TypeError::UnknownFormat(format.clone()));
+                            .push(TypeError::UnknownFormat(format.clone())),
                     }
                 }
                 Type::named("InspectReport")

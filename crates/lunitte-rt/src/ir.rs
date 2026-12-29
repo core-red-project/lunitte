@@ -1,4 +1,4 @@
-//! What a program built by `lunitte build --ir` calls: its heap, `emit` and
+//! What a program built by `lunitte build` calls: its heap, `emit` and
 //! traps. There is no interpreter behind these.
 
 // Every value crosses as `i64`, whatever it holds.
@@ -18,7 +18,7 @@ use std::io::Write as _;
 const STRESS: &str = "LUNITTE_GC_STRESS";
 
 /// The traps of compiled code, in the order it numbers them.
-pub const TRAPS: [&str; 9] = [
+pub const TRAPS: [&str; 10] = [
     "arithmetic overflow",
     "division by zero",
     "shift by the width of the number or more",
@@ -29,7 +29,11 @@ pub const TRAPS: [&str; 9] = [
     // Where `OUT_OF_BOUNDS` is, which is written apart.
     "",
     "values nest too deeply to compare",
+    // Where `MISSING` is, written apart like `OUT_OF_BOUNDS`.
+    "",
 ];
+/// The trap whose message names a field: a constant byte string.
+pub const MISSING: i64 = 9;
 /// The trap whose message names the index.
 pub const OUT_OF_BOUNDS: i64 = 7;
 
@@ -81,10 +85,14 @@ fn describe(site: i64, trap: i64, index: i64) -> String {
     let place = with(|s| s.data.places.get(at(site)).cloned().unwrap_or_default());
     let message = if trap == OUT_OF_BOUNDS {
         format!("index {} is out of bounds", index.cast_unsigned())
+    } else if trap == MISSING {
+        let name = with(|s| s.data.bytes.get(at(index)).cloned().unwrap_or_default());
+        format!("there is no `{}` here", String::from_utf8_lossy(&name))
     } else {
         TRAPS[at(trap).min(TRAPS.len() - 1)].to_owned()
     };
-    format!("{place} runtime error: {message}")
+    let codec = with(|s| s.files.blame());
+    format!("{place} runtime error: {codec}{message}")
 }
 
 export! {
@@ -254,6 +262,7 @@ export! {
                 s.stopped = message;
                 return -1;
             }
+            s.files.name(&mut s.heap);
             let need = outcome.need() as i64;
             s.pending = Some(outcome);
             need
@@ -317,7 +326,7 @@ export! {
     fn lir_io_trap(site: i64, unwinds: i64) {
         let message = with(|s| {
             let place = s.data.places.get(at(site)).cloned().unwrap_or_default();
-            format!("{place} runtime error: {}", s.stopped)
+            format!("{place} runtime error: {}{}", s.files.blame(), s.stopped)
         });
         if unwinds == 0 {
             stop(&message, 2);

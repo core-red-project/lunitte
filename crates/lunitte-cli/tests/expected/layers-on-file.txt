@@ -1,0 +1,9 @@
+(("{ identity: { format: \"T\" }, structure: { ok: true, err: void }, meta: { count: 3, size: 3 } }
+({ ok: true, err: void }, true, { format: \"T\" }, { format: \"T\" }, true)
+{ count: 3, size: 3 }
+{ identity: void, structure: { ok: false, err: FormatError::Signature } }
+FormatError::Signature
+false
+{ magic: b\"AB\", n: 3 }
+", "p.lun:16:5: runtime error: there is no `identity` here
+", Some(2)), [65, 66, 3])

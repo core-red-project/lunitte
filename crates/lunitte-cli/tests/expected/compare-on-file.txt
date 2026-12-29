@@ -1,0 +1,12 @@
+(("(false, true, true, true, true, false, true)
+(true, true, false, true)
+(true, false, true)
+4
+v
+(1, \"root\")
+none
+a
+(\"a\", 2, since { version: 2, note: \"a\" })
+(\"go\", 3, since { version: 3, note: \"go\" })
+[(\"x\", since { version: 4, note: \"f\" })]
+", "", Some(0)), [])

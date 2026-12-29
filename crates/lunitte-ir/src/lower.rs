@@ -14,9 +14,10 @@ use lunitte_syntax::ast::{
     TypeExpr,
 };
 use lunitte_typecheck::{Facts, Type};
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-/// Something this representation does not cover yet, or cannot hold.
+/// Something that cannot be compiled.
 #[derive(Debug, Clone)]
 pub struct LowerError {
     pub module: String,
@@ -50,9 +51,18 @@ enum Ty {
     Binary,
     Stream,
     Cursor,
+    Digest,
+    Directory,
+    Archive,
     /// `&T` or `&mut T` of a value: an object, and the position of the value
     /// in it. What is already an object is named by itself.
     Ref(Box<Ty>),
+    /// What `identity` finds: the name of a `format`, then the file.
+    Identity,
+    /// A layer of a report that no clause asked for.
+    Absent(Box<Ty>),
+    /// A value that may not be there: its first word is then 0.
+    Maybe(Box<Ty>),
     /// What a `format` reads: its fields, held like those of a `struct`.
     Record(Vec<(String, Ty)>),
     /// What a call that can fail yields: the error, or 0, and the value.
@@ -60,6 +70,20 @@ enum Ty {
 }
 
 const U64: Ty = Ty::Int(64, false);
+
+/// `report.identity.sig`.
+fn signature() -> Ty {
+    Ty::Record(vec![("format".to_owned(), Ty::Str)])
+}
+
+/// `report.structure`.
+fn structure() -> Ty {
+    let error = Ty::Enum("FormatError".to_owned(), Vec::new());
+    Ty::Record(vec![
+        ("ok".to_owned(), Ty::Bool),
+        ("err".to_owned(), Ty::Maybe(Box::new(error))),
+    ])
+}
 const I64: Ty = Ty::Int(64, true);
 const BYTE: Ty = Ty::Int(8, false);
 
@@ -70,7 +94,15 @@ const MAX_INSTANCES: usize = 2000;
 fn handle(ty: &Ty) -> bool {
     matches!(
         ty,
-        Ty::Class(..) | Ty::Interface(..) | Ty::File | Ty::Binary | Ty::Cursor | Ty::Ref(_)
+        Ty::Class(..)
+            | Ty::Interface(..)
+            | Ty::File
+            | Ty::Binary
+            | Ty::Cursor
+            | Ty::Digest
+            | Ty::Directory
+            | Ty::Archive
+            | Ty::Ref(_)
     )
 }
 
@@ -212,6 +244,8 @@ struct Deferred<'p> {
 
 #[derive(Default)]
 struct Frame<'p> {
+    /// What is being compiled, which says what class `super` starts above.
+    decl: Option<&'p FnDecl>,
     module: String,
     subst: Subst,
     refs: Vec<bool>,
@@ -219,7 +253,9 @@ struct Frame<'p> {
     /// The pad of the blocks made from here on.
     pad: Option<u32>,
     defers: Vec<Deferred<'p>>,
-    in_defer: bool,
+    /// Set in the `defer`s a trap runs: where a failing `try` goes, giving up
+    /// on that one only.
+    abandon: Option<Term>,
     fallible: bool,
     at: usize,
     scopes: Vec<HashMap<String, Local>>,
@@ -236,8 +272,22 @@ struct Frame<'p> {
     site: u32,
 }
 
+/// A codec ready to be called: the layout of its object, its `decode`, and
+/// what that returns.
+#[derive(Clone)]
+struct Codec {
+    layout: u32,
+    decode: u32,
+    ret: Ty,
+    kind: u32,
+}
+
 struct Lower<'p> {
     facts: &'p Facts,
+    /// The methods of `struct`s that are given the object holding `self`.
+    lent: &'p RefCell<BTreeSet<usize>>,
+    /// The codecs a `format` of the program names.
+    codecs: Vec<Codec>,
     types: BTreeMap<String, Decl<'p>>,
     functions: HashMap<String, (&'p FnDecl, String)>,
     /// `impl` blocks by the name of their target.
@@ -250,15 +300,26 @@ struct Lower<'p> {
     lists: HashMap<Ty, u32>,
     variants: HashMap<(Ty, String), u32>,
     boxes: HashMap<Ty, u32>,
-    methods: Vec<String>,
+    /// The slots of the method tables: a name, whether a call through it can
+    /// fail, and what its generics are bound to.
+    methods: Vec<(String, bool, Vec<Ty>)>,
     /// `(static type, method)` pairs called through the table.
     /// The `bool` says whether the call can fail.
-    virtuals: BTreeSet<(String, usize, bool)>,
+    virtuals: BTreeSet<(String, usize)>,
     frame: Frame<'p>,
 }
 
 /// Lowers `program`, which must be the one `facts` was computed from.
 pub fn lower(program: &ast::Program, facts: &Facts) -> Result<Program> {
+    lower_as(program, facts, false)
+}
+
+/// Lowers only the codecs the formats of `program` name, which needs no `main`.
+pub fn lower_codecs(program: &ast::Program, facts: &Facts) -> Result<Program> {
+    lower_as(program, facts, true)
+}
+
+fn lower_as(program: &ast::Program, facts: &Facts, only_codecs: bool) -> Result<Program> {
     // The `enum`s every program can name.
     let prelude = lunitte_syntax::lex(lunitte_typecheck::PRELUDE)
         .ok()
@@ -293,7 +354,16 @@ pub fn lower(program: &ast::Program, facts: &Facts) -> Result<Program> {
             _ => None,
         })
         .collect();
-    lower_with(&prelude, &annotations, program, facts)
+    // A method found to refer into its `struct` changes how it is called, so
+    // everything is compiled again with it known.
+    let lent = RefCell::new(BTreeSet::new());
+    loop {
+        let known = lent.borrow().len();
+        let out = lower_with(&prelude, &annotations, program, facts, &lent, only_codecs);
+        if lent.borrow().len() == known {
+            return out;
+        }
+    }
 }
 
 fn lower_with<'p>(
@@ -301,9 +371,13 @@ fn lower_with<'p>(
     annotations: &'p [StructDecl],
     program: &'p ast::Program,
     facts: &'p Facts,
+    lent: &'p RefCell<BTreeSet<usize>>,
+    only_codecs: bool,
 ) -> Result<Program> {
     let mut l = Lower {
         facts,
+        lent,
+        codecs: Vec::new(),
         types: BTreeMap::new(),
         functions: HashMap::new(),
         impls: HashMap::new(),
@@ -320,8 +394,15 @@ fn lower_with<'p>(
         frame: Frame::default(),
     };
     for item in &prelude.items {
-        if let Item::Enum(d) = item {
-            l.types.insert(d.name.clone(), Decl::Enum(d));
+        match item {
+            Item::Enum(d) => {
+                l.types.insert(d.name.clone(), Decl::Enum(d));
+            }
+            // What a codec declares it implements.
+            Item::Interface(d) => {
+                l.types.insert(d.name.clone(), Decl::Interface(d));
+            }
+            _ => {}
         }
     }
     for d in annotations {
@@ -363,8 +444,6 @@ fn lower_with<'p>(
         };
         l.modules.insert(name.clone(), module.clone());
     }
-    // shortcut: the engine runs no `Codec` written in Lunitte; give the
-    // runtime a way to call back into the program.
     let codecs: Vec<&str> = program
         .items
         .iter()
@@ -377,27 +456,36 @@ fn lower_with<'p>(
             _ => None,
         })
         .collect();
-    let decodes = l.out.formats.iter().any(|f| {
-        f.layout
-            .as_ref()
-            .is_some_and(|layout| layout.fields.iter().any(|f| uses(&f.spec, &codecs)))
-    });
-    if decodes {
-        return Err(l.fail("the typed IR does not cover user codecs yet"));
-    }
+    let used: Vec<&str> = codecs
+        .iter()
+        .copied()
+        .filter(|name| {
+            l.out.formats.iter().any(|f| {
+                f.layout
+                    .as_ref()
+                    .is_some_and(|layout| layout.fields.iter().any(|f| uses(&f.spec, &[*name])))
+            })
+        })
+        .collect();
     // Layout 0 holds the bytes of a byte list, layout 1 the list itself.
     l.out.layouts.push(Layout::Bytes);
     l.out.layouts.push(Layout::List { data: 0, stride: 1 });
     l.out.methods = vec![Vec::new(), Vec::new()];
 
-    let Some((main, module)) = l.functions.get("main").cloned() else {
-        return Err(l.fail("there is no `fn main`"));
-    };
     l.raisable()?;
-    l.grants(main)?;
-    l.out.main = l.instance(main, module, Subst::new(), None)?;
-    if !main.errors.is_empty() || !main.params.is_empty() {
-        l.out.main = l.guard_main(main)?;
+    if only_codecs {
+        l.codecs(&used)?;
+        l.codec_entries()?;
+    } else {
+        let Some((main, module)) = l.functions.get("main").cloned() else {
+            return Err(l.fail("there is no `fn main`"));
+        };
+        l.grants(main)?;
+        l.codecs(&used)?;
+        l.out.main = l.instance(main, module, Subst::new(), None)?;
+        if !main.errors.is_empty() || !main.params.is_empty() {
+            l.out.main = l.guard_main(main)?;
+        }
     }
     loop {
         while let Some(next) = l.pending.pop() {
@@ -424,7 +512,60 @@ impl<'p> Lower<'p> {
     }
 
     fn unsupported(&self, what: &str) -> LowerError {
-        self.fail(format!("the typed IR does not cover {what} yet"))
+        self.fail(format!("`lunitte` cannot compile {what} yet"))
+    }
+
+    /// A function for each codec: it takes what is wanted, decodes it and
+    /// hands the answer back.
+    fn codec_entries(&mut self) -> Result {
+        for (number, codec) in self.codecs.clone().into_iter().enumerate() {
+            let site = self.out.sites.len() as u32;
+            self.out.sites.push(Site {
+                module: String::new(),
+                span: None,
+            });
+            let answer = self.kinds(&codec.ret)?;
+            // What is wanted, the cursor over it, and the codec.
+            let mut refs = vec![false, false, true];
+            let first = refs.len() as u32;
+            refs.extend(&answer);
+            let dsts: Vec<Reg> = (first..refs.len() as u32).collect();
+            let code = vec![
+                Inst::Native {
+                    dsts: vec![0, 1],
+                    op: Native::CodecWanted,
+                    args: Vec::new(),
+                    site,
+                },
+                Inst::New(2, codec.layout),
+                Inst::Call {
+                    dsts: dsts.clone(),
+                    function: codec.decode,
+                    args: vec![2, 1],
+                    site,
+                },
+                Inst::Native {
+                    dsts: Vec::new(),
+                    op: Native::CodecSupply(codec.kind),
+                    args: dsts,
+                    site,
+                },
+            ];
+            let id = self.out.functions.len() as u32;
+            self.out.functions.push(Function {
+                name: self.out.codecs[number].clone(),
+                params: 0,
+                returns: 0,
+                refs,
+                blocks: vec![Block {
+                    code,
+                    end: Term::Return(Vec::new()),
+                    pad: None,
+                }],
+            });
+            self.out.codec_entries.push(id);
+        }
+        Ok(())
     }
 
     /// A `main` that stops with the error the written one returns.
@@ -532,6 +673,37 @@ impl<'p> Lower<'p> {
         })
     }
 
+    fn codecs(&mut self, names: &[&str]) -> Result {
+        for name in names {
+            let owner = self.named(name, Vec::new())?;
+            let Some(found) = self.method(&owner, "decode")? else {
+                return Err(self.unsupported("this codec"));
+            };
+            if !matches!(owner, Ty::Class(..)) || !self.fields(&owner)?.is_empty() {
+                return Err(self.unsupported("a codec that is not a class without fields"));
+            }
+            let mut subst = found.subst.clone();
+            subst.insert("Self".to_owned(), owner.clone());
+            let ret = self.returned(found.decl, &subst)?;
+            let Ty::Fallible(value, _) = &ret else {
+                return Err(self.unsupported("a codec that cannot fail"));
+            };
+            let Some(kind) = answer_kind(value) else {
+                return Err(self.unsupported("what this codec returns"));
+            };
+            let layout = self.class_layout(&owner)?;
+            let decode = self.instance(found.decl, found.module, found.subst, Some(owner))?;
+            self.out.codecs.push((*name).to_owned());
+            self.codecs.push(Codec {
+                layout,
+                decode,
+                ret,
+                kind,
+            });
+        }
+        Ok(())
+    }
+
     fn form_id(&mut self, ty: &Ty) -> Result<u32> {
         let form = self.form(ty)?;
         let found = self.out.forms.iter().position(|f| *f == form);
@@ -584,7 +756,13 @@ impl<'p> Lower<'p> {
             "Binary" => return Ok(Ty::Binary),
             "Stream" => return Ok(Ty::Stream),
             "Cursor" => return Ok(Ty::Cursor),
+            "Digest" => return Ok(Ty::Digest),
+            "Directory" => return Ok(Ty::Directory),
+            "Archive" => return Ok(Ty::Archive),
             "Path" => return Ok(Ty::Str),
+            "Identity" => return Ok(Ty::Identity),
+            "Signature" => return Ok(signature()),
+            "Structure" => return Ok(structure()),
             _ => {}
         }
         Ok(match self.types.get(name) {
@@ -758,8 +936,12 @@ impl<'p> Lower<'p> {
             | Ty::File
             | Ty::Binary
             | Ty::Stream
-            | Ty::Cursor => out.push(false),
-            Ty::Ref(_) => out.extend([true, false]),
+            | Ty::Cursor
+            | Ty::Digest
+            | Ty::Directory
+            | Ty::Archive => out.push(false),
+            Ty::Ref(_) | Ty::Identity => out.extend([true, false]),
+            Ty::Absent(inner) | Ty::Maybe(inner) => self.words(inner, out, depth + 1)?,
             Ty::Record(fields) => {
                 for (_, t) in fields {
                     self.words(t, out, depth + 1)?;
@@ -810,8 +992,12 @@ impl<'p> Lower<'p> {
         }
         Ok(match ty {
             Ty::Void => Shape::Tuple(Vec::new()),
-            Ty::Ref(_) => return Err(self.unsupported("showing a value that holds references")),
+            // An object and a position, shown as what is there.
+            Ty::Ref(inner) => Shape::Behind(Box::new(self.shape(inner, depth + 1)?)),
             Ty::Bool => Shape::Bool,
+            Ty::Identity => Shape::Identity,
+            Ty::Absent(inner) => Shape::Absent(self.kinds(inner)?.len() as u32),
+            Ty::Maybe(inner) => Shape::Maybe(Box::new(self.shape(inner, depth + 1)?)),
             Ty::Int(..) => Shape::Int(int_of(ty)),
             Ty::Quad => Shape::Quad,
             Ty::Float(_) => Shape::Float,
@@ -835,9 +1021,13 @@ impl<'p> Lower<'p> {
             ),
             Ty::Class(..) | Ty::Interface(..) | Ty::Enum(..) => Shape::Object,
             Ty::Fallible(..) => return Err(self.unsupported("showing a result")),
-            Ty::File | Ty::Binary | Ty::Stream | Ty::Cursor => {
-                return Err(self.unsupported("showing a file"));
-            }
+            Ty::File => Shape::File,
+            Ty::Directory => Shape::Directory,
+            Ty::Binary => Shape::Handle("Binary".to_owned()),
+            Ty::Stream => Shape::Handle("Stream".to_owned()),
+            Ty::Cursor => Shape::Handle("Cursor".to_owned()),
+            Ty::Digest => Shape::Handle("Digest".to_owned()),
+            Ty::Archive => Shape::Handle("Archive".to_owned()),
             Ty::Record(fields) => Shape::Struct(
                 String::new(),
                 fields
@@ -875,6 +1065,103 @@ impl<'p> Lower<'p> {
         let shape = self.shape_id(Shape::Struct(short(name).to_owned(), shown));
         self.out.layouts.push(Layout::Fixed { refs, shape });
         self.out.methods.push(Vec::new());
+        Ok(id)
+    }
+
+    /// The object that stands for a `struct` used as an interface.
+    fn behind_layout(&mut self, ty: &Ty) -> Result<u32> {
+        if let Some(id) = self.classes.get(ty) {
+            return Ok(*id);
+        }
+        let shown = Box::new(self.shape(ty, 0)?);
+        let shape = self.shape_id(Shape::Behind(shown));
+        let id = self.out.layouts.len() as u32;
+        self.classes.insert(ty.clone(), id);
+        self.out.layouts.push(Layout::Fixed {
+            refs: vec![true, false],
+            shape,
+        });
+        self.out.methods.push(Vec::new());
+        Ok(id)
+    }
+
+    /// A function that a table holds in place of `method`: it takes a `struct`
+    /// or `enum` from where it is, writing a `struct` back if `&mut self`, and
+    /// with `pad` answers that there was no error.
+    fn bridge(
+        &mut self,
+        ty: &Ty,
+        decl: &FnDecl,
+        subst: &Subst,
+        method: u32,
+        pad: bool,
+    ) -> Result<u32> {
+        let mut with_self = subst.clone();
+        with_self.insert("Self".to_owned(), ty.clone());
+        let as_lent = self.is_lent(decl);
+        let behind = matches!(ty, Ty::Struct(..) | Ty::Enum(..));
+        let own = self.kinds(ty)?;
+        let mut refs = if behind { vec![true] } else { own.clone() };
+        for param in &decl.params {
+            let taken = self.written(&param.ty, &with_self)?;
+            refs.extend(self.kinds(&taken)?);
+        }
+        let params = refs.len() as u32;
+        let ret = self.returned(decl, &with_self)?;
+        let changed =
+            !as_lent && matches!(ty, Ty::Struct(..)) && decl.receiver == Some(Receiver::RefMut);
+        let mut fresh = |kinds: &[bool]| -> Vec<Reg> {
+            let from = refs.len() as u32;
+            refs.extend(kinds);
+            (from..refs.len() as u32).collect()
+        };
+        let (lent, value) = if behind {
+            (fresh(&[true, false]), fresh(&own))
+        } else {
+            (Vec::new(), Vec::new())
+        };
+        let error = fresh(if pad { &[true] } else { &[] });
+        let out = fresh(&self.kinds(&ret)?);
+        let back = fresh(if changed { &own } else { &[] });
+        let site = self.out.sites.len() as u32;
+        self.out.sites.push(Site {
+            module: String::new(),
+            span: None,
+        });
+        let mut code = Vec::new();
+        if behind {
+            code.extend([Inst::Load(lent[0], 0, 0), Inst::Load(lent[1], 0, 1)]);
+            for (word, r) in value.iter().enumerate() {
+                code.push(Inst::RefGet(*r, lent[0], lent[1], word as u32));
+            }
+        }
+        let mut args = if as_lent { lent.clone() } else { value };
+        args.extend(u32::from(behind)..params);
+        code.extend(error.iter().map(|r| Inst::Const(*r, 0)));
+        let mut dsts = out.clone();
+        dsts.extend(&back);
+        code.push(Inst::Call {
+            dsts,
+            function: method,
+            args,
+            site,
+        });
+        for (word, r) in back.iter().enumerate() {
+            code.push(Inst::RefSet(lent[0], lent[1], word as u32, *r));
+        }
+        let out = [error, out].concat();
+        let id = self.out.functions.len() as u32;
+        self.out.functions.push(Function {
+            name: decl.name.clone(),
+            params,
+            returns: out.len() as u32,
+            refs,
+            blocks: vec![Block {
+                code,
+                end: Term::Return(out),
+                pad: None,
+            }],
+        });
         Ok(id)
     }
 
@@ -1143,8 +1430,8 @@ impl<'p> Lower<'p> {
     fn fill_tables(&mut self) -> Result<bool> {
         let classes: Vec<(Ty, u32)> = self.classes.iter().map(|c| (c.0.clone(), *c.1)).collect();
         let mut added = false;
-        for (of, method, fallible) in self.virtuals.clone() {
-            let name = self.methods[method].clone();
+        for (of, method) in self.virtuals.clone() {
+            let (name, fallible, types) = self.methods[method].clone();
             for (class, layout) in &classes {
                 let row = *layout as usize;
                 if self.out.methods[row]
@@ -1157,14 +1444,20 @@ impl<'p> Lower<'p> {
                 let Some(found) = self.method(class, &name)? else {
                     continue;
                 };
-                if !found.decl.generics.is_empty() {
-                    return Err(self.unsupported("generic methods called through the table"));
+                let fails = !found.decl.errors.is_empty();
+                if found.decl.generics.len() != types.len() || (fails && !fallible) {
+                    return Err(self.unsupported("this override"));
                 }
-                if found.decl.errors.is_empty() == fallible {
-                    return Err(self.unsupported("an override that differs in whether it can fail"));
+                let mut subst = found.subst.clone();
+                for (g, t) in found.decl.generics.iter().zip(&types) {
+                    subst.insert(g.name.clone(), t.clone());
                 }
-                let id =
-                    self.instance(found.decl, found.module, found.subst, Some(class.clone()))?;
+                let mut id =
+                    self.instance(found.decl, found.module, subst.clone(), Some(class.clone()))?;
+                let pad = fallible && !fails;
+                if pad || matches!(class, Ty::Struct(..) | Ty::Enum(..)) {
+                    id = self.bridge(class, found.decl, &subst, id, pad)?;
+                }
                 let row = &mut self.out.methods[row];
                 if row.len() <= method {
                     row.resize(method + 1, u32::MAX);
@@ -1309,6 +1602,7 @@ impl<'p> Lower<'p> {
     ) -> Result<BTreeSet<String>> {
         self.frame = Frame {
             boxed,
+            decl: Some(p.decl),
             module: p.module.clone(),
             subst: p.subst.clone(),
             blocks: vec![(Vec::new(), None, None)],
@@ -1320,15 +1614,23 @@ impl<'p> Lower<'p> {
             self.frame.subst.insert("Self".to_owned(), this.clone());
         }
         if let (Some(receiver), Some(this)) = (p.decl.receiver, &p.this) {
-            let val = self.regs(this)?;
-            if receiver == Receiver::RefMut && matches!(this, Ty::Struct(..)) {
+            let lent = matches!(this, Ty::Struct(..)) && self.is_lent(p.decl);
+            let val = if lent {
+                Val {
+                    ty: this.clone(),
+                    regs: vec![self.reg(true), self.reg(false)],
+                }
+            } else {
+                self.regs(this)?
+            };
+            if !lent && receiver == Receiver::RefMut && matches!(this, Ty::Struct(..)) {
                 self.frame.changed.clone_from(&val.regs);
             }
             let mutable = receiver == Receiver::RefMut;
             let local = Local {
                 val,
                 mutable,
-                boxed: false,
+                boxed: lent,
             };
             self.frame.scopes[0].insert("self".to_owned(), local);
         }
@@ -1414,7 +1716,12 @@ impl<'p> Lower<'p> {
             self.frame.pad = d.before;
             let next = self.block_new();
             self.jump_to(next);
+            // A `try` that fails in it leaves through those still pending.
+            // shortcut: each such `try` repeats them, so code doubles with
+            // every one; share the way out when a function has many.
+            let done = self.frame.defers.split_off(at);
             self.deferred(&d)?;
+            self.frame.defers.extend(done);
         }
         if self.frame.pad != pad {
             self.frame.pad = pad;
@@ -1426,9 +1733,7 @@ impl<'p> Lower<'p> {
 
     fn deferred(&mut self, d: &Deferred<'p>) -> Result {
         let scopes = std::mem::replace(&mut self.frame.scopes, d.scopes.clone());
-        let inside = std::mem::replace(&mut self.frame.in_defer, true);
         self.expr(d.expr)?;
-        self.frame.in_defer = inside;
         self.frame.scopes = scopes;
         Ok(())
     }
@@ -1443,11 +1748,11 @@ impl<'p> Lower<'p> {
         let here = self.frame.at;
         let pad = self.block_new();
         self.goto(pad);
+        let next = d.before.map_or(Term::Unwind, Term::Jump);
+        let outside = self.frame.abandon.replace(next.clone());
         self.deferred(&d)?;
-        match d.before {
-            Some(next) => self.end(Term::Jump(next)),
-            None => self.end(Term::Unwind),
-        }
+        self.frame.abandon = outside;
+        self.end(next);
         self.frame.at = here;
         self.frame.defers.push(d);
         self.frame.pad = Some(pad);
@@ -1537,7 +1842,12 @@ impl<'p> Lower<'p> {
         let out = self.regs(&local.val.ty)?;
         if local.boxed {
             for (n, r) in out.regs.clone().into_iter().enumerate() {
-                self.emit(Inst::Load(r, local.val.regs[0], n as u32));
+                match local.val.regs[..] {
+                    [object, position] => {
+                        self.emit(Inst::RefGet(r, object, position, n as u32));
+                    }
+                    _ => self.emit(Inst::Load(r, local.val.regs[0], n as u32)),
+                }
             }
         } else {
             self.copy_into(&out.regs, &local.val.regs);
@@ -1712,15 +2022,12 @@ impl<'p> Lower<'p> {
             },
         };
         let int = int_of(&ty);
-        if int.bits == 128 {
-            return Err(self.unsupported("ranges of 128-bit integers"));
-        }
-        let first = self.expr(start)?.regs[0];
-        let current = self.reg(false);
-        self.emit(Inst::Move(current, first));
-        let last = self.expr(end)?.regs[0];
-        let limit = self.reg(false);
-        self.emit(Inst::Move(limit, last));
+        let first = self.expr(start)?.regs;
+        let current = self.regs(&ty)?.regs;
+        self.copy_into(&current, &first);
+        let last = self.expr(end)?.regs;
+        let limit = self.regs(&ty)?.regs;
+        self.copy_into(&limit, &last);
         let (test, inside, step, after) = (
             self.block_new(),
             self.block_new(),
@@ -1728,19 +2035,18 @@ impl<'p> Lower<'p> {
             self.block_new(),
         );
         self.jump_to(test);
-        let c = self.reg(false);
         let op = if inclusive { CmpOp::Le } else { CmpOp::Lt };
-        self.emit(Inst::Cmp(c, op, int, current, limit));
+        let c = self.compare_ints(op, int, &current, &limit)?;
         self.end(Term::Branch(c, inside, after));
         self.goto(inside);
         self.frame.scopes.push(HashMap::new());
-        let var = self.reg(false);
-        self.emit(Inst::Move(var, current));
+        let var = self.regs(&ty)?.regs;
+        self.copy_into(&var, &current);
         self.bind(
             binding,
             Val {
-                ty,
-                regs: vec![var],
+                ty: ty.clone(),
+                regs: var,
             },
             false,
         )?;
@@ -1752,18 +2058,37 @@ impl<'p> Lower<'p> {
         self.jump_to(step);
         if inclusive {
             // The last value may be the largest of its type.
-            let done = self.reg(false);
-            self.emit(Inst::Cmp(done, CmpOp::Eq, int, current, limit));
+            let done = self.compare_ints(CmpOp::Eq, int, &current, &limit)?;
             let more = self.block_new();
             self.end(Term::Branch(done, after, more));
             self.goto(more);
         }
         let one = self.constant(1);
         let site = self.frame.site;
-        self.emit(Inst::Bin(current, BinOp::Add, int, current, one, site));
+        if int.bits == 128 {
+            let high = self.constant(0);
+            let args = [current.clone(), vec![one, high]].concat();
+            let next = self.wide(WideOp::Bin(BinOp::Add, int.signed), args, &ty)?;
+            self.copy_into(&current, &next.regs);
+        } else {
+            let (to, by) = (current[0], one);
+            self.emit(Inst::Bin(to, BinOp::Add, int, to, by, site));
+        }
         self.end(Term::Jump(test));
         self.goto(after);
         Ok(())
+    }
+
+    fn compare_ints(&mut self, op: CmpOp, int: IntTy, a: &[Reg], b: &[Reg]) -> Result<Reg> {
+        if int.bits == 128 {
+            let args = [a, b].concat();
+            return Ok(self
+                .wide(WideOp::Cmp(op, int.signed), args, &Ty::Bool)?
+                .regs[0]);
+        }
+        let out = self.reg(false);
+        self.emit(Inst::Cmp(out, op, int, a[0], b[0]));
+        Ok(out)
     }
 
     fn for_list(&mut self, binding: &str, iter: &'p Expr, body: &'p ast::Block) -> Result {
@@ -2128,10 +2453,10 @@ impl<'p> Lower<'p> {
                     return Err(self.unsupported("assigning to this"));
                 };
                 let ty = local.val.ty.clone();
-                Ok(if local.boxed {
-                    (Place::Object(local.val.regs[0], 0), ty)
-                } else {
-                    (Place::Regs(local.val.regs.clone()), ty)
+                Ok(match local.val.regs[..] {
+                    [object, position] if local.boxed => (Place::Ref(object, position, 0), ty),
+                    _ if local.boxed => (Place::Object(local.val.regs[0], 0), ty),
+                    _ => (Place::Regs(local.val.regs.clone()), ty),
                 })
             }
             Expr::Field { target, field } => {
@@ -2161,7 +2486,7 @@ impl<'p> Lower<'p> {
                     Ty::List(item) => (**item).clone(),
                     _ => return Err(self.unsupported("indexing this")),
                 };
-                let at = self.expr(index)?.regs[0];
+                let at = self.position(index)?.regs[0];
                 let kinds = self.kinds(&item)?;
                 let len = kinds.len();
                 let bytes = list.ty == Ty::Bytes;
@@ -2192,12 +2517,37 @@ impl<'p> Lower<'p> {
     /// `&place`: the object and position of what it names.
     fn refer(&mut self, expr: &'p Expr) -> Result<Val> {
         let ty = self.type_of(expr)?;
-        if handle(&ty) {
+        let own = matches!(self.frame.subst.get("Self"), Some(Ty::Struct(..)));
+        let of_self = own && Self::root(expr) == Some("self");
+        let whole_self = own && matches!(expr, Expr::Ident(n) if n == "self");
+        if handle(&ty) && !whole_self {
             return self.expr(expr);
         }
+        if of_self && self.local("self").is_some_and(|l| !l.boxed) {
+            if let Some(decl) = self.frame.decl {
+                self.lent
+                    .borrow_mut()
+                    .insert(std::ptr::from_ref(decl).addr());
+            }
+            // What is compiled now is thrown away.
+            return Ok(Val {
+                ty: reference_to(ty),
+                regs: vec![self.reg(true), self.reg(false)],
+            });
+        }
+        if whole_self && let Some(local) = self.local("self") {
+            let mut regs = local.val.regs.clone();
+            let ty = reference_to(local.val.ty.clone());
+            if regs.len() == 1 {
+                regs.push(self.constant(0));
+            }
+            return Ok(Val { ty, regs });
+        }
         let (object, at) = match expr {
-            Expr::Ident(name) if name != "self" && self.local(name).is_some() => {
-                let local = self.local(name).cloned().expect("just found");
+            Expr::Ident(name) if self.local(name).is_some() => {
+                let Some(local) = self.local(name).cloned() else {
+                    return Err(self.unsupported("this reference"));
+                };
                 if handle(&local.val.ty) {
                     return self.expr(expr);
                 }
@@ -2214,11 +2564,6 @@ impl<'p> Lower<'p> {
                     let (at, _) = self.field_at(&object.ty, field)?;
                     (object.regs[0], self.constant(at as u64))
                 } else {
-                    // A field of the copy a method has of its `struct` would
-                    // not be the caller's.
-                    if Self::root(expr) == Some("self") {
-                        return Err(self.unsupported("a reference into `self` of a `struct`"));
-                    }
                     let base = self.refer(target)?;
                     let inner = behind(&base.ty).clone();
                     let (offset, _) = self.field_at(&inner, field)?;
@@ -2241,7 +2586,7 @@ impl<'p> Lower<'p> {
                 if !matches!(list.ty, Ty::Bytes | Ty::List(_)) {
                     return Err(self.unsupported("a reference to this"));
                 }
-                let index = self.value_of(index)?.regs[0];
+                let index = self.position(index)?.regs[0];
                 // Reading it checks that it is there.
                 let item = self.regs(&ty)?;
                 let site = self.frame.site;
@@ -2270,6 +2615,24 @@ impl<'p> Lower<'p> {
         Ok(Val {
             ty: reference_to(ty),
             regs: vec![object, at],
+        })
+    }
+
+    fn is_lent(&self, decl: &FnDecl) -> bool {
+        self.lent
+            .borrow()
+            .contains(&std::ptr::from_ref(decl).addr())
+    }
+
+    /// Whether what `expr` names is still there afterwards.
+    fn outlives(&self, expr: &Expr) -> Result<bool> {
+        Ok(match expr {
+            Expr::Ident(_) | Expr::Index { .. } => true,
+            Expr::Field { target, .. } => {
+                let owner = self.type_of(target)?;
+                matches!(behind(&owner), Ty::Class(..)) || self.outlives(target)?
+            }
+            _ => matches!(self.type_of(expr)?, Ty::Ref(_)),
         })
     }
 
@@ -2328,15 +2691,44 @@ impl<'p> Lower<'p> {
         Ok(())
     }
 
+    /// What a cursor reads of a `format` has no `meta`, so it is held unlike
+    /// what `inspect` gives: one cannot go where the other is.
+    // shortcut: refused; give both the same layout when a program needs it.
+    fn same_record(&self, wanted: &Ty, found: &Ty) -> Result {
+        if matches!(wanted, Ty::Record(_)) && wanted != found {
+            return Err(self.unsupported("mixing what a cursor and `inspect` read"));
+        }
+        Ok(())
+    }
+
     fn assign(&mut self, target: &'p Expr, value: &'p Expr) -> Result {
         let val = self.owned(value)?;
-        let (place, _) = if self.facts.writes_through(target) {
+        let (place, ty) = if self.facts.writes_through(target) {
             self.through(target)?
         } else {
             self.place(target)?
         };
+        self.same_record(&ty, &val.ty)?;
         self.write(&place, &val)
     }
+}
+
+/// How `CodecSupply` is told what the words of an answer are: the number of
+/// the type, and how many lists it is in, from the eighth bit up.
+fn answer_kind(ty: &Ty) -> Option<u32> {
+    Some(match ty {
+        Ty::Bytes => 0,
+        Ty::Str => 1,
+        Ty::Int(bits, true) if *bits <= 64 => 2,
+        Ty::Int(bits, false) if *bits <= 64 => 3,
+        Ty::Bool => 4,
+        Ty::Float(_) => 5,
+        Ty::Quad => 6,
+        Ty::Int(_, true) => 7,
+        Ty::Int(_, false) => 8,
+        Ty::List(item) => answer_kind(item)? + 0x100,
+        _ => return None,
+    })
 }
 
 /// Whether a field is decoded by one of the `codecs`.

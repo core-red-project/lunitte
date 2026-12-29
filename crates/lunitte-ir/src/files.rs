@@ -7,10 +7,14 @@ use crate::heap::Heap;
 use crate::ir::Native;
 use lunitte_binary::BinarySession;
 use lunitte_core::{
-    CapSet, HostAdapter, IoError, LunitteError, Offset, OpenMode, ParseError, ResourceId,
+    ByteCount, CapSet, DirEntry, HostAdapter, IoError, Length, LunitteError, Offset, OpenMode,
+    ParseError, ResourceId, ResourceStat,
 };
-use lunitte_formats::{FormatRegistry, NoCodecs, Value, decode_at, inspect_with};
+use lunitte_formats::zip::{self, Listing};
+use lunitte_formats::{Codecs, FormatRegistry, InspectReport, Value, decode_at, inspect_with};
 use lunitte_syntax::ast::{Expr, FieldSpec, FormatDecl, TypeExpr};
+use sha2::{Digest, Sha256};
+use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 
 /// What the engine decodes for a wire type.
@@ -34,6 +38,8 @@ pub struct Tables {
     pub grants: Vec<Grant>,
     pub wires: Vec<Wire>,
     pub forms: Vec<Form>,
+    /// The codecs of the program, in the order `CodecWanted` counts them.
+    pub codecs: Vec<String>,
 }
 
 /// An `enum` value the runtime can raise.
@@ -50,8 +56,101 @@ pub struct Raisable {
 pub type Grant = (bool, Option<u32>);
 
 struct File {
-    id: ResourceId,
+    path: String,
+    source: Source,
     closed: bool,
+}
+
+/// Where the bytes of a file are.
+#[derive(Clone, Copy)]
+enum Source {
+    Open(ResourceId),
+    /// Found by `walk`: opened when used, one at a time.
+    Lazy,
+    /// The input of a codec.
+    Input(usize),
+    /// An entry of an archive, decompressed when used.
+    Entry {
+        archive: u64,
+        at: zip::Entry,
+    },
+}
+
+/// The resource that stands for the archive entry held in memory.
+const ENTRY: ResourceId = ResourceId(u64::MAX);
+
+/// The host, with one archive entry as a resource of its own.
+struct Host {
+    inner: Box<dyn HostAdapter>,
+    entry: Vec<u8>,
+}
+
+impl HostAdapter for Host {
+    fn open(&mut self, path: &str, mode: OpenMode, caps: &CapSet) -> Result<ResourceId, IoError> {
+        self.inner.open(path, mode, caps)
+    }
+
+    fn read_at(
+        &mut self,
+        id: ResourceId,
+        offset: Offset,
+        buf: &mut [u8],
+    ) -> Result<ByteCount, IoError> {
+        if id != ENTRY {
+            return self.inner.read_at(id, offset, buf);
+        }
+        let len = self.entry.len();
+        let start = usize::try_from(offset.0).map_or(len, |o| o.min(len));
+        let n = buf.len().min(len - start);
+        buf[..n].copy_from_slice(&self.entry[start..start + n]);
+        Ok(ByteCount(n as u64))
+    }
+
+    fn write_all_at(&mut self, id: ResourceId, offset: Offset, data: &[u8]) -> Result<(), IoError> {
+        if id == ENTRY {
+            return Err(IoError::PermissionDenied("archive entry".to_owned()));
+        }
+        self.inner.write_all_at(id, offset, data)
+    }
+
+    fn flush(&mut self, id: ResourceId) -> Result<(), IoError> {
+        if id == ENTRY {
+            return Ok(());
+        }
+        self.inner.flush(id)
+    }
+
+    fn close(&mut self, id: ResourceId) -> Result<(), IoError> {
+        if id == ENTRY {
+            return Ok(());
+        }
+        self.inner.close(id)
+    }
+
+    fn stat(&self, id: ResourceId) -> Result<ResourceStat, IoError> {
+        if id == ENTRY {
+            return Ok(ResourceStat {
+                size: ByteCount(self.entry.len() as u64),
+                generation: 0,
+            });
+        }
+        self.inner.stat(id)
+    }
+
+    fn list_dir(&self, path: &str, caps: &CapSet) -> Result<Vec<DirEntry>, IoError> {
+        self.inner.list_dir(path, caps)
+    }
+}
+
+fn io_name(error: &IoError) -> &'static str {
+    match error {
+        IoError::NotFound(_) => "IoError::NotFound",
+        IoError::PermissionDenied(_) => "IoError::PermissionDenied",
+        IoError::UnexpectedEof => "IoError::UnexpectedEof",
+        IoError::ConcurrentModification => "IoError::ConcurrentModification",
+        IoError::ClosedResource => "IoError::ClosedResource",
+        IoError::Other(_) => "IoError::Other",
+    }
 }
 
 struct Stream {
@@ -59,6 +158,59 @@ struct Stream {
     chunk: u64,
     position: u64,
 }
+
+/// What the codecs of one read have answered so far. The read is done over
+/// from the start each time one more is needed, so the engine never has to
+/// call into the program.
+#[derive(Default)]
+struct Frame {
+    answers: Vec<Result<Value, ParseError>>,
+    /// A codec and its input, not yet handed to the program.
+    wanted: Option<(usize, Vec<u8>)>,
+    /// The codec that is running, its cursor, its input and its length.
+    running: Option<(usize, usize, usize, u64)>,
+}
+
+/// The codecs as the engine sees them during one pass.
+struct Asking<'a> {
+    names: &'a [String],
+    answers: &'a [Result<Value, ParseError>],
+    asked: Cell<usize>,
+    wanted: RefCell<Option<(usize, Vec<u8>)>>,
+}
+
+impl<'a> Asking<'a> {
+    fn new(names: &'a [String], frames: &'a [Frame]) -> Self {
+        Self {
+            names,
+            answers: frames.last().map_or(&[], |f| &f.answers),
+            asked: Cell::new(0),
+            wanted: RefCell::new(None),
+        }
+    }
+}
+
+impl Codecs for Asking<'_> {
+    fn has(&self, name: &str) -> bool {
+        self.names.iter().any(|n| n == name)
+    }
+
+    fn decode(&self, name: &str, input: &[u8]) -> Result<Value, LunitteError> {
+        let at = self.asked.replace(self.asked.get() + 1);
+        if let Some(answer) = self.answers.get(at) {
+            return answer.clone().map_err(Into::into);
+        }
+        if at == self.answers.len()
+            && let Some(codec) = self.names.iter().position(|n| n == name)
+        {
+            *self.wanted.borrow_mut() = Some((codec, input.to_vec()));
+        }
+        Err(ParseError::InvalidValue.into())
+    }
+}
+
+/// Deeper than this, a codec is reading itself.
+const MAX_CODECS: usize = 64;
 
 /// How an operation ended.
 pub enum Outcome {
@@ -72,6 +224,12 @@ pub enum Outcome {
     Arguments(u32, Vec<String>),
     /// `[0, value]`.
     Built(Form, Value),
+    /// Text or bytes that cannot fail.
+    Text(Vec<u8>),
+    /// A list of handles of this layout, after `[0]` if the operation can fail.
+    Handles(u32, Vec<u64>, bool),
+    /// The error a file amounts to, or 0, and what its `meta` says.
+    Reported(Option<Raisable>, Form, Value),
     /// An error, then as many zeros as the value would take.
     Raise(Raisable, usize),
     Trap(String),
@@ -84,7 +242,8 @@ impl Outcome {
         let text = |len: usize| Heap::NEW_LIST + 1 + len.div_ceil(8);
         match self {
             Self::Words(_) | Self::Trap(_) => 0,
-            Self::Bytes(b) => text(b.len()),
+            Self::Bytes(b) | Self::Text(b) => text(b.len()),
+            Self::Handles(_, all, _) => Heap::NEW_LIST + 8 * (all.len() + 4),
             Self::Chunk(b) => text(b.as_ref().map_or(0, Vec::len)),
             // The list and its data grow by doubling.
             Self::Arguments(_, all) => {
@@ -93,6 +252,7 @@ impl Outcome {
                     + all.iter().map(|a| text(a.len())).sum::<usize>()
             }
             Self::Built(form, value) => form.need(value),
+            Self::Reported(_, form, value) => 2 + form.need(value),
             Self::Raise(..) => 2,
         }
     }
@@ -114,16 +274,31 @@ impl Outcome {
                 }
                 vec![list]
             }
+            Self::Text(b) => vec![heap.new_bytes(1, &b)],
+            Self::Handles(layout, all, fails) => {
+                let list = heap.new_list(layout);
+                for (at, handle) in all.into_iter().enumerate() {
+                    heap.extend(list);
+                    heap.set(list, at, 0, handle);
+                }
+                if fails { vec![0, list] } else { vec![list] }
+            }
             Self::Built(form, value) => {
                 let mut out = vec![0];
                 form.write(heap, &value, &mut out);
                 out
             }
+            Self::Reported(error, form, value) => {
+                let mut out = vec![0];
+                form.write(heap, &value, &mut out);
+                if let Some(error) = error {
+                    out[0] = variant(heap, &error);
+                }
+                out
+            }
             Self::Raise(error, zeros) => {
-                let object = heap.new_fixed(error.layout);
-                heap.words[object as usize + 1] = error.tag;
                 let mut out = vec![0; 1 + zeros];
-                out[0] = object;
+                out[0] = variant(heap, &error);
                 out
             }
             Self::Trap(_) => Vec::new(),
@@ -131,9 +306,27 @@ impl Outcome {
     }
 }
 
+fn variant(heap: &mut Heap, error: &Raisable) -> u64 {
+    let object = heap.new_fixed(error.layout);
+    heap.words[object as usize + 1] = error.tag;
+    object
+}
+
+/// The `FormatError` a report amounts to, if the file is not valid.
+fn invalid(signed: bool, report: &InspectReport) -> Option<&'static str> {
+    if signed && !report.identity.matched {
+        return Some("FormatError::Signature");
+    }
+    Some(match report.structure.error.as_ref()? {
+        LunitteError::Bounds(_) => "FormatError::Bounds",
+        LunitteError::Integrity(_) => "FormatError::Integrity",
+        _ => "FormatError::Parse",
+    })
+}
+
 /// The open files of a program and what it may open.
 pub struct Files {
-    host: Box<dyn HostAdapter>,
+    host: Host,
     caps: CapSet,
     arguments: Vec<String>,
     tables: Tables,
@@ -143,6 +336,20 @@ pub struct Files {
     cursors: Vec<(u64, u64)>,
     open: Vec<File>,
     streams: Vec<Stream>,
+    /// The file the held entry is of.
+    held: Option<u64>,
+    /// The open one among the files `walk` found.
+    lazy: Option<(u64, ResourceId)>,
+    // shortcut: a digest or a directory lasts until the program ends; free
+    // them with the value when a program makes millions.
+    digests: Vec<Sha256>,
+    directories: Vec<(String, bool)>,
+    frames: Vec<Frame>,
+    // shortcut: an input is emptied once its codec returns; the file and
+    // cursor made for it stay until the program ends.
+    inputs: Vec<Vec<u8>>,
+    /// The file of each archive, its entries and whether it was closed.
+    archives: Vec<(u64, Vec<u64>, bool)>,
 }
 
 impl Files {
@@ -170,7 +377,10 @@ impl Files {
             }
         }
         Ok(Self {
-            host,
+            host: Host {
+                inner: host,
+                entry: Vec::new(),
+            },
             caps,
             arguments,
             tables,
@@ -184,6 +394,13 @@ impl Files {
             cursors: Vec::new(),
             open: Vec::new(),
             streams: Vec::new(),
+            held: None,
+            lazy: None,
+            digests: Vec::new(),
+            directories: Vec::new(),
+            frames: Vec::new(),
+            inputs: Vec::new(),
+            archives: Vec::new(),
         })
     }
 
@@ -195,23 +412,143 @@ impl Files {
     }
 
     fn io(&self, error: &IoError, zeros: usize) -> Outcome {
-        let name = match error {
-            IoError::NotFound(_) => "IoError::NotFound",
-            IoError::PermissionDenied(_) => "IoError::PermissionDenied",
-            IoError::UnexpectedEof => "IoError::UnexpectedEof",
-            IoError::ConcurrentModification => "IoError::ConcurrentModification",
-            IoError::ClosedResource => "IoError::ClosedResource",
-            IoError::Other(_) => "IoError::Other",
-        };
-        self.raise(name, zeros)
+        self.raise(io_name(error), zeros)
     }
 
-    /// The host's handle of an open file.
-    fn id(&self, file: u64) -> Option<ResourceId> {
-        self.open
-            .get(file as usize)
-            .filter(|f| !f.closed)
-            .map(|f| f.id)
+    /// The host's handle of an open file, or the name of why there is none.
+    fn id(&mut self, file: u64) -> Result<ResourceId, &'static str> {
+        const CLOSED: &str = "IoError::ClosedResource";
+        let Some(found) = self.open.get(file as usize).filter(|f| !f.closed) else {
+            return Err(CLOSED);
+        };
+        match found.source {
+            Source::Open(id) => Ok(id),
+            Source::Lazy => {
+                if let Some((open, id)) = self.lazy {
+                    if open == file {
+                        return Ok(id);
+                    }
+                    let _ = self.host.close(id);
+                    self.lazy = None;
+                }
+                let opened = self.host.open(&found.path, OpenMode::ReadOnly, &self.caps);
+                let id = opened.map_err(|e| io_name(&e))?;
+                self.lazy = Some((file, id));
+                Ok(id)
+            }
+            Source::Input(_) | Source::Entry { .. } if self.held == Some(file) => Ok(ENTRY),
+            Source::Input(at) => {
+                self.host.entry.clone_from(&self.inputs[at]);
+                self.held = Some(file);
+                Ok(ENTRY)
+            }
+            // shortcut: one entry is held, so reading two in turns
+            // decompresses each time; keep a small LRU if programs do that.
+            Source::Entry { archive, at } => {
+                if !at.readable() {
+                    return Err("IoError::Other");
+                }
+                let from = self.id(archive)?;
+                let raw = self
+                    .read(from, at.position, at.packed)
+                    .map_err(|e| io_name(&e))?;
+                self.held = None;
+                self.host.entry = at.expand(raw).ok_or("IoError::Corrupted")?;
+                self.held = Some(file);
+                Ok(ENTRY)
+            }
+        }
+    }
+
+    /// Tells `heap` the paths it does not have yet.
+    pub fn name(&self, heap: &mut Heap) {
+        let [files, directories] = &mut heap.paths;
+        files.extend(self.open.iter().skip(files.len()).map(|f| f.path.clone()));
+        directories.extend(
+            self.directories
+                .iter()
+                .skip(directories.len())
+                .map(|d| d.0.clone()),
+        );
+    }
+
+    fn add(&mut self, path: String, source: Source) -> u64 {
+        self.open.push(File {
+            path,
+            source,
+            closed: false,
+        });
+        self.open.len() as u64 - 1
+    }
+
+    fn open_archive(&mut self, path: String) -> Outcome {
+        let opened = self.host.open(&path, OpenMode::ReadOnly, &self.caps);
+        let id = match opened {
+            Ok(id) => id,
+            Err(e) => return self.io(&e, 1),
+        };
+        let listed = match zip::list(&mut self.host, id) {
+            Ok(Listing::Entries(listed)) => listed,
+            other => {
+                let _ = self.host.close(id);
+                return match other {
+                    Err(e) => self.fault(e, &["IoError", "BoundsError", "ParseError"], 1),
+                    Ok(Listing::Broken) => self.raise("IoError::Corrupted", 1),
+                    Ok(_) => self.raise("IoError::Other", 1),
+                };
+            }
+        };
+        let archive = self.add(path, Source::Open(id));
+        let entries = listed
+            .into_iter()
+            .map(|(name, at)| self.add(name, Source::Entry { archive, at }))
+            .collect();
+        self.archives.push((archive, entries, false));
+        Outcome::Words(vec![0, self.archives.len() as u64 - 1])
+    }
+
+    fn walk(&mut self, directory: u64, layout: u32) -> Outcome {
+        let root = match self.directories.get(directory as usize) {
+            Some((path, false)) => path.clone(),
+            _ => return self.raise("IoError::ClosedResource", 1),
+        };
+        let mut pending = vec![root];
+        let mut files = Vec::new();
+        while let Some(dir) = pending.pop() {
+            let entries = match self.host.list_dir(&dir, &self.caps) {
+                Ok(entries) => entries,
+                Err(e) => return self.io(&e, 1),
+            };
+            for entry in entries {
+                // What a granted directory contains is readable too.
+                self.caps.grant_read(&entry.path);
+                if entry.is_dir {
+                    pending.push(entry.path);
+                } else {
+                    files.push(entry.path);
+                }
+            }
+        }
+        files.sort();
+        let found = files
+            .into_iter()
+            .map(|path| self.add(path, Source::Lazy))
+            .collect();
+        Outcome::Handles(layout, found, true)
+    }
+
+    /// Closes a file once; only one that was opened has something to release.
+    fn close(&mut self, file: u64) -> Outcome {
+        let Some(found) = self.open.get_mut(file as usize).filter(|f| !f.closed) else {
+            return self.raise("IoError::ClosedResource", 0);
+        };
+        found.closed = true;
+        if let Source::Open(id) = found.source
+            && let Err(e) = self.host.close(id)
+        {
+            return self.io(&e, 0);
+        }
+        Outcome::Words(vec![0])
     }
 
     fn size(&self, id: ResourceId) -> Result<u64, IoError> {
@@ -287,7 +624,7 @@ impl Files {
     /// Whether the signature of the format is there. A file that cannot be
     /// read matches nothing.
     fn matches(&mut self, file: u64, format: u32) -> bool {
-        let Some(id) = self.id(file) else {
+        let Ok(id) = self.id(file) else {
             return false;
         };
         let sig = self
@@ -316,8 +653,9 @@ impl Files {
             return Outcome::Trap("no such type".to_owned());
         };
         let zeros = form.words();
-        let Some(id) = self.id(file) else {
-            return self.raise("IoError::ClosedResource", zeros);
+        let id = match self.id(file) {
+            Ok(id) => id,
+            Err(e) => return self.raise(e, zeros),
         };
         let Some(decl) = self
             .format_names
@@ -326,31 +664,21 @@ impl Files {
         else {
             return Outcome::Trap("unknown format".to_owned());
         };
-        let mut session = match BinarySession::new(&*self.host, id) {
+        let mut session = match BinarySession::new(&self.host, id) {
             Ok(session) => session,
             Err(e) => return self.io(&e, zeros),
         };
-        let report = inspect_with(
-            self.host.as_mut(),
-            &mut session,
-            decl,
-            &self.formats,
-            &NoCodecs,
-        );
+        let asking = Asking::new(&self.tables.codecs, &self.frames);
+        let report = inspect_with(&mut self.host, &mut session, decl, &self.formats, &asking);
+        if let Some(wanted) = asking.wanted.into_inner() {
+            return self.ask(wanted, zeros);
+        }
         let report = match report {
             Ok(report) => report,
             Err(e) => return self.fault(e, DECLARED, zeros),
         };
-        if decl.sig.is_some() && !report.identity.matched {
-            return self.raise("FormatError::Signature", zeros);
-        }
-        match report.structure.error {
-            None => {}
-            Some(LunitteError::Bounds(_)) => return self.raise("FormatError::Bounds", zeros),
-            Some(LunitteError::Integrity(_)) => {
-                return self.raise("FormatError::Integrity", zeros);
-            }
-            Some(_) => return self.raise("FormatError::Parse", zeros),
+        if let Some(error) = invalid(decl.sig.is_some(), &report) {
+            return self.raise(error, zeros);
         }
         let entry = |(name, value): (String, Value)| (Arc::from(name.as_str()), value);
         let mut fields: Vec<(Arc<str>, Value)> =
@@ -361,6 +689,125 @@ impl Files {
         match self.fetch(id, 0, &mut value) {
             Ok(()) => Outcome::Built(form, value),
             Err(e) => self.io(&e, zeros),
+        }
+    }
+
+    /// Leaves a read undone, its results zeros, until the codec has answered.
+    fn ask(&mut self, wanted: (usize, Vec<u8>), zeros: usize) -> Outcome {
+        if let Some(frame) = self.frames.last_mut() {
+            frame.wanted = Some(wanted);
+        }
+        Outcome::Words(vec![0; 1 + zeros])
+    }
+
+    fn codec_wanted(&mut self) -> Outcome {
+        let Some((codec, input)) = self.frames.last_mut().and_then(|f| f.wanted.take()) else {
+            self.frames.pop();
+            return Outcome::Words(vec![0, 0]);
+        };
+        let (at, length) = (self.inputs.len(), input.len() as u64);
+        self.inputs.push(input);
+        let file = self.add("codec input".to_owned(), Source::Input(at));
+        let cursor = self.cursors.len();
+        self.cursors.push((file, 0));
+        if let Some(frame) = self.frames.last_mut() {
+            frame.running = Some((codec, cursor, at, length));
+        }
+        Outcome::Words(vec![codec as u64 + 1, cursor as u64])
+    }
+
+    /// Has `codec` decode `input` when the program asks what is wanted.
+    pub fn want(&mut self, codec: usize, input: Vec<u8>) {
+        self.frames.push(Frame {
+            wanted: Some((codec, input)),
+            ..Frame::default()
+        });
+    }
+
+    /// What it answered.
+    pub fn answer(&mut self) -> Option<Result<Value, ParseError>> {
+        self.frames.pop()?.answers.pop()
+    }
+
+    /// What a trap says first: the codecs it happened in, outermost first.
+    #[must_use]
+    pub fn blame(&self) -> String {
+        let running = self.frames.iter().filter_map(|f| f.running);
+        let mut out = String::new();
+        for name in running.filter_map(|r| self.tables.codecs.get(r.0)) {
+            out.extend(["in codec `", name, "`: "]);
+        }
+        out
+    }
+
+    /// `kind` says what `words` are, as `answer_kind` numbers it.
+    fn codec_supply(&mut self, heap: &Heap, kind: u32, error: u64, words: [u64; 2]) -> Outcome {
+        let Some((_, cursor, input, length)) =
+            self.frames.last_mut().and_then(|f| f.running.take())
+        else {
+            return Outcome::Trap("no codec is running".to_owned());
+        };
+        self.inputs[input] = Vec::new();
+        let answer = if error != 0 {
+            Err(ParseError::InvalidValue)
+        } else if self.cursors[cursor].1 != length {
+            // A codec must read all it was given.
+            Err(ParseError::InvalidLength(Length(length)))
+        } else {
+            Ok(answered(heap, kind, &words))
+        };
+        if let Some(frame) = self.frames.last_mut() {
+            frame.answers.push(answer);
+        }
+        Outcome::Words(Vec::new())
+    }
+
+    fn identify(&mut self, file: u64) -> Outcome {
+        for format in 0..self.format_names.len() {
+            if self.matches(file, format as u32) {
+                return Outcome::Text(self.format_names[format].clone().into_bytes());
+            }
+        }
+        Outcome::Text(b"unknown".to_vec())
+    }
+
+    /// Any error that is not about what the file holds stops the program.
+    fn report(&mut self, file: u64, format: u32, form: u32) -> Outcome {
+        let Some(form) = self.tables.forms.get(form as usize).cloned() else {
+            return Outcome::Trap("no such type".to_owned());
+        };
+        let id = match self.id(file) {
+            Ok(id) => id,
+            Err(e) => return Outcome::Trap(e.to_owned()),
+        };
+        let Some(decl) = self
+            .format_names
+            .get(format as usize)
+            .and_then(|n| self.formats.get(n))
+        else {
+            return Outcome::Trap("unknown format".to_owned());
+        };
+        let asking = Asking::new(&self.tables.codecs, &self.frames);
+        let found = BinarySession::new(&self.host, id)
+            .map_err(LunitteError::from)
+            .and_then(|mut session| {
+                inspect_with(&mut self.host, &mut session, decl, &self.formats, &asking)
+            });
+        if let Some(wanted) = asking.wanted.into_inner() {
+            return self.ask(wanted, form.words());
+        }
+        let report = match found {
+            Ok(report) => report,
+            Err(e) => return Outcome::Trap(format!("{e:?}")),
+        };
+        let error = invalid(decl.sig.is_some(), &report)
+            .and_then(|name| self.tables.errors.iter().find(|e| e.name == name))
+            .cloned();
+        let entry = |(name, value): (String, Value)| (Arc::from(name.as_str()), value);
+        let mut meta = Value::Struct(report.meta.into_iter().map(entry).collect());
+        match self.fetch(id, 0, &mut meta) {
+            Ok(()) => Outcome::Reported(error, form, meta),
+            Err(e) => Outcome::Trap(io_name(&e).to_owned()),
         }
     }
 
@@ -377,25 +824,23 @@ impl Files {
         let ty = wire.ty(length);
         let spec = field_spec(&ty);
         let zeros = form.words();
-        let Some(id) = self.id(file) else {
-            return Outcome::Trap("IoError::ClosedResource".to_owned());
+        let id = match self.id(file) {
+            Ok(id) => id,
+            Err(e) => return Outcome::Trap(e.to_owned()),
         };
         let mut region = Region {
-            host: self.host.as_mut(),
+            host: &mut self.host,
             base: position,
         };
         let mut session = match BinarySession::new(&region, id) {
             Ok(session) => session,
             Err(e) => return self.fault(e.into(), DECLARED, zeros),
         };
-        let decoded = decode_at(
-            &mut region,
-            &mut session,
-            &spec,
-            0,
-            &self.formats,
-            &NoCodecs,
-        );
+        let asking = Asking::new(&self.tables.codecs, &self.frames);
+        let decoded = decode_at(&mut region, &mut session, &spec, 0, &self.formats, &asking);
+        if let Some(wanted) = asking.wanted.into_inner() {
+            return self.ask(wanted, zeros);
+        }
         let (mut value, used) = match decoded {
             Ok(found) => found,
             Err(e) => return self.fault(e, DECLARED, zeros),
@@ -414,7 +859,7 @@ impl Files {
         let Some(&(file, position)) = self.cursors.get(cursor as usize) else {
             return Outcome::Trap("no such cursor".to_owned());
         };
-        let Some(Ok(size)) = self.id(file).map(|id| self.size(id)) else {
+        let Ok(Ok(size)) = self.id(file).map(|id| self.size(id)) else {
             return Outcome::Trap("IoError::ClosedResource".to_owned());
         };
         let to = match op {
@@ -447,6 +892,24 @@ impl Files {
                 Outcome::Words(vec![u64::from(self.matches(arg(0), format))])
             }
             Native::Inspect { format, form } => self.inspect(arg(0), format, form),
+            Native::Identify => self.identify(arg(0)),
+            Native::Report { format, form } => self.report(arg(0), format, form),
+            Native::CodecBegin if self.frames.len() >= MAX_CODECS => {
+                Outcome::Trap("codecs nested too deeply".to_owned())
+            }
+            Native::CodecBegin => {
+                self.frames.push(Frame::default());
+                Outcome::Words(Vec::new())
+            }
+            Native::CodecWanted => self.codec_wanted(),
+            Native::BadRange => {
+                Outcome::Trap(format!("range {}..{} is out of bounds", arg(0), arg(1)))
+            }
+            Native::BadPosition => Outcome::Trap(format!(
+                "`{}` is not a valid position",
+                arg(0).cast_signed()
+            )),
+            Native::CodecSupply(kind) => self.codec_supply(heap, kind, arg(0), [arg(1), arg(2)]),
             Native::Decode { wire, form } => self.decode(arg(0), wire, form, arg(1), true),
             Native::Peek { wire, form } => self.decode(arg(0), wire, form, arg(1), false),
             Native::Arguments(layout) => Outcome::Arguments(layout, self.arguments.clone()),
@@ -458,39 +921,94 @@ impl Files {
                     OpenMode::ReadWrite
                 };
                 match self.host.open(&path, mode, &self.caps) {
-                    Ok(id) => {
-                        self.open.push(File { id, closed: false });
-                        Outcome::Words(vec![0, self.open.len() as u64 - 1])
+                    Ok(id) => Outcome::Words(vec![0, self.add(path, Source::Open(id))]),
+                    Err(e) => self.io(&e, 1),
+                }
+            }
+            Native::Close => self.close(arg(0)),
+            Native::Flush => match self.open.get(arg(0) as usize).filter(|f| !f.closed) {
+                None => closed(0),
+                Some(File {
+                    source: Source::Open(id),
+                    ..
+                }) => match self.host.flush(*id) {
+                    Ok(()) => Outcome::Words(vec![0]),
+                    Err(e) => self.io(&e, 0),
+                },
+                Some(_) => Outcome::Words(vec![0]),
+            },
+            Native::Path => match self.open.get(arg(0) as usize) {
+                Some(file) => Outcome::Text(file.path.clone().into_bytes()),
+                None => Outcome::Trap("no such file".to_owned()),
+            },
+            Native::Sha256 => {
+                self.digests.push(Sha256::new());
+                Outcome::Words(vec![self.digests.len() as u64 - 1])
+            }
+            Native::Update => {
+                let data = heap.bytes(arg(1));
+                if let Some(digest) = self.digests.get_mut(arg(0) as usize) {
+                    digest.update(&data[..]);
+                }
+                Outcome::Words(Vec::new())
+            }
+            Native::Finalize => match self.digests.get(arg(0) as usize) {
+                Some(digest) => Outcome::Text(digest.clone().finalize().to_vec()),
+                None => Outcome::Trap("no such digest".to_owned()),
+            },
+            Native::Encode => {
+                let data = heap.bytes(arg(0));
+                let view = lunitte_binary::ByteView::new(&data);
+                Outcome::Text(match arg(1) {
+                    0 => view.encode_hex().into_bytes(),
+                    2 => view.encode_base64().into_bytes(),
+                    _ => String::from_utf8_lossy(&data).into_owned().into_bytes(),
+                })
+            }
+            Native::DirOpen => {
+                let path = String::from_utf8_lossy(&heap.bytes(arg(0))).into_owned();
+                match self.host.list_dir(&path, &self.caps) {
+                    Ok(_) => {
+                        self.directories.push((path, false));
+                        Outcome::Words(vec![0, self.directories.len() as u64 - 1])
                     }
                     Err(e) => self.io(&e, 1),
                 }
             }
-            Native::Close => {
-                let Some(id) = self.id(arg(0)) else {
-                    return closed(0);
-                };
-                if let Some(file) = self.open.get_mut(arg(0) as usize) {
-                    file.closed = true;
+            Native::DirClose => match self.directories.get_mut(arg(0) as usize) {
+                Some((_, done @ false)) => {
+                    *done = true;
+                    Outcome::Words(vec![0])
                 }
-                match self.host.close(id) {
-                    Ok(()) => Outcome::Words(vec![0]),
-                    Err(e) => self.io(&e, 0),
-                }
+                _ => self.raise("IoError::ClosedResource", 0),
+            },
+            Native::Walk(layout) => self.walk(arg(0), layout),
+            Native::ArchiveOpen => {
+                let path = String::from_utf8_lossy(&heap.bytes(arg(0))).into_owned();
+                self.open_archive(path)
             }
-            Native::Flush => {
-                let Some(id) = self.id(arg(0)) else {
-                    return closed(0);
-                };
-                match self.host.flush(id) {
-                    Ok(()) => Outcome::Words(vec![0]),
-                    Err(e) => self.io(&e, 0),
+            Native::ArchiveClose => match self.archives.get_mut(arg(0) as usize) {
+                Some((file, _, done @ false)) => {
+                    *done = true;
+                    let file = *file;
+                    self.close(file)
                 }
-            }
+                _ => self.raise("IoError::ClosedResource", 0),
+            },
+            Native::Entries(layout) => match self.archives.get(arg(0) as usize) {
+                Some((_, entries, false)) => Outcome::Handles(layout, entries.clone(), false),
+                _ => Outcome::Trap("IoError::ClosedResource".to_owned()),
+            },
             // A patch never grows the file.
             Native::WriteAll => {
                 let data = heap.bytes(arg(2));
-                let Some(id) = self.id(arg(0)) else {
-                    return closed(0);
+                let id = match self.open.get(arg(0) as usize).filter(|f| !f.closed) {
+                    None => return closed(0),
+                    Some(File {
+                        source: Source::Open(id),
+                        ..
+                    }) => *id,
+                    Some(_) => return self.raise("IoError::PermissionDenied", 0),
                 };
                 match self.size(id) {
                     Ok(size)
@@ -510,8 +1028,9 @@ impl Files {
             // `[0, start..end]`; a range outside the file is an error to catch.
             Native::Read => {
                 let (start, end) = (arg(1), arg(2));
-                let Some(id) = self.id(arg(0)) else {
-                    return Outcome::Trap("IoError::ClosedResource".to_owned());
+                let id = match self.id(arg(0)) {
+                    Ok(id) => id,
+                    Err(e) => return Outcome::Trap(e.to_owned()),
                 };
                 let size = match self.size(id) {
                     Ok(size) => size,
@@ -529,7 +1048,7 @@ impl Files {
                 }
             }
             Native::Len => match self.id(arg(0)).map(|id| self.size(id)) {
-                Some(Ok(size)) => Outcome::Words(vec![size]),
+                Ok(Ok(size)) => Outcome::Words(vec![size]),
                 _ => Outcome::Trap("IoError::ClosedResource".to_owned()),
             },
             Native::Stream => {
@@ -548,8 +1067,9 @@ impl Files {
                     return closed(2);
                 };
                 let (file, chunk, position) = (stream.file as u64, stream.chunk, stream.position);
-                let Some(id) = self.id(file) else {
-                    return closed(2);
+                let id = match self.id(file) {
+                    Ok(id) => id,
+                    Err(e) => return self.raise(e, 2),
                 };
                 let len = match self.size(id) {
                     Ok(size) => chunk.min(size.saturating_sub(position)),
@@ -567,5 +1087,33 @@ impl Files {
                 }
             }
         }
+    }
+}
+
+/// What a codec returned, as the format engine holds it.
+fn answered(heap: &Heap, kind: u32, words: &[u64]) -> Value {
+    if kind >= 0x100 {
+        let item = kind - 0x100;
+        let width = if (6..=8).contains(&item) { 2 } else { 1 };
+        let list = words[0];
+        let items = (0..heap.len(list)).map(|at| {
+            let element: Vec<u64> = (0..width).map(|w| heap.get(list, at, w)).collect();
+            answered(heap, item, &element)
+        });
+        return Value::List(items.collect());
+    }
+    let wide = || u128::from(words[0]) | u128::from(words[1]) << 64;
+    match kind {
+        0 => Value::Bytes(Arc::new(heap.bytes(words[0]).clone())),
+        1 => Value::Str(Arc::new(
+            String::from_utf8_lossy(&heap.bytes(words[0])).into_owned(),
+        )),
+        2 => Value::Int(i128::from(words[0].cast_signed())),
+        3 => Value::Int(i128::from(words[0])),
+        5 => Value::Float(words[0]),
+        6 => Value::Quad(wide()),
+        7 => Value::Int(wide().cast_signed()),
+        8 => Value::Wide(wide()),
+        _ => Value::Bool(words[0] != 0),
     }
 }

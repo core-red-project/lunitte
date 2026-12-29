@@ -1,8 +1,8 @@
 # Lunitte
 
 A file-oriented programming language: binary formats are declared, and files are
-inspected against them, and programs run on a bytecode VM with a garbage
-collector. Early development (see [the roadmap](docs/ROADMAP.md)).
+inspected against them, and programs run on a VM or compile to native
+executables, with a garbage collector. Early development (see [the roadmap](docs/ROADMAP.md)).
 
 ```bash
 cargo run -p lunitte-cli -- inspect formats/png.lun Png image.png

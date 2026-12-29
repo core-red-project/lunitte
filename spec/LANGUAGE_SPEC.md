@@ -125,6 +125,8 @@ cap_spec       := "with" cap_expr ("," cap_expr)*
 * Clases y métodos son cerrados salvo que se marquen `open`. Existen `abstract`,
   `protected`, `super` y `@override` (obligatorio).
 * Un `format` es un tipo. `inspect file using Png` devuelve `Png ! FormatError, IoError`.
+* Un `struct` no puede contenerse a sí mismo, ni a través de `T?` u otro
+  `struct`: su tamaño sería infinito. Las estructuras recursivas son `class`.
 * `impl Tipo { }` añade métodos a un `struct`; `impl Interfaz for Tipo { }` lo adapta.
 * Genéricos: `fn max<T: Ord>(a: T, b: T) -> T`. Opcionales: `T?`; no hay `null` implícito.
 * `==` compara contenido y `===` identidad.

@@ -15,8 +15,6 @@ crate-type = ["staticlib", "rlib"]
 lunitte-host-native.workspace = true
 lunitte-ir.workspace = true
 lunitte-syntax.workspace = true
-lunitte-typecheck.workspace = true
-lunitte-vm.workspace = true
 
 # The workspace forbids `unsafe`. Native code finds these functions by name,
 # and `#[unsafe(no_mangle)]` counts as unsafe: it is the one thing allowed here,

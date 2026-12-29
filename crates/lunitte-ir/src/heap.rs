@@ -28,6 +28,19 @@ pub enum Shape {
     Float,
     /// An `f128`.
     Quad,
+    /// What `identity` finds: the name of a `format`, then the file.
+    Identity,
+    /// A layer no clause asked for: this many words with nothing in them.
+    Absent(u32),
+    /// A value, or nothing when its first word is 0.
+    Maybe(Box<Shape>),
+    /// What is elsewhere: an object, and the position of the value in it.
+    Behind(Box<Shape>),
+    /// A number of the runtime, shown as the path it has.
+    File,
+    Directory,
+    /// A number of the runtime that only says what it is.
+    Handle(String),
     Str,
     Bytes,
     List(Box<Shape>),
@@ -46,10 +59,15 @@ impl Shape {
     pub fn words(&self) -> usize {
         match self {
             Self::Int(t) if t.bits == 128 => 2,
-            Self::Quad => 2,
+            Self::Quad | Self::Identity | Self::Behind(_) => 2,
+            Self::Absent(words) => *words as usize,
+            Self::Maybe(inner) => inner.words(),
             Self::Int(_)
             | Self::Float
             | Self::Bool
+            | Self::File
+            | Self::Directory
+            | Self::Handle(_)
             | Self::Str
             | Self::Bytes
             | Self::List(_)
@@ -86,6 +104,9 @@ pub struct Heap {
     pub layouts: Vec<Layout>,
     /// Collects before every allocation, to find missing roots.
     pub stress: bool,
+    /// The paths of the files and of the directories, by their numbers: what a
+    /// value that holds one is shown as.
+    pub paths: [Vec<String>; 2],
 }
 
 impl Heap {
@@ -96,6 +117,7 @@ impl Heap {
             next: 1,
             layouts,
             stress: false,
+            paths: [Vec::new(), Vec::new()],
         }
     }
 
@@ -245,6 +267,13 @@ impl Heap {
         }
     }
 
+    /// The words of a value a `Behind` points at.
+    fn lent(&self, shape: &Shape, at: &[u64]) -> Vec<u64> {
+        (0..shape.words())
+            .map(|w| self.ref_get(at[0], at[1] as usize + w))
+            .collect()
+    }
+
     fn equal(
         &self,
         shapes: &[Shape],
@@ -267,10 +296,27 @@ impl Heap {
             Some(true)
         };
         Some(match shape {
-            Shape::Int(_) | Shape::Bool => a[..shape.words()] == b[..shape.words()],
+            // A layer no clause asked for holds zeros.
+            Shape::Int(_)
+            | Shape::Bool
+            | Shape::Absent(_)
+            | Shape::File
+            | Shape::Directory
+            | Shape::Handle(_) => a[..shape.words()] == b[..shape.words()],
             Shape::Quad => f64_of(a) == f64_of(b),
+            Shape::Behind(inner) => {
+                let (a, b) = (self.lent(inner, a), self.lent(inner, b));
+                self.equal(shapes, inner, &a, &b, depth + 1)?
+            }
+            Shape::Maybe(inner) => {
+                if a[0] == 0 || b[0] == 0 {
+                    a[0] == b[0]
+                } else {
+                    self.equal(shapes, inner, a, b, depth + 1)?
+                }
+            }
             Shape::Float => f64::from_bits(a[0]) == f64::from_bits(b[0]),
-            Shape::Str | Shape::Bytes => self.bytes(a[0]) == self.bytes(b[0]),
+            Shape::Str | Shape::Bytes | Shape::Identity => self.bytes(a[0]) == self.bytes(b[0]),
             Shape::Tuple(items) => each(&items.iter().collect::<Vec<_>>(), a, b)?,
             Shape::Struct(_, fields) => {
                 each(&fields.iter().map(|f| &f.1).collect::<Vec<_>>(), a, b)?
@@ -534,6 +580,30 @@ impl Heap {
             }
             Shape::Quad => {
                 let _ = write!(out, "{}", f64_of(words));
+            }
+            Shape::Identity => {
+                out.push_str("{ format: ");
+                self.write(shapes, out, &Shape::Str, words, depth + 1);
+                out.push_str(" }");
+            }
+            Shape::Absent(_) => out.push_str("void"),
+            Shape::File | Shape::Directory => {
+                let paths = &self.paths[usize::from(matches!(shape, Shape::Directory))];
+                if let Some(path) = paths.get(words[0] as usize) {
+                    out.push_str(path);
+                }
+            }
+            Shape::Handle(name) => out.push_str(name),
+            Shape::Behind(inner) => {
+                let words = self.lent(inner, words);
+                self.write(shapes, out, inner, &words, depth);
+            }
+            Shape::Maybe(inner) => {
+                if words[0] == 0 {
+                    out.push_str("void");
+                } else {
+                    self.write(shapes, out, inner, words, depth);
+                }
             }
             Shape::Int(t) if t.signed => {
                 let _ = write!(out, "{}", words[0].cast_signed());

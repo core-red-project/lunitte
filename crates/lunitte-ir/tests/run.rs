@@ -4,19 +4,72 @@ use lunitte_core::{
     ByteCount, CapSet, DirEntry, HostAdapter, IoError, Offset, OpenMode, ResourceId, ResourceStat,
 };
 use lunitte_host_memory::MemoryHost;
-use lunitte_syntax::{lex, parse};
-use lunitte_vm::{RunError, compile, run_stressed};
+use lunitte_ir::files::Files;
+use lunitte_ir::vm::Vm;
+use lunitte_syntax::{Span, lex, parse};
+use lunitte_typecheck::Facts;
 
-/// Compiles and runs `source`, returning what it emitted.
-fn execute(source: &str, host: &mut MemoryHost, args: &[&str]) -> (String, Result<(), RunError>) {
+/// How a run ended badly.
+#[derive(Debug, PartialEq, Eq)]
+enum RunError {
+    /// `main` was not given what it asks for.
+    Usage(String),
+    /// `main` returned an error.
+    Uncaught(String),
+    Trap {
+        message: String,
+        span: Option<Span>,
+    },
+}
+
+/// Lowers and runs `program`, collecting before every allocation if `stress`.
+fn run(
+    program: &lunitte_syntax::Program,
+    facts: &Facts,
+    host: Box<dyn HostAdapter>,
+    args: &[String],
+    stress: bool,
+) -> (String, Result<(), RunError>) {
+    let program = lunitte_ir::lower(program, facts).unwrap_or_else(|e| panic!("{}", e.message));
+    let tables = program.tables();
+    let files = Files::new(host, args.to_vec(), tables, program.formats.clone());
+    let files = match files {
+        Ok(files) => files,
+        Err(message) => return (String::new(), Err(RunError::Usage(message))),
+    };
+    let mut out = Vec::new();
+    let mut vm = Vm::new(&program, &mut out);
+    vm.files(files);
+    if stress {
+        vm.stress();
+    }
+    let result = vm.run().map_err(|trap| {
+        if trap.uncaught {
+            RunError::Uncaught(trap.message)
+        } else {
+            let span = program.sites[trap.site as usize].span;
+            RunError::Trap {
+                message: trap.message,
+                span,
+            }
+        }
+    });
+    (String::from_utf8_lossy(&out).into_owned(), result)
+}
+
+fn compiled(source: &str) -> (lunitte_syntax::Program, Facts) {
     let tokens = lex(source).unwrap_or_else(|e| panic!("{e}"));
     let program = parse(&tokens).unwrap_or_else(|e| panic!("{e}"));
     let facts = lunitte_typecheck::analyze(&program).unwrap_or_else(|e| panic!("{e:?}"));
-    let module = compile(&program, &facts).unwrap_or_else(|e| panic!("{e}"));
+    (program, facts)
+}
+
+/// Runs `source` over `host`, returning what it emitted.
+fn execute(source: &str, host: &mut MemoryHost, args: &[&str]) -> (String, Result<(), RunError>) {
+    let (program, facts) = compiled(source);
     let args: Vec<String> = args.iter().map(ToString::to_string).collect();
-    let mut out = Vec::new();
-    let result = run_stressed(&module, host, &args, &mut out);
-    (String::from_utf8_lossy(&out).into_owned(), result)
+    let host = Box::new(std::mem::take(host));
+    run(&program, &facts, host, &args, true)
 }
 
 fn emits(source: &str, expected: &[&str]) {
@@ -858,21 +911,22 @@ fn a_zip_with_many_entries_lists_all_of_them() {
 
     let mut host = MemoryHost::new();
     host.insert_file("big.zip", zip);
-    // Not stressed: collecting before every instruction would take hours here.
-    let tokens = lex(
+    // Not stressed: collecting before every allocation would take hours here.
+    let (program, facts) = compiled(
         "fn main(args: []Path) -> void ! IoError with cap::read(args[0]) {
         let archive = try Archive::open(args[0]);
         emit archive.entries().len();
     }",
-    )
-    .unwrap_or_else(|e| panic!("{e}"));
-    let program = parse(&tokens).unwrap_or_else(|e| panic!("{e}"));
-    let facts = lunitte_typecheck::analyze(&program).unwrap_or_else(|e| panic!("{e:?}"));
-    let module = compile(&program, &facts).unwrap_or_else(|e| panic!("{e}"));
-    let mut out = Vec::new();
-    let result = lunitte_vm::run(&module, &mut host, &["big.zip".to_owned()], &mut out);
+    );
+    let (out, result) = run(
+        &program,
+        &facts,
+        Box::new(host),
+        &["big.zip".to_owned()],
+        false,
+    );
     assert_eq!(result, Ok(()));
-    assert_eq!(String::from_utf8_lossy(&out), format!("{COUNT}\n"));
+    assert_eq!(out, format!("{COUNT}\n"));
 }
 
 /// A memory host where one directory cannot be listed.
@@ -920,14 +974,11 @@ fn walk_errors_can_be_caught() {
             match dir.walk() { Ok(files) -> emit files.len(), Err(e) -> emit "denied", }
         }
     "#;
-    let tokens = lex(source).unwrap_or_else(|e| panic!("{e}"));
-    let program = parse(&tokens).unwrap_or_else(|e| panic!("{e}"));
-    let facts = lunitte_typecheck::analyze(&program).unwrap_or_else(|e| panic!("{e:?}"));
-    let module = compile(&program, &facts).unwrap_or_else(|e| panic!("{e}"));
-    let mut out = Vec::new();
-    let result = run_stressed(&module, &mut Locked(host), &["d".to_owned()], &mut out);
+    let (program, facts) = compiled(source);
+    let host = Box::new(Locked(host));
+    let (out, result) = run(&program, &facts, host, &["d".to_owned()], true);
     assert_eq!(result, Ok(()));
-    assert_eq!(String::from_utf8_lossy(&out), "denied\n");
+    assert_eq!(out, "denied\n");
 }
 
 #[test]
@@ -1005,9 +1056,7 @@ fn modules_share_types_and_impls() {
     })
     .unwrap_or_else(|e| panic!("{e}"));
     let facts = lunitte_typecheck::analyze(&program).unwrap_or_else(|e| panic!("{e:?}"));
-    let module = compile(&program, &facts).unwrap_or_else(|e| panic!("{e}"));
-    let mut out = Vec::new();
-    let result = run_stressed(&module, &mut MemoryHost::new(), &[], &mut out);
+    let (out, result) = run(&program, &facts, Box::new(MemoryHost::new()), &[], true);
     assert_eq!(result, Ok(()));
-    assert_eq!(String::from_utf8_lossy(&out), "8\n5\n0\nP { x: 4 }\n7\n");
+    assert_eq!(out, "8\n5\n0\nP { x: 4 }\n7\n");
 }

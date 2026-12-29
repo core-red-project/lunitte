@@ -1,6 +1,6 @@
 //! Drops the copies lowering makes to and from temporary registers.
 
-use crate::ir::{Function, Inst, Reg};
+use crate::ir::{CmpOp, Function, Inst, Reg, Term};
 
 /// How often each register is read and written.
 fn counts(f: &mut Function) -> (Vec<u32>, Vec<u32>) {
@@ -77,4 +77,54 @@ pub(crate) fn tidy(f: &mut Function) {
             }
         }
     }
+}
+
+/// A function as the VM runs it.
+pub(crate) struct Code {
+    /// The registers a call starts with: the constants are already in theirs,
+    /// so no instruction loads them.
+    pub start: Vec<u64>,
+    pub blocks: Vec<Run>,
+}
+
+pub(crate) struct Run {
+    pub code: Vec<Inst>,
+    /// The comparison that decides the `Branch` the block ends in: its
+    /// operator, whether signed, and what it compares.
+    pub test: Option<(CmpOp, bool, Reg, Reg)>,
+}
+
+/// What only helps the interpreter: compiled code folds these by itself.
+pub(crate) fn prepare(f: &Function) -> Code {
+    let mut f = f.clone();
+    let (reads, writes) = counts(&mut f);
+    let mut start = vec![0; f.refs.len()];
+    let params = f.params;
+    let blocks = f
+        .blocks
+        .into_iter()
+        .map(|mut block| {
+            block.code.retain(|inst| match inst {
+                Inst::Const(r, value) if *r >= params && writes[*r as usize] == 1 => {
+                    start[*r as usize] = *value;
+                    false
+                }
+                _ => true,
+            });
+            let mut test = None;
+            if let (Some(Inst::Cmp(d, op, ty, a, b)), Term::Branch(c, ..)) =
+                (block.code.last(), &block.end)
+                && d == c
+                && reads[*d as usize] == 1
+            {
+                test = Some((*op, ty.signed, *a, *b));
+                block.code.pop();
+            }
+            Run {
+                code: block.code,
+                test,
+            }
+        })
+        .collect();
+    Code { start, blocks }
 }

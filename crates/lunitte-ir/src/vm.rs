@@ -3,9 +3,11 @@
 use crate::files::{Files, Outcome};
 use crate::heap::Heap;
 use crate::ir::{BinOp, CmpOp, Convert, FloatOp, Function, Inst, IntTy, Program, Term};
+use crate::tidy::{Code, prepare};
 use std::io::Write;
+use std::rc::Rc;
 
-/// How deep calls may nest, as in the bytecode VM.
+/// How deep calls may nest.
 pub const MAX_FRAMES: usize = 10_000;
 
 /// Why a program stopped, and the site it happened at.
@@ -59,7 +61,7 @@ pub fn binary(op: BinOp, ty: IntTy, a: u64, b: u64) -> Result<u64, &'static str>
                 BinOp::Sub => sa.checked_sub(sb),
                 BinOp::Mul => sa.checked_mul(sb),
                 BinOp::Div => sa.checked_div(sb),
-                // `MIN % -1` has no overflow in the bytecode VM either.
+                // `MIN % -1` is 0, not an overflow.
                 _ => Some(sa.wrapping_rem(sb)),
             }
             .map(i64::cast_unsigned),
@@ -140,6 +142,7 @@ struct Frame {
 
 pub struct Vm<'a> {
     program: &'a Program,
+    code: Rc<[Code]>,
     heap: Heap,
     stack: Vec<u64>,
     frames: Vec<Frame>,
@@ -153,6 +156,7 @@ impl<'a> Vm<'a> {
     pub fn new(program: &'a Program, out: &'a mut dyn Write) -> Self {
         Self {
             program,
+            code: program.functions.iter().map(prepare).collect(),
             heap: Heap::new(program.layouts.clone()),
             stack: Vec::new(),
             frames: Vec::new(),
@@ -165,6 +169,10 @@ impl<'a> Vm<'a> {
     /// What the program reaches files through.
     pub fn files(&mut self, files: Files) {
         self.files = Some(files);
+    }
+
+    pub(crate) fn into_files(self) -> Option<Files> {
+        self.files
     }
 
     /// Collects before every allocation: a root that is missed shows at once.
@@ -202,8 +210,8 @@ impl<'a> Vm<'a> {
             });
         }
         let base = self.stack.len();
-        let registers = self.program.functions[function as usize].refs.len();
-        self.stack.resize(base + registers, 0);
+        self.stack
+            .extend_from_slice(&self.code[function as usize].start);
         self.frames.push(Frame {
             function,
             block: 0,
@@ -214,13 +222,30 @@ impl<'a> Vm<'a> {
     }
 
     pub fn run(&mut self) -> Result<(), Trap> {
+        self.call(self.program.main)
+    }
+
+    /// Runs a function that takes nothing.
+    pub(crate) fn call(&mut self, function: u32) -> Result<(), Trap> {
+        let out = self.steps(function);
+        out.map_err(|mut trap| {
+            if let Some(files) = self.files.as_ref().filter(|_| !trap.uncaught) {
+                trap.message.insert_str(0, &files.blame());
+            }
+            trap
+        })
+    }
+
+    fn steps(&mut self, entry: u32) -> Result<(), Trap> {
         let program = self.program;
-        self.enter(program.main, 0)?;
+        let codes = Rc::clone(&self.code);
+        self.enter(entry, 0)?;
         'frames: while let Some(frame) = self.frames.last() {
             let function: &'a Function = &program.functions[frame.function as usize];
+            let runs = &codes[frame.function as usize].blocks;
             let (mut block, mut at, base) = (frame.block as usize, frame.at, frame.base);
             loop {
-                let code = &function.blocks[block].code;
+                let code = &runs[block].code;
                 while at < code.len() {
                     let inst = &code[at];
                     at += 1;
@@ -259,19 +284,22 @@ impl<'a> Vm<'a> {
                 match &function.blocks[block].end {
                     Term::Jump(to) => (block, at) = (*to as usize, 0),
                     Term::Branch(c, yes, no) => {
-                        let to = if self.stack[base + *c as usize] != 0 {
-                            yes
-                        } else {
-                            no
+                        let holds = match runs[block].test {
+                            Some((op, signed, a, b)) => {
+                                let (a, b) = (base + a as usize, base + b as usize);
+                                compare(op, signed, self.stack[a], self.stack[b])
+                            }
+                            None => self.stack[base + *c as usize] != 0,
                         };
+                        let to = if holds { yes } else { no };
                         (block, at) = (*to as usize, 0);
                     }
                     Term::Return(values) => {
                         self.frames.pop();
                         if let Some(caller) = self.frames.last() {
-                            let f = &program.functions[caller.function as usize];
+                            let waiting = &codes[caller.function as usize].blocks;
                             let (Inst::Call { dsts, .. } | Inst::Virtual { dsts, .. }) =
-                                &f.blocks[caller.block as usize].code[caller.at - 1]
+                                &waiting[caller.block as usize].code[caller.at - 1]
                             else {
                                 unreachable!("a frame waits at a call");
                             };
@@ -508,9 +536,17 @@ impl<'a> Vm<'a> {
                 if let Outcome::Trap(message) = &outcome {
                     return Err(trap(message, site));
                 }
+                files.name(&mut self.heap);
                 self.reserve(outcome.need());
                 for (dst, word) in dsts.iter().zip(outcome.write(&mut self.heap)) {
                     reg!(dst) = word;
+                }
+            }
+            Inst::Present(c, name, site) => {
+                if reg!(c) == 0 {
+                    let name = &self.program.bytes[*name as usize];
+                    let name = String::from_utf8_lossy(name);
+                    return Err(trap(&format!("there is no `{name}` here"), site));
                 }
             }
             Inst::Assert(c, site) => {

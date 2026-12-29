@@ -1,6 +1,6 @@
 //! The typed form of a checked program: every value is a run of 64-bit words
 //! whose kinds are known before it runs. `lower` builds it, `vm` runs it, and
-//! `lunitte build --ir` turns it into machine code.
+//! `lunitte build` turns it into machine code.
 
 // Registers, offsets and layouts are `u32` and heap words hold narrower values:
 // the casts cut what is known to be zero. The large matches over the syntax and
@@ -16,6 +16,7 @@
 )]
 
 pub mod blob;
+pub mod codecs;
 pub mod decode;
 pub mod files;
 pub mod heap;
@@ -25,4 +26,4 @@ mod tidy;
 pub mod vm;
 pub mod wide;
 
-pub use lower::{LowerError, lower};
+pub use lower::{LowerError, lower, lower_codecs};

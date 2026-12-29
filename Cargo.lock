@@ -362,10 +362,8 @@ dependencies = [
  "lunitte-host-native",
  "lunitte-ir",
  "lunitte-native",
- "lunitte-rt",
  "lunitte-syntax",
  "lunitte-typecheck",
- "lunitte-vm",
  "toml",
 ]
 
@@ -383,10 +381,6 @@ dependencies = [
  "lunitte-syntax",
  "miniz_oxide",
 ]
-
-[[package]]
-name = "lunitte-gc"
-version = "0.1.0"
 
 [[package]]
 name = "lunitte-host-memory"
@@ -409,8 +403,10 @@ dependencies = [
  "lunitte-binary",
  "lunitte-core",
  "lunitte-formats",
+ "lunitte-host-memory",
  "lunitte-syntax",
  "lunitte-typecheck",
+ "sha2",
 ]
 
 [[package]]
@@ -423,8 +419,6 @@ dependencies = [
  "cranelift-native",
  "cranelift-object",
  "lunitte-ir",
- "lunitte-syntax",
- "lunitte-vm",
  "object",
 ]
 
@@ -435,8 +429,6 @@ dependencies = [
  "lunitte-host-native",
  "lunitte-ir",
  "lunitte-syntax",
- "lunitte-typecheck",
- "lunitte-vm",
 ]
 
 [[package]]
@@ -452,21 +444,6 @@ version = "0.1.0"
 dependencies = [
  "lunitte-core",
  "lunitte-syntax",
-]
-
-[[package]]
-name = "lunitte-vm"
-version = "0.1.0"
-dependencies = [
- "lunitte-binary",
- "lunitte-core",
- "lunitte-formats",
- "lunitte-gc",
- "lunitte-host-memory",
- "lunitte-syntax",
- "lunitte-typecheck",
- "miniz_oxide",
- "sha2",
 ]
 
 [[package]]

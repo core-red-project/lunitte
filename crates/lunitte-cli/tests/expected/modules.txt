@@ -1,0 +1,6 @@
+("Box { item: Thing { id: 3 } }
+12
+thing
+(8, 3, Side::Left, Thing { id: 9 })
+7
+", "", Some(0))

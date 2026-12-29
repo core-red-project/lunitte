@@ -1,0 +1,8 @@
+("(\"tree/a\", 6)
+b\"tree/a\"
+(\"tree/b\", 6)
+b\"tree/b\"
+(\"tree/sub/c\", 10)
+b\"tree/sub/c\"
+", "error: `main` failed with IoError::ClosedResource
+", Some(1))

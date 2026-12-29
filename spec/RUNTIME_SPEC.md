@@ -68,23 +68,25 @@ pub trait HostAdapter {
 
 ## 5. Memoria y referencias
 
-* Recolector de basura generacional y preciso; el bytecode incluye barreras de
-  escritura desde su primera versión.
+* Recolector de basura preciso, de copia: el montón es un arreglo de palabras y
+  cada objeto declara cuáles de las suyas son referencias.
 * Las instancias de `class` son referencias. `&T` y `&mut T` apuntan a valores,
-  se pueden guardar y devolver, y el recolector los mantiene vivos.
+  se pueden guardar y devolver, y el recolector los mantiene vivos. Un `struct`
+  es un valor: sus campos viajan en línea y `T?` no reserva memoria para
+  referencias.
 * El recolector libera memoria, **no cierra recursos**: `File`, `Directory` y
   `Archive` se cierran con `defer` o `close()`. Usar una vista de un recurso
   cerrado produce `IoError::ClosedResource`.
-* El recolector vive en un crate propio (`lunitte-gc`). Los objetos se alcanzan
-  mediante identificadores a una tabla, nunca punteros: no necesita `unsafe`, y
-  un identificador ya recolectado no puede leer otro objeto.
+* No hay punteros en el código en Rust del montón: se accede por índices
+  comprobados y no necesita `unsafe`.
 
 ---
 
 ## 6. Ejecución
 
-* `lunitte run <archivo> [args...]` compila a bytecode y ejecuta `main`, que no
-  devuelve valor y recibe nada o los argumentos (`[]Path` o `[]str`).
+* `lunitte run <archivo> [args...]` traduce el programa a una representación
+  intermedia tipada (cada genérico, una copia por tipo usado) y ejecuta `main`,
+  que no devuelve valor y recibe nada o los argumentos (`[]Path` o `[]str`).
 * Las capacidades del programa son las que declara el `with` de `main`, sobre
   los argumentos recibidos. El host no abre nada fuera de ellas.
 * **Error:** valor de un `enum`, declarado con `!`. Si sale de `main`, el proceso
@@ -103,18 +105,10 @@ pub trait HostAdapter {
 máquina en la que corre. Se comporta como `lunitte run`: mismos permisos,
 salida, mensajes, códigos de salida, trampas y `defer`.
 
-* Se compila a código de la máquina una función sin `!`, `with`, genéricos ni
-  `self` (incluida `main` sin parámetros) cuyos parámetros son enteros de hasta
-  64 bits, `bool` o `[]u8`, que devuelve un entero, `bool` o nada, y cuyo cuerpo
-  solo usa esos tipos y listas de ellos creadas en la propia función. El resto
-  se interpreta.
-* También se compilan los `struct` sin genéricos de hasta 16 campos enteros o
-  `bool`, sus métodos y las funciones que los reciben o devuelven. El código
-  interpretado no llama a la versión compilada de una función con un `struct`
-  en su firma.
-* Una lista o `[]u8` compilada pertenece a la función que la crea: no puede
-  devolverse, guardarse en otro valor ni modificarse a través de otro nombre.
-  Si lo necesita, la función se interpreta.
-* El ejecutable lleva sus fuentes; no necesita los archivos `.lun`.
+* Todo el programa se compila a código de la máquina desde la misma
+  representación intermedia que ejecuta `run`: no hay intérprete dentro del
+  ejecutable.
+* El ejecutable lleva el texto de sus `format`, no el resto de las fuentes, y no
+  necesita los archivos `.lun`.
 * Enlazar usa el compilador de C del sistema (`cc`, o `CC`) y la biblioteca del
   runtime que acompaña a `lunitte` (o `LUNITTE_RT`).

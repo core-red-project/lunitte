@@ -139,6 +139,41 @@ pub enum Native {
         wire: u32,
         form: u32,
     },
+    /// The path of a file.
+    Path,
+    /// A new SHA-256, what it takes in and what it comes to.
+    Sha256,
+    Update,
+    Finalize,
+    /// Bytes as text, in one of the `Encoding`s.
+    Encode,
+    DirOpen,
+    DirClose,
+    /// The files under a directory, in a list of this layout.
+    Walk(u32),
+    ArchiveOpen,
+    ArchiveClose,
+    /// The entries of an archive, in a list of this layout.
+    Entries(u32),
+    /// The first `format` whose signature is there, or `unknown`.
+    Identify,
+    /// What `inspect file { .. }` asks of one `format`: the `FormatError`, or
+    /// 0, and `meta`.
+    Report {
+        format: u32,
+        form: u32,
+    },
+    /// Starts an operation that may need codecs of the program.
+    CodecBegin,
+    /// Which codec the last read needs, counting from 1, and the cursor over
+    /// its input. 0 ends the operation.
+    CodecWanted,
+    /// What that codec returned, as this kind of value.
+    CodecSupply(u32),
+    /// Stops: a slice asked for more than its list has.
+    BadRange,
+    /// A negative index or size.
+    BadPosition,
 }
 
 impl Native {
@@ -166,6 +201,24 @@ impl Native {
             Self::Inspect { format, form } => pack(16, format, form),
             Self::Decode { wire, form } => pack(17, wire, form),
             Self::Peek { wire, form } => pack(18, wire, form),
+            Self::Path => 19,
+            Self::Sha256 => 20,
+            Self::Update => 21,
+            Self::Finalize => 22,
+            Self::Encode => 23,
+            Self::DirOpen => 24,
+            Self::DirClose => 25,
+            Self::Walk(layout) => pack(26, 0, layout),
+            Self::ArchiveOpen => 27,
+            Self::ArchiveClose => 28,
+            Self::Entries(layout) => pack(29, 0, layout),
+            Self::Identify => 30,
+            Self::Report { format, form } => pack(31, format, form),
+            Self::CodecBegin => 32,
+            Self::CodecWanted => 33,
+            Self::CodecSupply(kind) => pack(34, 0, kind),
+            Self::BadRange => 35,
+            Self::BadPosition => 36,
         }
     }
 
@@ -191,7 +244,25 @@ impl Native {
             15 => Self::Matches(b),
             16 => Self::Inspect { format: a, form: b },
             17 => Self::Decode { wire: a, form: b },
-            _ => Self::Peek { wire: a, form: b },
+            18 => Self::Peek { wire: a, form: b },
+            19 => Self::Path,
+            20 => Self::Sha256,
+            21 => Self::Update,
+            22 => Self::Finalize,
+            23 => Self::Encode,
+            24 => Self::DirOpen,
+            25 => Self::DirClose,
+            26 => Self::Walk(b),
+            27 => Self::ArchiveOpen,
+            28 => Self::ArchiveClose,
+            29 => Self::Entries(b),
+            30 => Self::Identify,
+            31 => Self::Report { format: a, form: b },
+            32 => Self::CodecBegin,
+            33 => Self::CodecWanted,
+            34 => Self::CodecSupply(b),
+            35 => Self::BadRange,
+            _ => Self::BadPosition,
         }
     }
 }
@@ -292,6 +363,9 @@ pub enum Inst {
         site: u32,
     },
     Assert(Reg, u32),
+    /// Stops when the register is 0: there is no field of the name that the
+    /// constant byte string `.1` holds.
+    Present(Reg, u32, u32),
 }
 
 impl Inst {
@@ -314,6 +388,7 @@ impl Inst {
             | Self::Len(_, a)
             | Self::Clone(_, a)
             | Self::Assert(a, _)
+            | Self::Present(a, ..)
             | Self::Fail(_, a)
             | Self::Convert { src: a, .. }
             | Self::Cast { src: a, .. } => read(a),
@@ -464,14 +539,32 @@ pub struct Program {
     /// The errors the runtime raises, and what `main` may touch.
     pub errors: Vec<crate::files::Raisable>,
     pub grants: Vec<crate::files::Grant>,
+    /// The codecs a `format` names, in the order the runtime counts them.
+    pub codecs: Vec<String>,
     /// There is a `defer`, so traps unwind instead of stopping at once.
     pub unwinds: bool,
     pub functions: Vec<Function>,
     pub main: u32,
+    /// From `lower_codecs`: a function that runs each of `codecs`.
+    pub codec_entries: Vec<u32>,
     pub layouts: Vec<Layout>,
     pub bytes: Vec<Vec<u8>>,
     pub shapes: Vec<Shape>,
     pub sites: Vec<Site>,
     /// For each layout of a class, the function of each method, or `u32::MAX`.
     pub methods: Vec<Vec<u32>>,
+}
+
+impl Program {
+    /// What the runtime needs to know to reach files.
+    #[must_use]
+    pub fn tables(&self) -> crate::files::Tables {
+        crate::files::Tables {
+            errors: self.errors.clone(),
+            grants: self.grants.clone(),
+            codecs: self.codecs.clone(),
+            wires: self.wires.clone(),
+            forms: self.forms.clone(),
+        }
+    }
 }

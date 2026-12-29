@@ -13,6 +13,9 @@ pub struct Facts {
     binds: HashSet<usize>,
     through: HashSet<usize>,
     reflections: HashMap<usize, Reflect>,
+    formats: HashMap<String, Type>,
+    /// Values that are not objects, used where an interface is expected.
+    interfaces: HashMap<usize, Type>,
 }
 
 fn key(expr: &Expr) -> usize {
@@ -27,6 +30,17 @@ fn optional_depth(ty: &Type) -> u8 {
 }
 
 impl Facts {
+    /// What `inspect file using name` yields, for a `format` that an `inspect`
+    /// with clauses names.
+    #[must_use]
+    pub fn format(&self, name: &str) -> Option<&Type> {
+        self.formats.get(name)
+    }
+
+    pub(crate) fn declare_format(&mut self, name: &str, record: Type) {
+        self.formats.insert(name.to_owned(), record);
+    }
+
     pub(crate) fn record(&mut self, expr: &Expr, found: &Type, expected: Option<&Type>) {
         let key = key(expr);
         if let Some(expected) = expected {
@@ -42,6 +56,16 @@ impl Facts {
             }
         }
         self.types.insert(key, found.clone());
+    }
+
+    pub(crate) fn use_as_interface(&mut self, expr: &Expr, interface: Type) {
+        self.interfaces.insert(key(expr), interface);
+    }
+
+    /// The interface `expr`, a `struct` or `enum`, is used as.
+    #[must_use]
+    pub fn used_as_interface(&self, expr: &Expr) -> Option<&Type> {
+        self.interfaces.get(&key(expr))
     }
 
     pub(crate) fn bind(&mut self, pattern: &Expr) {

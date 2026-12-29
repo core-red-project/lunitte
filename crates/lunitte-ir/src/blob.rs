@@ -60,6 +60,25 @@ fn shape(out: &mut Vec<u8>, s: &Shape) {
         Shape::Bool => out.push(1),
         Shape::Float => out.push(10),
         Shape::Quad => out.push(11),
+        Shape::Identity => out.push(12),
+        Shape::Absent(words) => {
+            out.push(13);
+            number(out, *words as usize);
+        }
+        Shape::File => out.push(16),
+        Shape::Directory => out.push(17),
+        Shape::Handle(name) => {
+            out.push(18);
+            text(out, name.as_bytes());
+        }
+        Shape::Behind(inner) => {
+            out.push(15);
+            shape(out, inner);
+        }
+        Shape::Maybe(inner) => {
+            out.push(14);
+            shape(out, inner);
+        }
         Shape::Str => out.push(2),
         Shape::Bytes => out.push(3),
         Shape::List(item) => {
@@ -158,6 +177,10 @@ impl Data {
         for item in &self.tables.forms {
             form(&mut out, item);
         }
+        number(&mut out, self.tables.codecs.len());
+        for name in &self.tables.codecs {
+            text(&mut out, name.as_bytes());
+        }
         text(&mut out, self.formats.as_bytes());
         out
     }
@@ -211,6 +234,7 @@ impl Data {
                 })
             })?,
             forms: r.all(Reader::form)?,
+            codecs: r.all(Reader::string)?,
         };
         Some(Self {
             layouts,
@@ -282,6 +306,13 @@ impl Reader<'_> {
             1 => Shape::Bool,
             10 => Shape::Float,
             11 => Shape::Quad,
+            12 => Shape::Identity,
+            13 => Shape::Absent(self.number()?),
+            14 => Shape::Maybe(Box::new(self.shape()?)),
+            15 => Shape::Behind(Box::new(self.shape()?)),
+            16 => Shape::File,
+            17 => Shape::Directory,
+            18 => Shape::Handle(self.string()?),
             2 => Shape::Str,
             3 => Shape::Bytes,
             4 => Shape::List(Box::new(self.shape()?)),
