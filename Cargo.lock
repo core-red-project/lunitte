@@ -360,6 +360,7 @@ dependencies = [
  "lunitte-core",
  "lunitte-formats",
  "lunitte-host-native",
+ "lunitte-ir",
  "lunitte-native",
  "lunitte-rt",
  "lunitte-syntax",
@@ -402,6 +403,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "lunitte-ir"
+version = "0.1.0"
+dependencies = [
+ "lunitte-binary",
+ "lunitte-core",
+ "lunitte-formats",
+ "lunitte-syntax",
+ "lunitte-typecheck",
+]
+
+[[package]]
 name = "lunitte-native"
 version = "0.1.0"
 dependencies = [
@@ -410,6 +422,7 @@ dependencies = [
  "cranelift-module",
  "cranelift-native",
  "cranelift-object",
+ "lunitte-ir",
  "lunitte-syntax",
  "lunitte-vm",
  "object",
@@ -420,6 +433,7 @@ name = "lunitte-rt"
 version = "0.1.0"
 dependencies = [
  "lunitte-host-native",
+ "lunitte-ir",
  "lunitte-syntax",
  "lunitte-typecheck",
  "lunitte-vm",

@@ -28,6 +28,7 @@ lunitte-core = { path = "crates/lunitte-core", version = "0.1.0" }
 lunitte-formats = { path = "crates/lunitte-formats", version = "0.1.0" }
 lunitte-gc = { path = "crates/lunitte-gc", version = "0.1.0" }
 lunitte-host-memory = { path = "crates/lunitte-host-memory", version = "0.1.0" }
+lunitte-ir = { path = "crates/lunitte-ir", version = "0.1.0" }
 lunitte-host-native = { path = "crates/lunitte-host-native", version = "0.1.0" }
 lunitte-native = { path = "crates/lunitte-native", version = "0.1.0" }
 lunitte-rt = { path = "crates/lunitte-rt", version = "0.1.0" }

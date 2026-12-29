@@ -13,7 +13,7 @@ use lunitte_syntax::ast::{
     TypeExpr, Visibility,
 };
 use lunitte_syntax::{Span, lex, parse};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::fmt;
 
 /// Source of the standard library signatures.
@@ -121,7 +121,8 @@ pub fn analyze(program: &Program) -> Result<Facts, Vec<Diagnostic>> {
     checker.hierarchy(program);
     checker.reflected = reflect::collect(program);
     checker.bodies(program);
-
+    checker.locate(None);
+    checker.report_holes();
     checker.locate(None);
     if checker.errors.is_empty() {
         return Ok(checker.facts);
@@ -153,6 +154,14 @@ pub(crate) struct Checker {
     item: Option<usize>,
     pub at: Option<Span>,
     sites: Vec<(Option<usize>, Option<Span>)>,
+    /// Expressions left without a type, with where they were seen.
+    holes: HashMap<*const Expr, Hole>,
+}
+
+struct Hole {
+    name: String,
+    item: Option<usize>,
+    at: Option<Span>,
 }
 
 impl Checker {
@@ -166,6 +175,37 @@ impl Checker {
         self.locate(program.spans.get(item).copied());
         self.item = Some(item);
         self.module = program.modules.get(item).cloned().unwrap_or_default();
+    }
+
+    /// Whatever passes has a type for every expression: a gap no rule
+    /// explained is an error of its own.
+    pub fn typed(&mut self, expr: &Expr, found: &Type, context: &str) {
+        if !found.is_partial() {
+            self.holes.remove(&std::ptr::from_ref(expr));
+            return;
+        }
+        let hole = Hole {
+            name: context.to_owned(),
+            item: self.item,
+            at: self.at,
+        };
+        self.holes.insert(std::ptr::from_ref(expr), hole);
+    }
+
+    /// Reports the first hole, unless another error may have caused it.
+    fn report_holes(&mut self) {
+        if !self.errors.is_empty() {
+            return;
+        }
+        let holes = std::mem::take(&mut self.holes);
+        let order = |h: &Hole| (h.item, h.at.map(|s| (s.start, s.end)));
+        if let Some(hole) = holes.into_values().min_by_key(order) {
+            (self.item, self.at) = (hole.item, hole.at);
+            self.report(
+                &hole.name,
+                "the type of an expression here cannot be told: annotate it",
+            );
+        }
     }
 
     pub fn report(&mut self, context: &str, message: impl Into<String>) {

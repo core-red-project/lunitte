@@ -1018,8 +1018,10 @@ impl Emit<'_, '_, '_> {
 
     /// Stops the function when `bad` holds.
     fn check(&mut self, bad: Value, a: Typed, b: Typed) {
-        let good = self.body.b.ins().icmp_imm(IntCC::Equal, bad, 0);
-        let failed = self.body.unless(good);
+        let (failed, good) = (self.body.b.create_block(), self.body.b.create_block());
+        self.body.b.ins().brif(bad, failed, &[], good, &[]);
+        self.body.b.set_cold_block(failed);
+        self.body.b.switch_to_block(good);
         let after = self.body.b.current_block();
         self.body.b.switch_to_block(failed);
         let values = [
@@ -1093,9 +1095,12 @@ impl Emit<'_, '_, '_> {
                     (_, false) => ins.umul_overflow(x, y),
                 };
                 self.check(overflow, a, b);
-                let cut = self.narrow(r, t);
-                let outside = self.body.b.ins().icmp(IntCC::NotEqual, cut, r);
-                self.check(outside, a, b);
+                // A 64-bit result that did not overflow fits.
+                if t.bits < 64 {
+                    let cut = self.narrow(r, t);
+                    let outside = self.body.b.ins().icmp(IntCC::NotEqual, cut, r);
+                    self.check(outside, a, b);
+                }
                 r
             }
             O::Div | O::Rem => {

@@ -1,0 +1,535 @@
+//! Runs the IR over one stack of registers.
+
+use crate::files::{Files, Outcome};
+use crate::heap::Heap;
+use crate::ir::{BinOp, CmpOp, Convert, FloatOp, Function, Inst, IntTy, Program, Term};
+use std::io::Write;
+
+/// How deep calls may nest, as in the bytecode VM.
+pub const MAX_FRAMES: usize = 10_000;
+
+/// Why a program stopped, and the site it happened at.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Trap {
+    pub message: String,
+    pub site: u32,
+    /// `main` returned an error: `message` shows it.
+    pub uncaught: bool,
+}
+
+/// The result of an operation on integers, or why there is none. Compiled code
+/// does the same with machine instructions.
+#[inline]
+pub fn binary(op: BinOp, ty: IntTy, a: u64, b: u64) -> Result<u64, &'static str> {
+    const OVERFLOW: &str = "arithmetic overflow";
+    // The usual case, without the work of narrow widths.
+    if ty.bits == 64 && !ty.signed {
+        match op {
+            BinOp::Add => return a.checked_add(b).ok_or(OVERFLOW),
+            BinOp::Sub => return a.checked_sub(b).ok_or(OVERFLOW),
+            BinOp::Rem if b != 0 => return Ok(a % b),
+            _ => {}
+        }
+    }
+    let spare = 64 - u32::from(ty.bits);
+    // Keeps the low bits of the type, extending the sign of signed ones.
+    let cut = |v: u64| {
+        if ty.signed {
+            ((v << spare).cast_signed() >> spare).cast_unsigned()
+        } else {
+            v << spare >> spare
+        }
+    };
+    let (sa, sb) = (a.cast_signed(), b.cast_signed());
+    let exact = |found: Option<u64>| found.filter(|v| cut(*v) == *v).ok_or(OVERFLOW);
+    match op {
+        BinOp::Div | BinOp::Rem if b == 0 => Err("division by zero"),
+        BinOp::Shl | BinOp::Shr if b >= u64::from(ty.bits) => {
+            Err("shift by the width of the number or more")
+        }
+        BinOp::Shl => Ok(cut(a << b)),
+        BinOp::Shr if ty.signed => Ok((sa >> b).cast_unsigned()),
+        BinOp::Shr => Ok(a >> b),
+        BinOp::And => Ok(a & b),
+        BinOp::Or => Ok(a | b),
+        BinOp::Xor => Ok(cut(a ^ b)),
+        _ if ty.signed => exact(
+            match op {
+                BinOp::Add => sa.checked_add(sb),
+                BinOp::Sub => sa.checked_sub(sb),
+                BinOp::Mul => sa.checked_mul(sb),
+                BinOp::Div => sa.checked_div(sb),
+                // `MIN % -1` has no overflow in the bytecode VM either.
+                _ => Some(sa.wrapping_rem(sb)),
+            }
+            .map(i64::cast_unsigned),
+        ),
+        _ => exact(match op {
+            BinOp::Add => a.checked_add(b),
+            BinOp::Sub => a.checked_sub(b),
+            BinOp::Mul => a.checked_mul(b),
+            BinOp::Div => a.checked_div(b),
+            _ => a.checked_rem(b),
+        }),
+    }
+}
+
+fn float(op: FloatOp, a: u64, b: u64) -> u64 {
+    let (a, b) = (f64::from_bits(a), f64::from_bits(b));
+    match op {
+        FloatOp::Add => (a + b).to_bits(),
+        FloatOp::Sub => (a - b).to_bits(),
+        FloatOp::Mul => (a * b).to_bits(),
+        FloatOp::Div => (a / b).to_bits(),
+        FloatOp::Rem => (a % b).to_bits(),
+        // Nothing is ordered with a NaN, and it differs from everything.
+        FloatOp::Cmp(op) => u64::from(match op {
+            CmpOp::Eq => a == b,
+            CmpOp::Ne => a != b,
+            CmpOp::Lt => a < b,
+            CmpOp::Le => a <= b,
+            CmpOp::Gt => a > b,
+            CmpOp::Ge => a >= b,
+        }),
+    }
+}
+
+/// `None` if the number does not fit.
+fn convert(how: Convert, word: u64) -> Option<u64> {
+    Some(match how {
+        Convert::FromInt { signed: true } => (word.cast_signed() as f64).to_bits(),
+        Convert::FromInt { signed: false } => (word as f64).to_bits(),
+        Convert::Round => f64::from(f64::from_bits(word) as f32).to_bits(),
+        Convert::ToInt(to) => {
+            let whole = f64::from_bits(word).trunc();
+            let (low, high) = to.float_bounds();
+            if !(whole >= low && whole < high) {
+                return None;
+            }
+            if to.signed {
+                (whole as i64).cast_unsigned()
+            } else {
+                whole as u64
+            }
+        }
+    })
+}
+
+fn compare(op: CmpOp, signed: bool, a: u64, b: u64) -> bool {
+    let order = if signed {
+        a.cast_signed().cmp(&b.cast_signed())
+    } else {
+        a.cmp(&b)
+    };
+    match op {
+        CmpOp::Eq => order.is_eq(),
+        CmpOp::Ne => order.is_ne(),
+        CmpOp::Lt => order.is_lt(),
+        CmpOp::Le => order.is_le(),
+        CmpOp::Gt => order.is_gt(),
+        CmpOp::Ge => order.is_ge(),
+    }
+}
+
+struct Frame {
+    function: u32,
+    block: u32,
+    at: usize,
+    base: usize,
+}
+
+pub struct Vm<'a> {
+    program: &'a Program,
+    heap: Heap,
+    stack: Vec<u64>,
+    frames: Vec<Frame>,
+    /// The trap the `defer`s are running for.
+    trapped: Option<Trap>,
+    files: Option<Files>,
+    out: &'a mut dyn Write,
+}
+
+impl<'a> Vm<'a> {
+    pub fn new(program: &'a Program, out: &'a mut dyn Write) -> Self {
+        Self {
+            program,
+            heap: Heap::new(program.layouts.clone()),
+            stack: Vec::new(),
+            frames: Vec::new(),
+            trapped: None,
+            files: None,
+            out,
+        }
+    }
+
+    /// What the program reaches files through.
+    pub fn files(&mut self, files: Files) {
+        self.files = Some(files);
+    }
+
+    /// Collects before every allocation: a root that is missed shows at once.
+    pub fn stress(&mut self) {
+        self.heap.stress = true;
+    }
+
+    /// Makes room for `need` words. The roots are the references of every
+    /// register of every call in progress.
+    fn reserve(&mut self, need: usize) {
+        if self.heap.fits(need) {
+            return;
+        }
+        let program = self.program;
+        let mut kinds: Vec<bool> = Vec::with_capacity(self.stack.len());
+        for frame in &self.frames {
+            kinds.extend(&program.functions[frame.function as usize].refs);
+        }
+        let roots = self
+            .stack
+            .iter_mut()
+            .zip(kinds)
+            .filter_map(|(word, is_ref)| is_ref.then_some(word));
+        self.heap.collect(need, roots);
+    }
+
+    fn enter(&mut self, function: u32, site: u32) -> Result<(), Trap> {
+        // Room for the `defer`s of a stack that overflowed.
+        let spare = if self.trapped.is_some() { 64 } else { 0 };
+        if self.frames.len() >= MAX_FRAMES + spare {
+            return Err(Trap {
+                uncaught: false,
+                message: "stack overflow: calls nest too deeply".to_owned(),
+                site,
+            });
+        }
+        let base = self.stack.len();
+        let registers = self.program.functions[function as usize].refs.len();
+        self.stack.resize(base + registers, 0);
+        self.frames.push(Frame {
+            function,
+            block: 0,
+            at: 0,
+            base,
+        });
+        Ok(())
+    }
+
+    pub fn run(&mut self) -> Result<(), Trap> {
+        let program = self.program;
+        self.enter(program.main, 0)?;
+        'frames: while let Some(frame) = self.frames.last() {
+            let function: &'a Function = &program.functions[frame.function as usize];
+            let (mut block, mut at, base) = (frame.block as usize, frame.at, frame.base);
+            loop {
+                let code = &function.blocks[block].code;
+                while at < code.len() {
+                    let inst = &code[at];
+                    at += 1;
+                    if let Inst::Call { args, site, .. } | Inst::Virtual { args, site, .. } = inst {
+                        let callee = match inst {
+                            Inst::Call { function, .. } => *function,
+                            Inst::Virtual { method, .. } => {
+                                let receiver = self.stack[base + args[0] as usize];
+                                let class = self.heap.class(receiver) as usize;
+                                program.methods[class][*method as usize]
+                            }
+                            _ => unreachable!(),
+                        };
+                        if let Some(frame) = self.frames.last_mut() {
+                            (frame.block, frame.at) = (block as u32, at);
+                        }
+                        let from = base;
+                        if let Err(trap) = self.enter(callee, *site) {
+                            self.unwind(trap)?;
+                            continue 'frames;
+                        }
+                        let to = from + function.refs.len();
+                        for (n, arg) in args.iter().enumerate() {
+                            self.stack[to + n] = self.stack[from + *arg as usize];
+                        }
+                        continue 'frames;
+                    }
+                    if let Err(trap) = self.step(inst, base) {
+                        if let Some(frame) = self.frames.last_mut() {
+                            (frame.block, frame.at) = (block as u32, at);
+                        }
+                        self.unwind(trap)?;
+                        continue 'frames;
+                    }
+                }
+                match &function.blocks[block].end {
+                    Term::Jump(to) => (block, at) = (*to as usize, 0),
+                    Term::Branch(c, yes, no) => {
+                        let to = if self.stack[base + *c as usize] != 0 {
+                            yes
+                        } else {
+                            no
+                        };
+                        (block, at) = (*to as usize, 0);
+                    }
+                    Term::Return(values) => {
+                        self.frames.pop();
+                        if let Some(caller) = self.frames.last() {
+                            let f = &program.functions[caller.function as usize];
+                            let (Inst::Call { dsts, .. } | Inst::Virtual { dsts, .. }) =
+                                &f.blocks[caller.block as usize].code[caller.at - 1]
+                            else {
+                                unreachable!("a frame waits at a call");
+                            };
+                            for (dst, value) in dsts.iter().zip(values) {
+                                self.stack[caller.base + *dst as usize] =
+                                    self.stack[base + *value as usize];
+                            }
+                        }
+                        self.stack.truncate(base);
+                        continue 'frames;
+                    }
+                    Term::Unreachable(site) => {
+                        let trap = Trap {
+                            message: "no `match` arm applies".to_owned(),
+                            site: *site,
+                            uncaught: false,
+                        };
+                        if let Some(frame) = self.frames.last_mut() {
+                            frame.block = block as u32;
+                        }
+                        self.unwind(trap)?;
+                        continue 'frames;
+                    }
+                    Term::Unwind => {
+                        self.frames.pop();
+                        self.stack.truncate(base);
+                        self.land()?;
+                        continue 'frames;
+                    }
+                }
+            }
+        }
+        self.trapped.take().map_or(Ok(()), Err)
+    }
+
+    /// Goes to where the pending `defer`s are run. The first trap is reported.
+    fn unwind(&mut self, trap: Trap) -> Result<(), Trap> {
+        if !self.program.unwinds || trap.uncaught {
+            return Err(trap);
+        }
+        self.trapped.get_or_insert(trap);
+        self.land()
+    }
+
+    fn land(&mut self) -> Result<(), Trap> {
+        while let Some(frame) = self.frames.last_mut() {
+            let function = &self.program.functions[frame.function as usize];
+            if let Some(pad) = function.blocks[frame.block as usize].pad {
+                (frame.block, frame.at) = (pad, 0);
+                return Ok(());
+            }
+            let base = frame.base;
+            self.frames.pop();
+            self.stack.truncate(base);
+        }
+        self.trapped.take().map_or(Ok(()), Err)
+    }
+
+    /// One instruction other than a call.
+    #[inline]
+    fn step(&mut self, inst: &Inst, base: usize) -> Result<(), Trap> {
+        macro_rules! reg {
+            ($r:expr) => {
+                self.stack[base + *$r as usize]
+            };
+        }
+        let trap = |message: &str, site: &u32| Trap {
+            message: message.to_owned(),
+            site: *site,
+            uncaught: false,
+        };
+        match inst {
+            Inst::Const(dst, v) => reg!(dst) = *v,
+            Inst::Float(dst, op, a, b) => reg!(dst) = float(*op, reg!(a), reg!(b)),
+            Inst::Convert {
+                dst,
+                src,
+                how,
+                site,
+            } => {
+                reg!(dst) = convert(*how, reg!(src))
+                    .ok_or_else(|| trap("the value does not fit the target type", site))?;
+            }
+            Inst::Move(dst, src) => reg!(dst) = reg!(src),
+            Inst::Bin(dst, op, ty, a, b, site) => {
+                reg!(dst) = binary(*op, *ty, reg!(a), reg!(b)).map_err(|m| trap(m, site))?;
+            }
+            Inst::Cmp(dst, op, ty, a, b) => {
+                reg!(dst) = u64::from(compare(*op, ty.signed, reg!(a), reg!(b)));
+            }
+            Inst::Cast {
+                dst,
+                src,
+                from,
+                to,
+                site,
+            } => {
+                let word = reg!(src);
+                if !to.holds(*from, word) {
+                    return Err(trap("the value does not fit the target type", site));
+                }
+                reg!(dst) = word;
+            }
+            Inst::Not(dst, src) => reg!(dst) = u64::from(reg!(src) == 0),
+            Inst::Call { .. } | Inst::Virtual { .. } => unreachable!("`run` makes calls"),
+            Inst::New(dst, layout) => {
+                let words = match &self.heap.layouts[*layout as usize] {
+                    crate::heap::Layout::Fixed { refs, .. } => refs.len(),
+                    _ => 0,
+                };
+                self.reserve(1 + words);
+                reg!(dst) = self.heap.new_fixed(*layout);
+            }
+            Inst::Load(dst, object, word) => {
+                reg!(dst) = self.heap.words[reg!(object) as usize + 1 + *word as usize];
+            }
+            Inst::Store(object, word, src) => {
+                let at = reg!(object) as usize + 1 + *word as usize;
+                self.heap.words[at] = reg!(src);
+            }
+            Inst::Wide {
+                dsts,
+                op,
+                args,
+                site,
+            } => {
+                let words: Vec<u64> = args.iter().map(|r| reg!(r)).collect();
+                let found = crate::wide::apply(*op, &words)
+                    .map_err(|n| trap(crate::wide::TRAPS[n], site))?;
+                for (dst, word) in dsts.iter().zip(found) {
+                    reg!(dst) = word;
+                }
+            }
+            Inst::Compare {
+                dst,
+                shape,
+                op,
+                args,
+                site,
+            } => {
+                let words: Vec<u64> = args.iter().map(|r| reg!(r)).collect();
+                let Some(found) = self.heap.compare(&self.program.shapes, *shape, *op, &words)
+                else {
+                    return Err(trap("values nest too deeply to compare", site));
+                };
+                reg!(dst) = u64::from(found);
+            }
+            Inst::RefGet(dst, object, at, word) => {
+                let at = reg!(at) as usize + *word as usize;
+                reg!(dst) = self.heap.ref_get(reg!(object), at);
+            }
+            Inst::RefSet(object, at, word, src) => {
+                let at = reg!(at) as usize + *word as usize;
+                self.heap.ref_set(reg!(object), at, reg!(src));
+            }
+            Inst::Bytes(dst, id) => {
+                let content = &self.program.bytes[*id as usize];
+                self.reserve(Heap::NEW_LIST + 1 + content.len().div_ceil(8));
+                reg!(dst) = self.heap.new_bytes(1, content);
+            }
+            Inst::NewList(dst, layout) => {
+                self.reserve(Heap::NEW_LIST);
+                reg!(dst) = self.heap.new_list(*layout);
+            }
+            Inst::Len(dst, list) => reg!(dst) = self.heap.len(reg!(list)) as u64,
+            Inst::Get {
+                bytes: _,
+                dsts,
+                list,
+                index,
+                site,
+            } => {
+                let (list, index) = (reg!(list), reg!(index));
+                let at = self.within(list, index, *site)?;
+                for (word, dst) in dsts.iter().enumerate() {
+                    reg!(dst) = self.heap.get(list, at, word);
+                }
+            }
+            Inst::Set {
+                bytes: _,
+                list,
+                index,
+                srcs,
+                site,
+            } => {
+                let (list, index) = (reg!(list), reg!(index));
+                let at = self.within(list, index, *site)?;
+                for (word, src) in srcs.iter().enumerate() {
+                    self.heap.set(list, at, word, reg!(src));
+                }
+            }
+            Inst::Push(list, srcs) => {
+                self.reserve(self.heap.push_needs(reg!(list)));
+                let list = reg!(list);
+                let at = self.heap.len(list);
+                self.heap.extend(list);
+                for (word, src) in srcs.iter().enumerate() {
+                    self.heap.set(list, at, word, reg!(src));
+                }
+            }
+            Inst::Clone(dst, src) => {
+                self.reserve(self.heap.clone_needs(reg!(src)));
+                reg!(dst) = self.heap.deep_clone(reg!(src));
+            }
+            Inst::BytesEq(dst, a, b) => {
+                reg!(dst) = u64::from(self.heap.bytes(reg!(a)) == self.heap.bytes(reg!(b)));
+            }
+            Inst::Emit(shape, regs) => {
+                let words: Vec<u64> = regs.iter().map(|r| reg!(r)).collect();
+                let text = self.heap.show(&self.program.shapes, *shape, &words);
+                if writeln!(self.out, "{text}").is_err() {
+                    return Err(trap("cannot write output", &0));
+                }
+            }
+            Inst::Fail(shape, error) => {
+                let message = self.heap.show(&self.program.shapes, *shape, &[reg!(error)]);
+                return Err(Trap {
+                    message,
+                    site: 0,
+                    uncaught: true,
+                });
+            }
+            Inst::Native {
+                dsts,
+                op,
+                args,
+                site,
+            } => {
+                let words: Vec<u64> = args.iter().map(|r| reg!(r)).collect();
+                let Some(files) = &mut self.files else {
+                    return Err(trap("there are no files here", site));
+                };
+                let outcome = files.run(*op, &self.heap, &words);
+                if let Outcome::Trap(message) = &outcome {
+                    return Err(trap(message, site));
+                }
+                self.reserve(outcome.need());
+                for (dst, word) in dsts.iter().zip(outcome.write(&mut self.heap)) {
+                    reg!(dst) = word;
+                }
+            }
+            Inst::Assert(c, site) => {
+                if reg!(c) == 0 {
+                    return Err(trap("assertion failed", site));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn within(&self, list: u64, index: u64, site: u32) -> Result<usize, Trap> {
+        usize::try_from(index)
+            .ok()
+            .filter(|at| *at < self.heap.len(list))
+            .ok_or_else(|| Trap {
+                message: format!("index {index} is out of bounds"),
+                site,
+                uncaught: false,
+            })
+    }
+}

@@ -14,6 +14,7 @@ Cargo workspace (`edition = "2024"`, `rust-version = "1.93"`, `unsafe_code = "fo
 - `crates/lunitte-syntax`: Lexer, tokens, spans, AST, parser, and module resolution (one namespace per file, `pub` exports, `lunitte.toml` marks the root).
 - `crates/lunitte-typecheck`: Static type, capability (`cap::read`/`cap::write`), and `!` error-propagation checker.
 - `crates/lunitte-gc`: Generational mark-sweep heap over handles (no `unsafe`).
+- `crates/lunitte-ir`: Typed IR with monomorphization, flat heap with a copying collector, and its VM. Behind `run --ir` and `build --ir`, which cover part of the language (see `docs/PROPUESTA_IR.md`).
 - `crates/lunitte-vm`: Bytecode compiler, stack VM and the runtime's native library.
 - `crates/lunitte-native`: Cranelift backend of `lunitte build`: functions over scalars, bytes, local lists and plain structs become machine code, the rest stays interpreted.
 - `crates/lunitte-rt`: Static library a built program links against. The only crate that may write `unsafe(no_mangle)`, and nothing else unsafe (a test checks it).

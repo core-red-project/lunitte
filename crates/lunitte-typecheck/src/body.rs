@@ -434,6 +434,9 @@ impl<'c> Body<'c> {
             self.propagate(&errors);
             found = *ok;
         }
+        if tried {
+            self.checker.facts.record(iter, &found, None);
+        }
         match found.peeled() {
             Type::Slice(item) | Type::Array(item) => (**item).clone(),
             Type::Named(n, _) if n == "Stream" => {
@@ -563,6 +566,7 @@ impl<'c> Body<'c> {
     fn expr(&mut self, expr: &Expr, expected: Option<&Type>) -> Type {
         let found = self.infer(expr, expected);
         self.checker.facts.record(expr, &found, expected);
+        self.checker.typed(expr, &found, &self.name);
         found
     }
 
@@ -836,10 +840,13 @@ impl<'c> Body<'c> {
         } else {
             None
         };
+        let before = self.checker.errors.len();
         let mut l = self.expr(left, hint).peeled().clone();
         let r = self.expr(right, Some(&l)).peeled().clone();
-        // A literal on the left takes its width from the right.
-        if matches!(l, Type::Int(None) | Type::Float(None)) && l != r {
+        // What the left side leaves open, the right may decide: `1 == x`, `None == x`.
+        let open = matches!(l, Type::Int(None) | Type::Float(None))
+            || (l.is_partial() && self.checker.errors.len() == before);
+        if open && l != r {
             l = self.expr(left, Some(&r));
         }
         let table = &self.checker.table;

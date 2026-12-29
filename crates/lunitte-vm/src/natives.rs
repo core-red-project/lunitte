@@ -6,24 +6,20 @@
 use crate::codec::UserCodecs;
 use crate::value::{Entry, FileObj, I64, IntTy, Obj, Source, U8, U64, Value};
 use crate::vm::{Fault, Step, Vm, trap};
-use lunitte_binary::{BinarySession, crc32};
+use lunitte_binary::BinarySession;
 use lunitte_core::{
     BoundsError, ByteCount, CapSet, DirEntry, HostAdapter, IoError, LunitteError, Offset, OpenMode,
     ParseError, ResourceId, ResourceStat,
 };
+use lunitte_formats::zip::{self, Listing};
 use lunitte_formats::{
-    FormatRegistry, InspectReport, NoCodecs, decode_at, inspect_format, inspect_with,
+    InspectReport, decode_at, inspect_with,
 };
 use lunitte_gc::Gc;
 use lunitte_syntax::ast::{Expr, FieldSpec, FormatDecl, TypeExpr};
 use lunitte_typecheck::Type;
 use sha2::{Digest, Sha256};
 use std::rc::Rc;
-
-/// The format `Archive` reads ZIP files with.
-const ZIP: &str = include_str!("../../../formats/zip.lun");
-/// Largest archive entry that is decompressed, against zip bombs.
-const MAX_ENTRY: u64 = 256 * 1024 * 1024;
 
 /// A region already in memory, seen as a host resource.
 pub(crate) struct Slice<'d>(pub(crate) &'d [u8]);
@@ -167,87 +163,6 @@ fn wire_spec(wire: &TypeExpr, len: Option<u64>) -> Option<FieldSpec> {
     }
 }
 
-enum Listing {
-    Entries(Vec<(Rc<str>, Entry)>),
-    /// It has the ZIP signature and does not parse.
-    Broken,
-    NotZip,
-}
-
-/// Lists a ZIP file. The directory is decoded one entry at a time: one report
-/// holding all of them would hit the evaluator's limit on values.
-fn zip_entries(
-    host: &mut dyn HostAdapter,
-    id: ResourceId,
-    archive: Gc,
-    registry: &FormatRegistry,
-) -> Result<Listing, LunitteError> {
-    let Some(zip) = registry.get("Zip") else {
-        return Err(LunitteError::Spec("the ZIP format is missing".to_owned()));
-    };
-    let mut end = zip.clone();
-    if let Some(layout) = &mut end.layout {
-        layout.fields.retain(|f| f.name != "directory");
-    }
-    end.meta.clear();
-    let mut session = BinarySession::new(&*host, id)?;
-    let report = inspect_format(host, &mut session, &end, registry)?;
-    let broken = if report.identity.matched {
-        Listing::Broken
-    } else {
-        Listing::NotZip
-    };
-    let number = |v: Option<&lunitte_formats::Value>| match v {
-        Some(lunitte_formats::Value::Int(n)) => u64::try_from(*n).unwrap_or(0),
-        _ => 0,
-    };
-    let Some(total) = report.structure.fields.get("total") else {
-        return Ok(broken);
-    };
-    if !report.structure.ok {
-        return Ok(broken);
-    }
-    let spec = FieldSpec::Typed {
-        ty: TypeExpr::Path(vec!["ZipEntry".to_owned()]),
-        verify: None,
-    };
-    let mut at = number(total.field("offset"));
-    let mut entries = Vec::new();
-    // Every entry takes bytes, so a false count ends at the end of the file.
-    for _ in 0..number(total.field("count")) {
-        let decoded = decode_at(host, &mut session, &spec, at, registry, &NoCodecs);
-        let (item, next) = match decoded {
-            Ok(found) => found,
-            Err(e @ (LunitteError::Io(_) | LunitteError::Spec(_))) => return Err(e),
-            Err(_) => return Ok(broken),
-        };
-        at = next;
-        let Some(lunitte_formats::Value::Str(name)) = item.field("name") else {
-            continue;
-        };
-        if name.ends_with('/') {
-            continue;
-        }
-        let local = item.field("local");
-        let header = |f: &str| number(local.and_then(|l| l.field(f)));
-        let entry = Entry {
-            archive,
-            method: u16::try_from(number(item.field("compression"))).unwrap_or(u16::MAX),
-            encrypted: number(item.field("flags").and_then(|f| f.field("encrypted"))) != 0,
-            position: number(item.field("position"))
-                + 30
-                + header("name_len")
-                + header("extra_len"),
-            packed: number(item.field("packed_size")),
-            size: number(item.field("size")),
-            crc: u32::try_from(number(item.field("crc32"))).unwrap_or(0),
-        };
-        entries.push((Rc::from(name.as_str()), entry));
-    }
-    session.ensure_unchanged(&*host)?;
-    Ok(Listing::Entries(entries))
-}
-
 impl<'a> Vm<'a> {
     /// The variant `name` of a standard error enum, as a value.
     fn tag(&self, ty: &str, name: &str) -> Value {
@@ -367,25 +282,14 @@ impl<'a> Vm<'a> {
         {
             return Ok(Rc::clone(data));
         }
-        let Entry {
-            archive,
-            method,
-            encrypted,
-            position,
-            packed,
-            size,
-            crc,
-        } = **entry;
-        if encrypted || size > MAX_ENTRY || packed > MAX_ENTRY || !matches!(method, 0 | 8) {
+        let Entry { archive, at } = **entry;
+        if !at.readable() {
             return self.raise("IoError", "Other");
         }
-        let raw = self.with_source(archive, |host, id| read_exact(host, id, position, packed))?;
-        let limit = usize::try_from(size).unwrap_or(0);
-        let data = match method {
-            0 => Some(raw),
-            _ => miniz_oxide::inflate::decompress_to_vec_with_limit(&raw, limit).ok(),
-        };
-        let Some(data) = data.filter(|d| d.len() == limit && crc32(d) == crc) else {
+        let raw = self.with_source(archive, |host, id| {
+            read_exact(host, id, at.position, at.packed)
+        })?;
+        let Some(data) = at.expand(raw) else {
             return self.raise("IoError", "Corrupted");
         };
         let data = Rc::new(data);
@@ -845,10 +749,6 @@ impl<'a> Vm<'a> {
     }
 
     fn open_archive(&mut self, path: Rc<str>) -> Step {
-        let mut registry = FormatRegistry::new();
-        if let Err(e) = registry.register_source(ZIP) {
-            return trap(e);
-        }
         let id = self
             .host
             .open(&path, OpenMode::ReadOnly, &self.caps)
@@ -858,8 +758,7 @@ impl<'a> Vm<'a> {
             source: Source::Open(id),
             closed: false,
         })));
-        let listed = zip_entries(self.host, id, file, &registry);
-        let listed = match listed {
+        let listed = match zip::list(self.host, id) {
             Ok(Listing::Entries(listed)) => listed,
             other => {
                 let _ = self.host.close(id);
@@ -872,10 +771,10 @@ impl<'a> Vm<'a> {
         };
         let entries = listed
             .into_iter()
-            .map(|(path, entry)| {
+            .map(|(path, at)| {
                 self.alloc(Obj::File(Box::new(FileObj {
-                    path,
-                    source: Source::Entry(Box::new(entry)),
+                    path: path.into(),
+                    source: Source::Entry(Box::new(Entry { archive: file, at })),
                     closed: false,
                 })))
             })
@@ -1004,7 +903,7 @@ impl<'a> Vm<'a> {
                 let bytes = self.bytes(receiver)?;
                 let text = match &*encoding {
                     "Hex" => lunitte_binary::ByteView::new(&bytes).encode_hex(),
-                    "Base64" => base64(&bytes),
+                    "Base64" => lunitte_binary::ByteView::new(&bytes).encode_base64(),
                     _ => String::from_utf8_lossy(&bytes).into_owned(),
                 };
                 return Ok(Value::string(&text));
@@ -1115,23 +1014,4 @@ fn field_type<'t>(ty: &'t Type, name: &str) -> &'t Type {
             .map_or(&Type::Unknown, |f| &f.1),
         _ => &Type::Unknown,
     }
-}
-
-fn base64(bytes: &[u8]) -> String {
-    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let mut word = [0_u8; 3];
-        word[..chunk.len()].copy_from_slice(chunk);
-        let bits = u32::from_be_bytes([0, word[0], word[1], word[2]]);
-        for i in 0..4 {
-            if i <= chunk.len() {
-                let index = (bits >> (18 - 6 * i)) & 63;
-                out.push(char::from(ALPHABET[index as usize]));
-            } else {
-                out.push('=');
-            }
-        }
-    }
-    out
 }

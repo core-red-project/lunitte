@@ -70,6 +70,28 @@ impl<'a> ByteView<'a> {
         })
     }
 
+    /// Encodes the view as Base64, with padding.
+    #[must_use]
+    pub fn encode_base64(self) -> String {
+        const ALPHABET: &[u8; 64] =
+            b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut out = String::with_capacity(self.bytes.len().div_ceil(3) * 4);
+        for chunk in self.bytes.chunks(3) {
+            let mut word = [0_u8; 3];
+            word[..chunk.len()].copy_from_slice(chunk);
+            let bits = u32::from_be_bytes([0, word[0], word[1], word[2]]);
+            for i in 0..4 {
+                if i <= chunk.len() {
+                    let index = (bits >> (18 - 6 * i)) & 63;
+                    out.push(char::from(ALPHABET[index as usize]));
+                } else {
+                    out.push('=');
+                }
+            }
+        }
+        out
+    }
+
     /// Encodes the view as lowercase hexadecimal.
     #[must_use]
     pub fn encode_hex(self) -> String {

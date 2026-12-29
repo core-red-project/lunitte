@@ -365,3 +365,22 @@ fn a_name_holds_one_integer_width() {
     accepts(&format!("{f} fn g() {{ for i: u64 in 0..1 {{ f(i); }} }}"));
     accepts(&format!("{f} fn g(n: u64) {{ for i in 0..n {{ f(i); }} }}"));
 }
+
+/// What passes `check` has a type for every expression.
+#[test]
+fn no_expression_is_left_without_a_type() {
+    for body in [
+        "emit None;",
+        "emit [];",
+        "emit (1, None);",
+        "for x in [] { emit x; }",
+        "let n = [].len(); emit n;",
+        "emit 0..3;",
+    ] {
+        rejects(&format!("fn f() {{ {body} }}"), "cannot be told");
+    }
+    accepts(
+        "fn f(x: i64?) { emit x == None; emit None == x; emit [1] == []; \
+         let a: []u8 = []; emit a; }",
+    );
+}

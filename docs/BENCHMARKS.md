@@ -20,16 +20,16 @@ with `opt-level=3`, Swift 6.4.2 with `-O`.
 
 | Workload | C | C++ | Rust | Swift | Lunitte build | Lunitte run |
 |---|---|---|---|---|---|---|
-| Startup | 0.002 | 0.002 | 0.002 | 0.002 | 0.002 | 0.002 |
-| `fib(30)` | 0.003 | 0.003 | 0.004 | 0.004 | 0.008 | 0.047 |
-| 10M-step loop | 0.006 | 0.006 | 0.006 | 0.007 | 0.020 | 0.121 |
-| Map, filter, fold over 1M | 0.004 | 0.006 | 0.005 | 0.009 | 0.008 | 0.129 |
-| 1M array updates | 0.003 | 0.002 | 0.002 | 0.003 | 0.004 | 0.031 |
-| Map: 200k inserts and lookups | 0.003 | 0.007 | 0.007 | 0.012 | no map type | no map type |
-| Binary trees | 0.032 | 0.033 | 0.035 | 0.051 | 0.500 | 0.439 |
-| 100k string appends | 0.002 | 0.002 | 0.002 | 0.004 | 0.002 | 0.004 |
-| 200k-deep recursion | 0.002 | 0.002 | 0.002 | 0.004 | fails | fails |
-| Sum the bytes of a 100 MB file | 0.013 | 0.013 | 0.013 | 0.037 | 0.117 | 2.542 |
+| Startup | 0.002 | 0.002 | 0.003 | 0.003 | 0.003 | 0.002 |
+| `fib(30)` | 0.005 | 0.004 | 0.005 | 0.005 | 0.009 | 0.047 |
+| 10M-step loop | 0.008 | 0.008 | 0.008 | 0.008 | 0.013 | 0.118 |
+| Map, filter, fold over 1M | 0.005 | 0.008 | 0.006 | 0.009 | 0.007 | 0.118 |
+| 1M array updates | 0.003 | 0.003 | 0.003 | 0.005 | 0.004 | 0.031 |
+| Map: 200k inserts and lookups | 0.004 | 0.009 | 0.009 | 0.013 | no map type | no map type |
+| Binary trees | 0.032 | 0.033 | 0.033 | 0.052 | 0.485 | 0.447 |
+| 100k string appends | 0.003 | 0.003 | 0.003 | 0.005 | 0.003 | 0.005 |
+| 200k-deep recursion | 0.003 | 0.003 | 0.003 | 0.006 | fails | fails |
+| Sum the bytes of a 100 MB file | 0.014 | 0.014 | 0.013 | 0.035 | 0.061 | 2.508 |
 
 ## Peak memory (MB)
 
@@ -60,7 +60,23 @@ with `opt-level=3`, Swift 6.4.2 with `-O`.
 |---|---|---|
 | `run`, all | Bytecode is interpreted, and values carry their type at run time. | profiler |
 | Summing a file, `run` | `for` over bytes leaves the fast path: 34 ns a byte against 15 ns with `while` and an index. | timing both |
-| Summing a file and loop, `build` | Redundant code around each overflow check: without it they take 0.064 and 0.012 s. C without vectorization takes 0.034 and 0.007 s. | disassembly, trial patch |
+| Summing a file and loop, `build` | Every sum checks for overflow. C without vectorization takes 0.034 and 0.007 s. | timing |
 | Binary trees | `T?` allocates: three objects per node. | allocation count |
 | Deep recursion | A fixed limit of frames. | |
 | Maps | The language has none. | |
+
+## The typed IR (`--ir`)
+
+Same machine, release build. It covers part of the language; the tables above
+are the default paths.
+
+| Workload | `run` | `run --ir` | `build` | `build --ir` |
+|---|---|---|---|---|
+| `fib(30)` | 0.045 | 0.054 | 0.010 | 0.008 |
+| 10M-step loop | 0.119 | 0.145 | 0.012 | 0.010 |
+| Map, filter, fold over 1M | 0.115 | 0.082 | 0.008 | 0.015 |
+| 1M array updates | 0.030 | 0.025 | 0.005 | 0.005 |
+| Binary trees | 0.440 | 0.189 | 0.487 | 0.061 |
+| `bench/meth.lun` | 0.120 | 0.083 | 0.128 | 0.022 |
+| `bench/obj.lun` | 0.243 | 0.079 | 0.012 | 0.009 |
+| `bench/loop.lun` | 0.347 | 0.412 | 0.029 | 0.026 |

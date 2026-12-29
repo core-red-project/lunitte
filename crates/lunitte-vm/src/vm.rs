@@ -9,7 +9,7 @@ use crate::codec::UserCodecs;
 use crate::fuse::{CONST, POP};
 use crate::value::{Fields, IntTy, Obj, U8, Value};
 use lunitte_core::{CapSet, HostAdapter};
-use lunitte_formats::quad_to_f64;
+use lunitte_formats::{quad_from_f64, quad_from_int, quad_to_f64};
 use lunitte_gc::{Gc, Heap};
 use lunitte_syntax::Span;
 use lunitte_syntax::ast::BinaryOp;
@@ -1659,6 +1659,10 @@ impl<'a> Vm<'a> {
         out
     }
 
+    fn is_empty_record(&self, v: &Value) -> bool {
+        matches!(v, Value::Obj(h) if matches!(self.object(*h), Ok(Obj::Record(f)) if f.is_empty()))
+    }
+
     fn write_value(&self, out: &mut String, value: &Value, depth: usize) {
         if depth > 16 || out.len() > 1 << 20 {
             out.push_str("...");
@@ -1741,6 +1745,10 @@ impl<'a> Vm<'a> {
                     Obj::Record(fields) => {
                         out.push_str("{ ");
                         for (i, (name, v)) in fields.iter().enumerate() {
+                            // What a `format` without `meta` reads has nothing to say.
+                            if &**name == "meta" && self.is_empty_record(v) {
+                                continue;
+                            }
                             if i > 0 {
                                 out.push_str(", ");
                             }
@@ -1911,39 +1919,6 @@ fn arithmetic(op: BinaryOp, a: i128, b: i128, ty: IntTy) -> Step<i128> {
         .filter(|v| ty.fits(*v))
     };
     found.map_or_else(|| trap("arithmetic overflow"), Ok)
-}
-
-/// The binary128 closest to `magnitude`, exact up to 113 significant bits.
-fn quad_from_int(negative: bool, magnitude: u128) -> u128 {
-    let sign = u128::from(negative) << 127;
-    if magnitude == 0 {
-        return sign;
-    }
-    let top = 127 - magnitude.leading_zeros();
-    let fraction = if top <= 112 {
-        magnitude << (112 - top)
-    } else {
-        magnitude >> (top - 112)
-    } & ((1 << 112) - 1);
-    sign | (u128::from(16383 + top) << 112) | fraction
-}
-
-fn quad_from_f64(v: f64) -> u128 {
-    let bits = v.to_bits();
-    let sign = u128::from(bits >> 63) << 127;
-    let exponent = (bits >> 52) & 0x7FF;
-    let fraction = u128::from(bits & ((1 << 52) - 1));
-    match exponent {
-        0 if fraction == 0 => sign,
-        // A subnormal `f64` is normal in binary128.
-        0 => {
-            let top = 127 - fraction.leading_zeros();
-            let rest = (fraction << (112 - top)) & ((1 << 112) - 1);
-            sign | (u128::from(16383 - 1074 + top) << 112) | rest
-        }
-        0x7FF => sign | (0x7FFF << 112) | (fraction << 60),
-        e => sign | (u128::from(e + 16383 - 1023) << 112) | (fraction << 60),
-    }
 }
 
 #[allow(

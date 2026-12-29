@@ -143,14 +143,7 @@ pub enum Source {
 #[derive(Debug)]
 pub struct Entry {
     pub archive: Gc,
-    pub method: u16,
-    pub encrypted: bool,
-    /// Offset of the local header in the archive.
-    pub position: u64,
-    pub packed: u64,
-    pub size: u64,
-    /// CRC32 of the uncompressed bytes.
-    pub crc: u32,
+    pub at: lunitte_formats::zip::Entry,
 }
 
 #[derive(Debug)]

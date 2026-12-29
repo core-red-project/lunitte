@@ -5,6 +5,7 @@
 //! interpreter, which hands the calls to those functions back to `main`. The object defines `main` and the runtime never
 //! calls into it, so linking the two needs no `unsafe` block.
 
+pub mod ir;
 mod scalar;
 
 use cranelift_codegen::ir::condcodes::IntCC;
@@ -111,6 +112,13 @@ pub fn object(module: &Module, payload: &[u8], fingerprint: u64) -> Result<Objec
     code.main(payload, fingerprint)?;
 
     let mut product = code.object.finish();
+    stamp(&mut product);
+    let bytes = product.emit().map_err(|e| e.to_string())?;
+    Ok(Object { bytes, native })
+}
+
+/// Says which system the object is for, where the linker asks.
+fn stamp(product: &mut cranelift_object::ObjectProduct) {
     if cfg!(target_os = "macos") {
         // Without it the linker does not know what the object is for.
         let mut version = object::write::MachOBuildVersion::default();
@@ -119,8 +127,6 @@ pub fn object(module: &Module, payload: &[u8], fingerprint: u64) -> Result<Objec
         version.sdk = 11 << 16;
         product.object.set_macho_build_version(version);
     }
-    let bytes = product.emit().map_err(|e| e.to_string())?;
-    Ok(Object { bytes, native })
 }
 
 /// How many registers a value of type `ty` takes.

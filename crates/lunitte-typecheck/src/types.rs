@@ -69,7 +69,11 @@ impl Type {
         match self {
             Self::Unknown => true,
             Self::Named(_, ts) | Self::Tuple(ts) => ts.iter().any(Self::is_partial),
-            Self::Array(t) | Self::Slice(t) | Self::Optional(t) | Self::Ref(_, t) => t.is_partial(),
+            Self::Array(t)
+            | Self::Slice(t)
+            | Self::Optional(t)
+            | Self::Ref(_, t)
+            | Self::Fallible(t, _) => t.is_partial(),
             _ => false,
         }
     }

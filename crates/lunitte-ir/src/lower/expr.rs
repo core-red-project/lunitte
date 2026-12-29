@@ -1,0 +1,1072 @@
+//! Expressions and calls.
+
+use super::{BYTE, Lower, Result, Subst, Ty, U64, Val, error_names, int_of, list_of};
+use crate::decode::Wire;
+use crate::ir::{BinOp, CmpOp, Convert, FloatOp, Inst, IntTy, Native, Term};
+use crate::wide::WideOp;
+use lunitte_syntax::ast::{BinaryOp, Expr, FnDecl, Receiver, TypeExpr, UnaryOp};
+use lunitte_typecheck::{Reflect, Type};
+use std::collections::BTreeSet;
+
+fn bin_op(op: BinaryOp) -> Option<BinOp> {
+    Some(match op {
+        BinaryOp::Add => BinOp::Add,
+        BinaryOp::Sub => BinOp::Sub,
+        BinaryOp::Mul => BinOp::Mul,
+        BinaryOp::Div => BinOp::Div,
+        BinaryOp::Rem => BinOp::Rem,
+        BinaryOp::BitAnd => BinOp::And,
+        BinaryOp::BitOr => BinOp::Or,
+        BinaryOp::BitXor => BinOp::Xor,
+        BinaryOp::Shl => BinOp::Shl,
+        BinaryOp::Shr => BinOp::Shr,
+        _ => return None,
+    })
+}
+
+fn cmp_op(op: BinaryOp) -> Option<CmpOp> {
+    Some(match op {
+        BinaryOp::Eq | BinaryOp::Same => CmpOp::Eq,
+        BinaryOp::Ne => CmpOp::Ne,
+        BinaryOp::Lt => CmpOp::Lt,
+        BinaryOp::Le => CmpOp::Le,
+        BinaryOp::Gt => CmpOp::Gt,
+        BinaryOp::Ge => CmpOp::Ge,
+        _ => return None,
+    })
+}
+
+impl<'p> Lower<'p> {
+    /// The value of `expr`, wrapped in `Some` as often as its context asks.
+    pub(super) fn expr(&mut self, expr: &'p Expr) -> Result<Val> {
+        let mut val = self.raw(expr)?;
+        if self.facts.derefs(expr) {
+            val = self.follow(val)?;
+        }
+        for _ in 0..self.facts.wraps(expr) {
+            let inner = val.ty.clone();
+            val = self.option(&inner, Some(val))?;
+        }
+        Ok(val)
+    }
+
+    /// The value of `expr`, followed if it is a reference.
+    pub(super) fn value_of(&mut self, expr: &'p Expr) -> Result<Val> {
+        let val = self.expr(expr)?;
+        self.follow(val)
+    }
+
+    fn one(&mut self, ty: Ty, value: u64) -> Val {
+        let r = self.constant(value);
+        Val { ty, regs: vec![r] }
+    }
+
+    fn result(&mut self, ty: Ty, is_ref: bool) -> Val {
+        let r = self.reg(is_ref);
+        Val { ty, regs: vec![r] }
+    }
+
+    /// An integer literal, negated if `negative`.
+    fn number(&mut self, ty: Ty, value: u64, negative: bool) -> Val {
+        if matches!(ty, Ty::Quad) {
+            let v = lunitte_formats::quad_from_int(negative, u128::from(value));
+            let regs = vec![self.constant(v as u64), self.constant((v >> 64) as u64)];
+            return Val { ty, regs };
+        }
+        let low = if negative {
+            value.wrapping_neg()
+        } else {
+            value
+        };
+        let mut regs = vec![self.constant(low)];
+        if matches!(ty, Ty::Int(128, _)) {
+            let high = if negative && value != 0 { u64::MAX } else { 0 };
+            regs.push(self.constant(high));
+        }
+        Val { ty, regs }
+    }
+
+    fn wide(&mut self, op: WideOp, args: Vec<u32>, ty: Ty) -> Result<Val> {
+        let out = self.regs(&ty)?;
+        let site = self.frame.site;
+        self.emit(Inst::Wide {
+            dsts: out.regs.clone(),
+            op,
+            args,
+            site,
+        });
+        Ok(out)
+    }
+
+    fn literal_bytes(&mut self, content: &[u8], ty: Ty) -> Val {
+        let id = self.out.bytes.len() as u32;
+        self.out.bytes.push(content.to_vec());
+        let val = self.result(ty, true);
+        self.emit(Inst::Bytes(val.regs[0], id));
+        val
+    }
+
+    /// `Type::Variant`, with what it carries.
+    fn construct(&mut self, ty: Ty, name: &str, args: &'p [Expr]) -> Result<Val> {
+        let (number, _) = self.variant(&ty, name)?;
+        let mut words = vec![self.constant(number)];
+        for arg in args {
+            words.extend(self.owned(arg)?.regs);
+        }
+        let layout = self.variant_layout(&ty, name)?;
+        let out = self.result(ty, true);
+        self.emit(Inst::New(out.regs[0], layout));
+        for (n, r) in words.into_iter().enumerate() {
+            self.emit(Inst::Store(out.regs[0], n as u32, r));
+        }
+        Ok(out)
+    }
+
+    fn raw(&mut self, expr: &'p Expr) -> Result<Val> {
+        match expr {
+            Expr::Int(v) => {
+                let ty = self.type_of(expr)?;
+                Ok(self.number(ty, *v, false))
+            }
+            Expr::Bool(b) => Ok(self.one(Ty::Bool, u64::from(*b))),
+            Expr::Float(text) => {
+                let ty = self.type_of(expr)?;
+                let Ok(mut v) = text.replace('_', "").parse::<f64>() else {
+                    return Err(self.unsupported("this number"));
+                };
+                if ty == Ty::Float(true) {
+                    v = f64::from(v as f32);
+                }
+                Ok(self.one(ty, v.to_bits()))
+            }
+            Expr::Str(s) => Ok(self.literal_bytes(s.as_bytes(), Ty::Str)),
+            Expr::Bytes(b) => Ok(self.literal_bytes(b, Ty::Bytes)),
+            Expr::Ident(name) => {
+                if let Some(local) = self.local(name).cloned() {
+                    return self.read_local(&local);
+                }
+                match (name.as_str(), self.type_of(expr)?) {
+                    ("None", Ty::Option(inner)) => self.option(&inner, None),
+                    (_, ty @ Ty::Enum(..)) => self.construct(ty, name, &[]),
+                    _ => Err(self.unsupported(&format!("`{name}` as a value"))),
+                }
+            }
+            Expr::Path(path) => match (path.last(), self.type_of(expr)?) {
+                (Some(name), ty @ Ty::Enum(..)) => self.construct(ty, name, &[]),
+                _ => Err(self.unsupported("this path")),
+            },
+            Expr::Field { target, field } => {
+                let owner = self.value_of(target)?;
+                let (at, ty) = self.field_at(&owner.ty, field)?;
+                let len = self.kinds(&ty)?.len();
+                if matches!(owner.ty, Ty::Class(..)) {
+                    let out = self.regs(&ty)?;
+                    for (n, r) in out.regs.clone().into_iter().enumerate() {
+                        self.emit(Inst::Load(r, owner.regs[0], (at + n) as u32));
+                    }
+                    Ok(out)
+                } else {
+                    Ok(Val {
+                        ty,
+                        regs: owner.regs[at..at + len].to_vec(),
+                    })
+                }
+            }
+            Expr::Index { target, index } => {
+                if let Expr::Range {
+                    start,
+                    end,
+                    inclusive,
+                } = &**index
+                {
+                    return self.read(target, start, end, *inclusive);
+                }
+                let list = self.value_of(target)?;
+                let item = match &list.ty {
+                    Ty::Bytes => BYTE,
+                    Ty::List(item) => (**item).clone(),
+                    _ => return Err(self.unsupported("indexing this")),
+                };
+                let at = self.value_of(index)?.regs[0];
+                let out = self.regs(&item)?;
+                let site = self.frame.site;
+                self.emit(Inst::Get {
+                    bytes: list.ty == Ty::Bytes,
+                    dsts: out.regs.clone(),
+                    list: list.regs[0],
+                    index: at,
+                    site,
+                });
+                Ok(out)
+            }
+            Expr::As { expr: inner, .. } => {
+                let to = self.type_of(expr)?;
+                let from = self.value_of(inner)?;
+                if to == Ty::Quad
+                    || from.ty == Ty::Quad
+                    || !matches!(to, Ty::Int(..))
+                    || !matches!(from.ty, Ty::Int(..))
+                {
+                    return self.convert(&from, to);
+                }
+                if matches!(to, Ty::Int(128, _)) || matches!(from.ty, Ty::Int(128, _)) {
+                    let op = WideOp::Cast {
+                        from: int_of(&from.ty),
+                        to: int_of(&to),
+                    };
+                    return self.wide(op, from.regs, to);
+                }
+                let out = self.result(to.clone(), false);
+                let site = self.frame.site;
+                self.emit(Inst::Cast {
+                    dst: out.regs[0],
+                    src: from.regs[0],
+                    from: int_of(&from.ty),
+                    to: int_of(&to),
+                    site,
+                });
+                Ok(out)
+            }
+            Expr::InspectAs { target, format } => {
+                let file = self.expr(target)?;
+                let ty = self.type_of(expr)?;
+                let Ty::Fallible(value, _) = &ty else {
+                    return Err(self.unsupported("this `inspect`"));
+                };
+                let format = self.format_id(format)?;
+                let form = self.form_id(value)?;
+                self.native(Native::Inspect { format, form }, file.regs, &ty)
+            }
+            Expr::Try(inner) => {
+                if self.frame.in_defer {
+                    return Err(self.unsupported("`try` inside `defer`"));
+                }
+                let val = self.expr(inner)?;
+                let Ty::Fallible(ok, _) = val.ty else {
+                    return Err(self.unsupported("this `try`"));
+                };
+                let (failed, good) = (self.block_new(), self.block_new());
+                self.end(Term::Branch(val.regs[0], failed, good));
+                self.goto(failed);
+                self.raise(val.regs[0])?;
+                self.goto(good);
+                Ok(Val {
+                    ty: *ok,
+                    regs: val.regs[1..].to_vec(),
+                })
+            }
+            Expr::Binary { op, left, right } => self.binary(*op, left, right),
+            Expr::Unary { op, expr: inner } => self.unary(expr, *op, inner),
+            Expr::Tuple(items) => {
+                let mut types = Vec::new();
+                let mut regs = Vec::new();
+                for item in items {
+                    let val = self.owned(item)?;
+                    types.push(val.ty);
+                    regs.extend(val.regs);
+                }
+                Ok(Val {
+                    ty: Ty::Tuple(types),
+                    regs,
+                })
+            }
+            Expr::Array(items) => {
+                let ty = self.type_of(expr)?;
+                let item = match &ty {
+                    Ty::Bytes => BYTE,
+                    Ty::List(item) => (**item).clone(),
+                    _ => return Err(self.unsupported("this array")),
+                };
+                let values = items
+                    .iter()
+                    .map(|i| self.owned(i))
+                    .collect::<Result<Vec<_>>>()?;
+                let layout = self.list_layout(&item)?;
+                let out = self.result(list_of(item), true);
+                self.emit(Inst::NewList(out.regs[0], layout));
+                for value in values {
+                    self.emit(Inst::Push(out.regs[0], value.regs));
+                }
+                Ok(out)
+            }
+            Expr::StructLit { fields, .. } => {
+                let ty = self.type_of(expr)?;
+                let mut given = Vec::new();
+                for (name, value) in fields {
+                    let val = match value {
+                        Some(value) => self.owned(value)?,
+                        None => match self.local(name).cloned() {
+                            Some(local) => {
+                                let val = self.read_local(&local)?;
+                                self.cloned(val)?
+                            }
+                            None => return Err(self.unsupported("this field")),
+                        },
+                    };
+                    given.push((name, val));
+                }
+                match &ty {
+                    Ty::Struct(..) => {
+                        let out = self.regs(&ty)?;
+                        for (name, val) in given {
+                            let (at, _) = self.field_at(&ty, name)?;
+                            self.copy_into(&out.regs[at..], &val.regs);
+                        }
+                        Ok(out)
+                    }
+                    Ty::Class(..) => {
+                        let layout = self.class_layout(&ty)?;
+                        let out = self.result(ty.clone(), true);
+                        self.emit(Inst::New(out.regs[0], layout));
+                        for (name, val) in given {
+                            let (at, _) = self.field_at(&ty, name)?;
+                            for (n, r) in val.regs.iter().enumerate() {
+                                self.emit(Inst::Store(out.regs[0], (at + n) as u32, *r));
+                            }
+                        }
+                        Ok(out)
+                    }
+                    _ => Err(self.unsupported("this literal")),
+                }
+            }
+            Expr::Call {
+                callee,
+                turbofish,
+                args,
+            } => self.call(expr, callee, turbofish, args),
+            _ => Err(self.unsupported("this expression")),
+        }
+    }
+
+    fn unary(&mut self, whole: &'p Expr, op: UnaryOp, inner: &'p Expr) -> Result<Val> {
+        if let (UnaryOp::Neg, Expr::Int(v)) = (op, inner) {
+            let ty = self.type_of(whole)?;
+            return Ok(self.number(ty, *v, true));
+        }
+        if matches!(op, UnaryOp::Ref | UnaryOp::RefMut) {
+            return self.refer(inner);
+        }
+        let val = self.value_of(inner)?;
+        if let Ty::Int(128, signed) = val.ty {
+            let (op, other) = match op {
+                UnaryOp::Neg => (BinOp::Sub, self.number(val.ty.clone(), 0, false)),
+                UnaryOp::BitNot => (BinOp::Xor, self.number(val.ty.clone(), 1, true)),
+                _ => return Err(self.unsupported("this operator")),
+            };
+            // `0 - v`, or `v` with the bits of -1.
+            let mut args = other.regs;
+            args.extend(&val.regs);
+            return self.wide(WideOp::Bin(op, signed), args, val.ty);
+        }
+        let out = self.result(val.ty.clone(), false);
+        let (dst, src) = (out.regs[0], val.regs[0]);
+        let site = self.frame.site;
+        match (op, &val.ty) {
+            (UnaryOp::Not, _) => self.emit(Inst::Not(dst, src)),
+            (UnaryOp::Neg, Ty::Int(..)) => {
+                let zero = self.constant(0);
+                self.emit(Inst::Bin(dst, BinOp::Sub, int_of(&val.ty), zero, src, site));
+            }
+            // Flipping the sign bit is right for zero and NaN too.
+            (UnaryOp::Neg, Ty::Float(_)) => {
+                let sign = self.constant(1 << 63);
+                self.emit(Inst::Bin(dst, BinOp::Xor, IntTy::U64, src, sign, site));
+            }
+            (UnaryOp::BitNot, Ty::Int(bits, signed)) => {
+                let ones = if *signed {
+                    u64::MAX
+                } else {
+                    u64::MAX >> (64 - bits)
+                };
+                let ones = self.constant(ones);
+                self.emit(Inst::Bin(dst, BinOp::Xor, int_of(&val.ty), src, ones, site));
+            }
+            _ => return Err(self.unsupported("this operator")),
+        }
+        Ok(out)
+    }
+
+    fn binary(&mut self, op: BinaryOp, left: &'p Expr, right: &'p Expr) -> Result<Val> {
+        if matches!(op, BinaryOp::And | BinaryOp::Or) {
+            let out = self.result(Ty::Bool, false);
+            let l = self.value_of(left)?.regs[0];
+            self.emit(Inst::Move(out.regs[0], l));
+            let (more, after) = (self.block_new(), self.block_new());
+            self.end(if op == BinaryOp::And {
+                Term::Branch(l, more, after)
+            } else {
+                Term::Branch(l, after, more)
+            });
+            self.goto(more);
+            let r = self.value_of(right)?.regs[0];
+            self.emit(Inst::Move(out.regs[0], r));
+            self.jump_to(after);
+            return Ok(out);
+        }
+        let l = self.value_of(left)?;
+        let r = self.value_of(right)?;
+        let site = self.frame.site;
+        if let Ty::Float(single) = l.ty {
+            return self.float(op, single, l.regs[0], r.regs[0]);
+        }
+        if let Ty::Int(128, signed) = l.ty {
+            let mut args = l.regs.clone();
+            // A shift counts in a narrower type.
+            args.extend(&r.regs);
+            if r.regs.len() == 1 {
+                args.push(self.constant(0));
+            }
+            return match (bin_op(op), cmp_op(op)) {
+                (Some(op), _) => self.wide(WideOp::Bin(op, signed), args, l.ty),
+                (None, Some(op)) => self.wide(WideOp::Cmp(op, signed), args, Ty::Bool),
+                _ => Err(self.unsupported("this operator")),
+            };
+        }
+        if let Some(op) = bin_op(op) {
+            if !matches!(l.ty, Ty::Int(..)) {
+                return Err(self.unsupported("this operator on these values"));
+            }
+            let out = self.result(l.ty.clone(), false);
+            self.emit(Inst::Bin(
+                out.regs[0],
+                op,
+                int_of(&l.ty),
+                l.regs[0],
+                r.regs[0],
+                site,
+            ));
+            return Ok(out);
+        }
+        let Some(cmp) = cmp_op(op) else {
+            return Err(self.unsupported("this operator"));
+        };
+        let out = self.result(Ty::Bool, false);
+        let dst = out.regs[0];
+        let identity = op == BinaryOp::Same;
+        match &l.ty {
+            Ty::Int(..) | Ty::Bool => {
+                self.emit(Inst::Cmp(dst, cmp, int_of(&l.ty), l.regs[0], r.regs[0]));
+            }
+            Ty::Class(..) if identity => {
+                self.emit(Inst::Cmp(dst, cmp, IntTy::U64, l.regs[0], r.regs[0]));
+            }
+            Ty::Str | Ty::Bytes if matches!(cmp, CmpOp::Eq | CmpOp::Ne) => {
+                self.emit(Inst::BytesEq(dst, l.regs[0], r.regs[0]));
+                if cmp == CmpOp::Ne {
+                    self.emit(Inst::Not(dst, dst));
+                }
+            }
+            ty if !identity
+                && (matches!(cmp, CmpOp::Eq | CmpOp::Ne) || matches!(ty, Ty::Str | Ty::Bytes)) =>
+            {
+                let shape = self.shape(ty, 0)?;
+                let shape = self.shape_id(shape);
+                let mut args = l.regs.clone();
+                args.extend(&r.regs);
+                self.emit(Inst::Compare {
+                    dst,
+                    shape,
+                    op: cmp,
+                    args,
+                    site,
+                });
+            }
+            _ => return Err(self.unsupported("comparing these values")),
+        }
+        Ok(out)
+    }
+
+    fn native(&mut self, op: Native, args: Vec<u32>, ty: &Ty) -> Result<Val> {
+        let out = self.regs(ty)?;
+        let site = self.frame.site;
+        self.emit(Inst::Native {
+            dsts: out.regs.clone(),
+            op,
+            args,
+            site,
+        });
+        Ok(out)
+    }
+
+    /// `binary[start..end]`.
+    fn read(
+        &mut self,
+        target: &'p Expr,
+        start: &'p Expr,
+        end: &'p Expr,
+        inclusive: bool,
+    ) -> Result<Val> {
+        let from = self.expr(target)?;
+        if from.ty != Ty::Binary {
+            return Err(self.unsupported("slices"));
+        }
+        let first = self.expr(start)?.regs[0];
+        let mut last = self.expr(end)?.regs[0];
+        if inclusive {
+            let one = self.constant(1);
+            let past = self.reg(false);
+            let site = self.frame.site;
+            self.emit(Inst::Bin(past, BinOp::Add, IntTy::U64, last, one, site));
+            last = past;
+        }
+        let ty = Ty::Fallible(Box::new(Ty::Bytes), vec!["BoundsError".to_owned()]);
+        self.native(Native::Read, vec![from.regs[0], first, last], &ty)
+    }
+
+    fn cursor_method(
+        &mut self,
+        whole: &'p Expr,
+        target: &'p Expr,
+        name: &str,
+        turbofish: &'p [TypeExpr],
+        args: &'p [Expr],
+    ) -> Result<Val> {
+        let mut regs = self.value_of(target)?.regs;
+        let moves = || Ty::Fallible(Box::new(Ty::Void), vec!["BoundsError".to_owned()]);
+        let (op, ty) = match (name, turbofish) {
+            ("read" | "peek", [wire]) => {
+                let ty = self.type_of(whole)?;
+                let Ty::Fallible(value, _) = &ty else {
+                    return Err(self.unsupported("this read"));
+                };
+                // The type of a `format` includes `meta`, which only
+                // `inspect` computes.
+                if self.out.formats.iter().any(|f| {
+                    !f.meta.is_empty()
+                        && matches!(wire, TypeExpr::Path(p) if p[..] == [f.name.clone()])
+                }) {
+                    return Err(self.unsupported("a cursor read of a `format` with `meta`"));
+                }
+                let form = self.form_id(value)?;
+                let (wire, length) = self.wire(wire)?;
+                regs.extend(length);
+                let op = if name == "read" {
+                    Native::Decode { wire, form }
+                } else {
+                    Native::Peek { wire, form }
+                };
+                (op, ty)
+            }
+            ("position", _) => (Native::Position, U64),
+            ("remaining", _) => (Native::Remaining, U64),
+            ("seek", _) => (Native::Seek, moves()),
+            ("skip", _) => (Native::Skip, moves()),
+            ("align", _) => (Native::Align, moves()),
+            _ => return Err(self.unsupported(&format!("the method `{name}` of cursors"))),
+        };
+        self.arguments(args, &mut regs)?;
+        self.native(op, regs, &ty)
+    }
+
+    /// The number of a wire type, and the register of a length it computes.
+    fn wire(&mut self, written: &'p TypeExpr) -> Result<(u32, Option<u32>)> {
+        let (mut ty, mut lengths, mut length) = (written, Vec::new(), None);
+        while let TypeExpr::Array { len, elem } = ty {
+            match &**len {
+                Expr::Int(n) => lengths.push(Some(*n)),
+                other if lengths.is_empty() => {
+                    length = Some(self.expr(other)?.regs[0]);
+                    lengths.push(None);
+                }
+                _ => return Err(self.unsupported("this array length")),
+            }
+            ty = elem;
+        }
+        let TypeExpr::Path(path) = ty else {
+            return Err(self.unsupported("reading this type"));
+        };
+        let wire = Wire {
+            name: path.join("::"),
+            lengths,
+        };
+        let found = self.out.wires.iter().position(|w| *w == wire);
+        let id = found.unwrap_or_else(|| {
+            self.out.wires.push(wire);
+            self.out.wires.len() - 1
+        });
+        Ok((id as u32, length))
+    }
+
+    fn file_method(&mut self, target: &'p Expr, name: &str, args: &'p [Expr]) -> Result<Val> {
+        let file = self.value_of(target)?;
+        if let (Ty::File, "matches", [Expr::Ident(format)]) = (&file.ty, name, args) {
+            let format = self.format_id(format)?;
+            return self.native(Native::Matches(format), file.regs, &Ty::Bool);
+        }
+        let mut regs = file.regs.clone();
+        self.arguments(args, &mut regs)?;
+        let fails = |ty: Ty, errors: &[&str]| {
+            Ty::Fallible(
+                Box::new(ty),
+                errors.iter().map(|e| (*e).to_owned()).collect(),
+            )
+        };
+        let (op, ty) = match (&file.ty, name, args.len()) {
+            (Ty::File, "close", 0) => (Native::Close, fails(Ty::Void, &["IoError"])),
+            (Ty::File, "flush", 0) => (Native::Flush, fails(Ty::Void, &["IoError"])),
+            (Ty::File, "write_all_at", 2) => (
+                Native::WriteAll,
+                fails(Ty::Void, &["IoError", "BoundsError"]),
+            ),
+            (Ty::File, "stream", 1) => (Native::Stream, Ty::Stream),
+            (Ty::Binary, "len", 0) => (Native::Len, U64),
+            (Ty::Binary, "cursor", 0) => (Native::Cursor, Ty::Cursor),
+            // A `Binary` is the number of its file.
+            (Ty::File, "binary", 0) => {
+                return Ok(Val {
+                    ty: Ty::Binary,
+                    regs: file.regs,
+                });
+            }
+            _ => return Err(self.unsupported(&format!("the method `{name}` of files"))),
+        };
+        self.native(op, regs, &ty)
+    }
+
+    fn float(&mut self, op: BinaryOp, single: bool, a: u32, b: u32) -> Result<Val> {
+        let (op, ty) = match (bin_op(op), cmp_op(op)) {
+            (Some(BinOp::Add), _) => (FloatOp::Add, Ty::Float(single)),
+            (Some(BinOp::Sub), _) => (FloatOp::Sub, Ty::Float(single)),
+            (Some(BinOp::Mul), _) => (FloatOp::Mul, Ty::Float(single)),
+            (Some(BinOp::Div), _) => (FloatOp::Div, Ty::Float(single)),
+            (Some(BinOp::Rem), _) => (FloatOp::Rem, Ty::Float(single)),
+            (None, Some(cmp)) => (FloatOp::Cmp(cmp), Ty::Bool),
+            _ => return Err(self.unsupported("this operator on floats")),
+        };
+        let out = self.result(ty, false);
+        self.emit(Inst::Float(out.regs[0], op, a, b));
+        if out.ty == Ty::Float(true) {
+            self.round(out.regs[0]);
+        }
+        Ok(out)
+    }
+
+    fn round(&mut self, r: u32) {
+        let site = self.frame.site;
+        self.emit(Inst::Convert {
+            dst: r,
+            src: r,
+            how: Convert::Round,
+            site,
+        });
+    }
+
+    /// `as` between a float and a number.
+    fn convert(&mut self, from: &Val, to: Ty) -> Result<Val> {
+        match (&from.ty, &to) {
+            (Ty::Quad, Ty::Quad) => return Ok(from.clone()),
+            (Ty::Int(..), Ty::Quad) => {
+                let op = WideOp::QuadFromInt(int_of(&from.ty));
+                return self.wide(op, from.regs.clone(), to);
+            }
+            (Ty::Float(_), Ty::Quad) => {
+                return self.wide(WideOp::QuadFromFloat, from.regs.clone(), to);
+            }
+            // Through the nearest `f64`, as the other machine does.
+            (Ty::Quad, _) => {
+                let near = self.wide(WideOp::QuadToFloat, from.regs.clone(), Ty::Float(false))?;
+                return if to == Ty::Float(false) {
+                    Ok(near)
+                } else {
+                    self.convert(&near, to)
+                };
+            }
+            (Ty::Int(128, signed), Ty::Float(single)) => {
+                let op = WideOp::ToFloat { signed: *signed };
+                let out = self.wide(op, from.regs.clone(), to.clone())?;
+                if *single {
+                    self.round(out.regs[0]);
+                }
+                return Ok(out);
+            }
+            (Ty::Float(_), Ty::Int(128, _)) => {
+                let op = WideOp::FromFloat(int_of(&to));
+                return self.wide(op, from.regs.clone(), to);
+            }
+            _ => {}
+        }
+        let how = match (&from.ty, &to) {
+            (Ty::Int(_, signed), Ty::Float(_)) => Some(Convert::FromInt { signed: *signed }),
+            (Ty::Float(_), Ty::Int(..)) => Some(Convert::ToInt(int_of(&to))),
+            (Ty::Float(_), Ty::Float(_)) => None,
+            _ => return Err(self.unsupported("this cast")),
+        };
+        let out = self.result(to, false);
+        let site = self.frame.site;
+        match how {
+            Some(how) => self.emit(Inst::Convert {
+                dst: out.regs[0],
+                src: from.regs[0],
+                how,
+                site,
+            }),
+            None => self.emit(Inst::Move(out.regs[0], from.regs[0])),
+        }
+        if out.ty == Ty::Float(true) {
+            self.round(out.regs[0]);
+        }
+        Ok(out)
+    }
+
+    /// What a call of `decl` yields.
+    fn returned(&self, decl: &FnDecl, subst: &Subst) -> Result<Ty> {
+        let ty = self.written(&decl.ret, subst)?;
+        Ok(if decl.errors.is_empty() {
+            ty
+        } else {
+            Ty::Fallible(Box::new(ty), error_names(&decl.errors))
+        })
+    }
+
+    /// The bindings of the generics of `decl`, from a call to it.
+    fn bindings_of(
+        &self,
+        decl: &FnDecl,
+        mut subst: Subst,
+        whole: &Expr,
+        turbofish: &[TypeExpr],
+        args: &[Expr],
+    ) -> Result<Subst> {
+        if decl.generics.is_empty() {
+            return Ok(subst);
+        }
+        for (g, t) in decl.generics.iter().zip(turbofish) {
+            subst.insert(g.name.clone(), self.written(t, &self.frame.subst)?);
+        }
+        let names: BTreeSet<&str> = decl.generics.iter().map(|g| g.name.as_str()).collect();
+        for (param, arg) in decl.params.iter().zip(args) {
+            Self::unify(&param.ty, &self.final_type(arg)?, &names, &mut subst);
+        }
+        if let Ok(ret) = self.type_of(whole) {
+            Self::unify(&decl.ret, &ret, &names, &mut subst);
+        }
+        if decl.generics.iter().any(|g| !subst.contains_key(&g.name)) {
+            return Err(self.unsupported("a generic call whose types it cannot tell"));
+        }
+        Ok(subst)
+    }
+
+    /// The values of the arguments, one after another.
+    fn arguments(&mut self, args: &'p [Expr], into: &mut Vec<u32>) -> Result {
+        for arg in args {
+            let mut val = self.expr(arg)?;
+            // The callee cannot reach a local of this function, but it can
+            // change a list held by an object while it reads it.
+            if matches!(arg, Expr::Field { .. } | Expr::Index { .. }) {
+                val = self.cloned(val)?;
+            }
+            into.extend(val.regs);
+        }
+        Ok(())
+    }
+
+    fn call(
+        &mut self,
+        whole: &'p Expr,
+        callee: &'p Expr,
+        turbofish: &'p [TypeExpr],
+        args: &'p [Expr],
+    ) -> Result<Val> {
+        if let Some(found) = args.first().and_then(|a| self.facts.reflection(a)) {
+            return self.reflection(whole, found);
+        }
+        // A call that yields an `enum` may name one of its variants.
+        if let (Some(name), Ok(ty @ Ty::Enum(..))) = (
+            match callee {
+                Expr::Ident(n) if !self.functions.contains_key(n) && n != "Some" => Some(n),
+                Expr::Path(p) => p.last(),
+                _ => None,
+            },
+            self.type_of(whole),
+        ) && self.variant(&ty, name).is_ok()
+        {
+            return self.construct(ty, name, args);
+        }
+        match callee {
+            Expr::Ident(name) => match (name.as_str(), args) {
+                ("Some", [value]) => {
+                    let val = self.owned(value)?;
+                    let inner = val.ty.clone();
+                    self.option(&inner, Some(val))
+                }
+                ("assert", [value]) => {
+                    let c = self.expr(value)?.regs[0];
+                    let site = self.frame.site;
+                    self.emit(Inst::Assert(c, site));
+                    Ok(Val {
+                        ty: Ty::Void,
+                        regs: Vec::new(),
+                    })
+                }
+                _ => {
+                    let Some((decl, module)) = self.functions.get(name).cloned() else {
+                        return Err(self.unsupported(&format!("`{name}`")));
+                    };
+                    let subst = self.bindings_of(decl, Subst::new(), whole, turbofish, args)?;
+                    let mut regs = Vec::new();
+                    self.arguments(args, &mut regs)?;
+                    let ret = self.returned(decl, &subst)?;
+                    let id = self.instance(decl, module, subst, None)?;
+                    let out = self.regs(&ret)?;
+                    let site = self.frame.site;
+                    self.emit(Inst::Call {
+                        dsts: out.regs.clone(),
+                        function: id,
+                        args: regs,
+                        site,
+                    });
+                    Ok(out)
+                }
+            },
+            Expr::Path(path) if matches!(path.as_slice(), [t, f] if t == "File" && f == "open") => {
+                let [path, mode] = args else {
+                    return Err(self.unsupported("this call"));
+                };
+                let path = self.expr(path)?.regs[0];
+                // `OpenMode` is an `enum`: the runtime takes which variant.
+                let mode = self.expr(mode)?.regs[0];
+                let tag = self.reg(false);
+                self.emit(Inst::Load(tag, mode, 0));
+                let low = self.constant(u64::from(u32::MAX));
+                let which = self.reg(false);
+                let site = self.frame.site;
+                self.emit(Inst::Bin(which, BinOp::And, IntTy::U64, tag, low, site));
+                let ty = Ty::Fallible(Box::new(Ty::File), vec!["IoError".to_owned()]);
+                self.native(Native::Open, vec![path, which], &ty)
+            }
+            Expr::Path(path) => {
+                // `Type::function(...)`.
+                let Some((method, owner)) = path.split_last() else {
+                    return Err(self.unsupported("this call"));
+                };
+                let owner = self.named(&owner.join("::"), Vec::new())?;
+                let Some(found) = self.method(&owner, method)? else {
+                    return Err(self.unsupported("this call"));
+                };
+                let subst = self.bindings_of(found.decl, found.subst, whole, turbofish, args)?;
+                let mut regs = Vec::new();
+                self.arguments(args, &mut regs)?;
+                let mut with_self = subst.clone();
+                with_self.insert("Self".to_owned(), owner.clone());
+                let ret = self.returned(found.decl, &with_self)?;
+                let id = self.instance(found.decl, found.module, subst, Some(owner))?;
+                let out = self.regs(&ret)?;
+                let site = self.frame.site;
+                self.emit(Inst::Call {
+                    dsts: out.regs.clone(),
+                    function: id,
+                    args: regs,
+                    site,
+                });
+                Ok(out)
+            }
+            Expr::Field { target, field } => {
+                self.method_call(whole, target, field, turbofish, args)
+            }
+            _ => Err(self.unsupported("this call")),
+        }
+    }
+
+    fn method_call(
+        &mut self,
+        whole: &'p Expr,
+        target: &'p Expr,
+        name: &str,
+        turbofish: &'p [TypeExpr],
+        args: &'p [Expr],
+    ) -> Result<Val> {
+        let is_super = matches!(target, Expr::Ident(n) if n == "super");
+        let mut ty = if is_super {
+            let this = self.frame.subst.get("Self").cloned();
+            // shortcut: `super` is resolved from the class of the receiver, so
+            // it is only right one level deep. Track the declaring class to fix.
+            match this.map(|t| self.chain(&t)).transpose()?.as_deref() {
+                Some([_, base]) => base.clone(),
+                _ => return Err(self.unsupported("`super` in a chain of three classes")),
+            }
+        } else {
+            self.type_of(target)?
+        };
+        if let Ty::Ref(inner) = ty {
+            ty = *inner;
+        }
+        if matches!(ty, Ty::Bytes | Ty::List(_)) {
+            let list = self.value_of(target)?;
+            return match (name, args) {
+                ("len", []) => {
+                    let out = self.result(U64, false);
+                    self.emit(Inst::Len(out.regs[0], list.regs[0]));
+                    Ok(out)
+                }
+                ("push", [value]) => {
+                    let val = self.owned(value)?;
+                    self.emit(Inst::Push(list.regs[0], val.regs));
+                    Ok(Val {
+                        ty: Ty::Void,
+                        regs: Vec::new(),
+                    })
+                }
+                _ => Err(self.unsupported(&format!("the method `{name}` of lists"))),
+            };
+        }
+        if matches!(ty, Ty::File | Ty::Binary) {
+            return self.file_method(target, name, args);
+        }
+        if ty == Ty::Cursor {
+            return self.cursor_method(whole, target, name, turbofish, args);
+        }
+        let found = self.method(&ty, name)?;
+        let through_table = !is_super
+            && match &ty {
+                Ty::Interface(..) => true,
+                Ty::Class(class, _) => self.overridden(class, name),
+                _ => false,
+            };
+        let decl = match &found {
+            Some(found) => found.decl,
+            None => self.required(&ty, name)?,
+        };
+        let Some(receiver) = decl.receiver else {
+            return Err(self.unsupported("this call"));
+        };
+        let by_value = matches!(ty, Ty::Struct(..));
+        let (self_val, place) = if is_super {
+            let Some(local) = self.local("self").cloned() else {
+                return Err(self.unsupported("`super` here"));
+            };
+            (local.val, None)
+        } else if by_value && receiver == Receiver::RefMut {
+            let (place, ty) = self.through(target)?;
+            let val = self.value_of(target)?;
+            (Val { ty, regs: val.regs }, Some(place))
+        } else {
+            (self.value_of(target)?, None)
+        };
+        let mut regs = self_val.regs.clone();
+        let subst = match &found {
+            Some(found) => self.bindings_of(decl, found.subst.clone(), whole, turbofish, args)?,
+            None => Subst::new(),
+        };
+        self.arguments(args, &mut regs)?;
+        let ret = if through_table {
+            self.type_of(whole)?
+        } else {
+            let mut with_self = subst.clone();
+            with_self.insert("Self".to_owned(), ty.clone());
+            self.returned(decl, &with_self)?
+        };
+        let out = self.regs(&ret)?;
+        let mut dsts = out.regs.clone();
+        let back = match &place {
+            Some(_) => Some(self.regs(&ty)?),
+            None => None,
+        };
+        if let Some(back) = &back {
+            dsts.extend(&back.regs);
+        }
+        let site = self.frame.site;
+        if through_table {
+            let (Ty::Class(of, _) | Ty::Interface(of, _)) = &ty else {
+                return Err(self.unsupported("this call"));
+            };
+            let found = self.methods.iter().position(|m| m == name);
+            let method = found.unwrap_or_else(|| {
+                self.methods.push(name.to_owned());
+                self.methods.len() - 1
+            });
+            self.virtuals
+                .insert((of.clone(), method, !decl.errors.is_empty()));
+            self.emit(Inst::Virtual {
+                dsts,
+                method: method as u32,
+                args: regs,
+                site,
+            });
+        } else {
+            let Some(found) = found else {
+                return Err(self.unsupported("this call"));
+            };
+            // Shared code of a base class is compiled once for the base.
+            let this = if is_super {
+                self.frame.subst.get("Self").cloned().unwrap_or(ty.clone())
+            } else {
+                ty.clone()
+            };
+            let id = self.instance(decl, found.module, subst, Some(this))?;
+            self.emit(Inst::Call {
+                dsts,
+                function: id,
+                args: regs,
+                site,
+            });
+        }
+        if let (Some(place), Some(back)) = (place, back) {
+            self.write(&place, &back)?;
+        }
+        Ok(out)
+    }
+
+    /// The result of `ann::on` or `ann::members`, known when compiling.
+    fn reflection(&mut self, whole: &Expr, found: &'p Reflect) -> Result<Val> {
+        let ty = self.type_of(whole)?;
+        match (found, &ty) {
+            (Reflect::On(args), Ty::Option(inner)) => {
+                let value = match args {
+                    Some(args) => Some(self.annotation(inner, args)?),
+                    None => None,
+                };
+                self.option(inner, value)
+            }
+            (Reflect::Members(members), Ty::List(item)) => {
+                let Ty::Tuple(pair) = &**item else {
+                    return Err(self.unsupported("this reflection"));
+                };
+                let layout = self.list_layout(item)?;
+                let out = self.result(ty.clone(), true);
+                self.emit(Inst::NewList(out.regs[0], layout));
+                for (name, args) in members {
+                    let mut words = self.literal_bytes(name.as_bytes(), Ty::Str).regs;
+                    words.extend(self.annotation(&pair[1], args)?.regs);
+                    self.emit(Inst::Push(out.regs[0], words));
+                }
+                Ok(out)
+            }
+            _ => Err(self.unsupported("this reflection")),
+        }
+    }
+
+    fn annotation(&mut self, ty: &Ty, args: &'p [(Expr, Type)]) -> Result<Val> {
+        let mut regs = Vec::new();
+        for (arg, _) in args {
+            let val = match arg {
+                Expr::Int(v) => self.one(U64, *v),
+                Expr::Bool(b) => self.one(Ty::Bool, u64::from(*b)),
+                Expr::Str(s) => self.literal_bytes(s.as_bytes(), Ty::Str),
+                _ => return Err(self.unsupported("this annotation argument")),
+            };
+            regs.extend(val.regs);
+        }
+        Ok(Val {
+            ty: ty.clone(),
+            regs,
+        })
+    }
+
+    /// A method an interface or an abstract class only declares.
+    fn required(&self, ty: &Ty, name: &str) -> Result<&'p FnDecl> {
+        for owner in self.chain(ty)? {
+            let (Ty::Class(o, _) | Ty::Interface(o, _)) = &owner else {
+                break;
+            };
+            let methods = match self.types[o.as_str()] {
+                super::Decl::Class(d) => &d.methods,
+                super::Decl::Interface(d) => &d.methods,
+                super::Decl::Struct(_) | super::Decl::Enum(_) => break,
+            };
+            if let Some(m) = methods.iter().find(|m| m.name == name) {
+                return Ok(m);
+            }
+        }
+        Err(self.unsupported(&format!("the method `{name}`")))
+    }
+}

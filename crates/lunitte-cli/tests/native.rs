@@ -23,17 +23,15 @@ fn lunitte(dir: &Path, args: &[&str]) -> (String, String, Option<i32>) {
 
 /// A test run leaves the runtime's library in `deps/`, under a hashed name.
 fn runtime_library() -> PathBuf {
-    let deps = Path::new(env!("CARGO_BIN_EXE_lunitte")).with_file_name("deps");
-    let entries = std::fs::read_dir(&deps).unwrap_or_else(|e| panic!("{e}"));
-    let library = entries
-        .filter_map(Result::ok)
-        .map(|e| e.path())
-        .filter(|p| {
-            let name = p.file_name().and_then(|n| n.to_str()).unwrap_or_default();
-            name.starts_with("liblunitte_rt") && p.extension().is_some_and(|x| x == "a")
-        })
-        .max_by_key(|p| p.metadata().and_then(|m| m.modified()).ok());
-    library.unwrap_or_else(|| panic!("no runtime library in {}", deps.display()))
+    let built = Path::new(env!("CARGO_BIN_EXE_lunitte")).with_file_name("liblunitte_rt.a");
+    // Always: a library left from an earlier build would be linked as it is.
+    let mut cargo = Command::new(env!("CARGO"));
+    cargo.args(["build", "-p", "lunitte-rt"]);
+    if !cfg!(debug_assertions) {
+        cargo.arg("--release");
+    }
+    assert!(cargo.status().is_ok_and(|s| s.success()));
+    built
 }
 
 /// Builds `source` as `name`, and returns what `build` reported.

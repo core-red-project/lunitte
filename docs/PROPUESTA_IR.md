@@ -99,7 +99,38 @@ De los tres arreglos pequeños, el de las comprobaciones de desbordamiento se
 aplica antes de la etapa 1 (es barato y está medido); `T?` y `for` sobre bytes
 quedan resueltos por las etapas 2 y 3.
 
-## Lo que no está probado
+## Estado
 
-No hay un prototipo de esto. Las cifras medidas son solo las de
-[BENCHMARKS.md](BENCHMARKS.md); no prometo ninguna para el diseño nuevo.
+`lunitte run --ir` y `lunitte build --ir` usan el camino nuevo. `run` y `build`
+sin `--ir` siguen usando el anterior.
+
+**Cubierto** (la VM nueva y el binario dan la misma salida que la VM actual, con
+el recolector forzado en cada reserva; `crates/lunitte-cli/tests/ir.rs`):
+`bool`, enteros de hasta 64 bits, `f32` / `f64`, `str` y `[]u8` (literales,
+comparar, emitir), listas, tuplas, `struct`, `class` con herencia y llamadas
+virtuales, interfaces implementadas por clases, genéricos, `T?`, `enum`,
+`match`, ciclos, métodos, `!` / `try` / `Ok` / `Err`, `defer` (también ante
+trampas), argumentos y capacidades de `main`, `File` (abrir, leer rangos y por
+partes, escribir, vaciar, cerrar), `Cursor` (`read`, `peek`, `seek`, `skip`,
+`align`), `format` leído por un cursor, `inspect file using F`, `matches`,
+trampas. El motor de formatos es el mismo que usa la VM actual.
+
+**Falta**: `inspect` por capas (`identity` / `structure` / `meta`), leer con un
+cursor un `format` que tiene `meta`, codecs escritos en Lunitte, `Directory`,
+archivos ZIP, `Digest`, reflexión y anotaciones, referencias a valores, rangos
+fuera de `Binary`, `+` de textos, comparar `struct`, `enum` u opcionales, patrones
+anidados, enteros y decimales de 128 bits, `struct` usados como interfaz,
+módulos (sin probar).
+
+**Diferencias con lo propuesto**: el montón lo administra el runtime en Rust
+(sin `unsafe`); el código generado lee y escribe los campos directamente, pero
+reserva, registra raíces y opera archivos llamando al runtime. `struct` se pasa
+siempre por palabras, también cuando es grande. `super` solo sirve con un nivel
+de herencia. Un ejecutable lleva el texto de sus `format` (no el resto de las
+fuentes) y lo analiza al arrancar. Los bytes grandes que lee un `format` se
+copian enteros. En un programa con `defer`, cada llamada consulta si hubo una
+trampa. Los `File` y los `Cursor` no los libera el
+recolector: viven hasta que termina el programa.
+
+**Para sustituir el camino anterior** falta lo de la lista, y entonces se borran
+el compilador a bytecode, `fuse.rs`, `scalar.rs`, `natives.rs` y `lunitte-gc`.

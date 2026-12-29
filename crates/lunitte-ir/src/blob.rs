@@ -1,0 +1,302 @@
+//! What a built program keeps of its source: how objects are laid out and
+//! shown, its byte strings, and where its traps are.
+
+use crate::decode::{Form, Wire};
+use crate::files::{Raisable, Tables};
+use crate::heap::{Layout, Shape};
+use crate::ir::IntTy;
+
+#[derive(Debug, Default)]
+pub struct Data {
+    pub layouts: Vec<Layout>,
+    pub shapes: Vec<Shape>,
+    pub bytes: Vec<Vec<u8>>,
+    /// `file:line:column` of each site.
+    pub places: Vec<String>,
+    pub tables: Tables,
+    /// The `format` declarations, as written: the runtime parses them.
+    pub formats: String,
+}
+
+fn number(out: &mut Vec<u8>, n: usize) {
+    out.extend(u32::try_from(n).unwrap_or(u32::MAX).to_le_bytes());
+}
+
+fn text(out: &mut Vec<u8>, s: &[u8]) {
+    number(out, s.len());
+    out.extend(s);
+}
+
+fn flags(out: &mut Vec<u8>, all: &[bool]) {
+    number(out, all.len());
+    out.extend(all.iter().map(|f| u8::from(*f)));
+}
+
+fn form(out: &mut Vec<u8>, f: &Form) {
+    match f {
+        Form::Word => out.push(0),
+        Form::Wide => out.push(5),
+        Form::Str => out.push(1),
+        Form::Bytes => out.push(2),
+        Form::List(layout, item) => {
+            out.push(3);
+            number(out, *layout as usize);
+            form(out, item);
+        }
+        Form::Record(fields) => {
+            out.push(4);
+            number(out, fields.len());
+            for (name, item) in fields {
+                text(out, name.as_bytes());
+                form(out, item);
+            }
+        }
+    }
+}
+
+fn shape(out: &mut Vec<u8>, s: &Shape) {
+    match s {
+        Shape::Int(t) => out.extend([0, t.bits, u8::from(t.signed)]),
+        Shape::Bool => out.push(1),
+        Shape::Float => out.push(10),
+        Shape::Quad => out.push(11),
+        Shape::Str => out.push(2),
+        Shape::Bytes => out.push(3),
+        Shape::List(item) => {
+            out.push(4);
+            shape(out, item);
+        }
+        Shape::Option(inner, niche) => {
+            out.extend([5, u8::from(*niche)]);
+            shape(out, inner);
+        }
+        Shape::Tuple(items) => {
+            out.push(6);
+            number(out, items.len());
+            for item in items {
+                shape(out, item);
+            }
+        }
+        Shape::Struct(name, fields) => {
+            out.push(7);
+            text(out, name.as_bytes());
+            number(out, fields.len());
+            for (field, s) in fields {
+                text(out, field.as_bytes());
+                shape(out, s);
+            }
+        }
+        Shape::Object => out.push(8),
+        Shape::Variant(name, items) => {
+            out.push(9);
+            text(out, name.as_bytes());
+            number(out, items.len());
+            for item in items {
+                shape(out, item);
+            }
+        }
+    }
+}
+
+impl Data {
+    #[must_use]
+    pub fn encode(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        number(&mut out, self.layouts.len());
+        for layout in &self.layouts {
+            match layout {
+                Layout::Fixed { refs, shape } => {
+                    out.push(0);
+                    flags(&mut out, refs);
+                    number(&mut out, *shape as usize);
+                }
+                Layout::List { data, stride } => {
+                    out.push(1);
+                    number(&mut out, *data as usize);
+                    number(&mut out, *stride as usize);
+                }
+                Layout::Data { refs } => {
+                    out.push(2);
+                    flags(&mut out, refs);
+                }
+                Layout::Bytes => out.push(3),
+            }
+        }
+        number(&mut out, self.shapes.len());
+        for item in &self.shapes {
+            shape(&mut out, item);
+        }
+        number(&mut out, self.bytes.len());
+        for item in &self.bytes {
+            text(&mut out, item);
+        }
+        number(&mut out, self.places.len());
+        self.places
+            .iter()
+            .for_each(|p| text(&mut out, p.as_bytes()));
+        number(&mut out, self.tables.errors.len());
+        for error in &self.tables.errors {
+            text(&mut out, error.name.as_bytes());
+            number(&mut out, error.layout as usize);
+            out.extend(error.tag.to_le_bytes());
+        }
+        number(&mut out, self.tables.grants.len());
+        for (write, which) in &self.tables.grants {
+            out.push(u8::from(*write));
+            number(&mut out, which.map_or(0, |i| i as usize + 1));
+        }
+        number(&mut out, self.tables.wires.len());
+        for wire in &self.tables.wires {
+            text(&mut out, wire.name.as_bytes());
+            number(&mut out, wire.lengths.len());
+            for length in &wire.lengths {
+                out.push(u8::from(length.is_some()));
+                out.extend(length.unwrap_or_default().to_le_bytes());
+            }
+        }
+        number(&mut out, self.tables.forms.len());
+        for item in &self.tables.forms {
+            form(&mut out, item);
+        }
+        text(&mut out, self.formats.as_bytes());
+        out
+    }
+
+    /// `None` when `input` was not written by `encode`.
+    #[must_use]
+    pub fn decode(input: &[u8]) -> Option<Self> {
+        let mut r = Reader(input);
+        let layouts = r.all(|r| {
+            Some(match r.byte()? {
+                0 => Layout::Fixed {
+                    refs: r.all(Reader::flag)?,
+                    shape: r.number()?,
+                },
+                1 => Layout::List {
+                    data: r.number()?,
+                    stride: r.number()?,
+                },
+                2 => Layout::Data {
+                    refs: r.all(Reader::flag)?,
+                },
+                3 => Layout::Bytes,
+                _ => return None,
+            })
+        })?;
+        let shapes = r.all(Reader::shape)?;
+        let bytes = r.all(Reader::text)?;
+        let places = r.all(|r| String::from_utf8(r.text()?).ok())?;
+        let errors = r.all(|r| {
+            Some(Raisable {
+                name: String::from_utf8(r.text()?).ok()?,
+                layout: r.number()?,
+                tag: r.long()?,
+            })
+        })?;
+        let grants = r.all(|r| {
+            let write = r.flag()?;
+            let which = r.number()?;
+            Some((write, which.checked_sub(1)))
+        })?;
+        let tables = Tables {
+            errors,
+            grants,
+            wires: r.all(|r| {
+                Some(Wire {
+                    name: r.string()?,
+                    lengths: r.all(|r| {
+                        let known = r.flag()?;
+                        Some(known.then_some(r.long()?))
+                    })?,
+                })
+            })?,
+            forms: r.all(Reader::form)?,
+        };
+        Some(Self {
+            layouts,
+            shapes,
+            bytes,
+            places,
+            tables,
+            formats: r.string()?,
+        })
+    }
+}
+
+struct Reader<'a>(&'a [u8]);
+
+impl Reader<'_> {
+    fn byte(&mut self) -> Option<u8> {
+        let (first, rest) = self.0.split_first()?;
+        self.0 = rest;
+        Some(*first)
+    }
+
+    fn flag(&mut self) -> Option<bool> {
+        self.byte().map(|b| b != 0)
+    }
+
+    fn number(&mut self) -> Option<u32> {
+        let (four, rest) = self.0.split_first_chunk::<4>()?;
+        self.0 = rest;
+        Some(u32::from_le_bytes(*four))
+    }
+
+    fn long(&mut self) -> Option<u64> {
+        let (eight, rest) = self.0.split_first_chunk::<8>()?;
+        self.0 = rest;
+        Some(u64::from_le_bytes(*eight))
+    }
+
+    fn all<T>(&mut self, mut one: impl FnMut(&mut Self) -> Option<T>) -> Option<Vec<T>> {
+        let count = self.number()?;
+        (0..count).map(|_| one(self)).collect()
+    }
+
+    fn text(&mut self) -> Option<Vec<u8>> {
+        self.all(Self::byte)
+    }
+
+    fn string(&mut self) -> Option<String> {
+        String::from_utf8(self.text()?).ok()
+    }
+
+    fn form(&mut self) -> Option<Form> {
+        Some(match self.byte()? {
+            0 => Form::Word,
+            5 => Form::Wide,
+            1 => Form::Str,
+            2 => Form::Bytes,
+            3 => Form::List(self.number()?, Box::new(self.form()?)),
+            4 => Form::Record(self.all(|r| Some((r.string()?, r.form()?)))?),
+            _ => return None,
+        })
+    }
+
+    fn shape(&mut self) -> Option<Shape> {
+        Some(match self.byte()? {
+            0 => Shape::Int(IntTy {
+                bits: self.byte()?,
+                signed: self.flag()?,
+            }),
+            1 => Shape::Bool,
+            10 => Shape::Float,
+            11 => Shape::Quad,
+            2 => Shape::Str,
+            3 => Shape::Bytes,
+            4 => Shape::List(Box::new(self.shape()?)),
+            5 => {
+                let niche = self.flag()?;
+                Shape::Option(Box::new(self.shape()?), niche)
+            }
+            6 => Shape::Tuple(self.all(Self::shape)?),
+            7 => Shape::Struct(
+                self.string()?,
+                self.all(|r| Some((r.string()?, r.shape()?)))?,
+            ),
+            8 => Shape::Object,
+            9 => Shape::Variant(self.string()?, self.all(Self::shape)?),
+            _ => return None,
+        })
+    }
+}

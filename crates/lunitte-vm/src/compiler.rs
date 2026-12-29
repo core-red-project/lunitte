@@ -1282,11 +1282,16 @@ impl<'p> Compiler<'p> {
                 self.constant(Value::int(v, ty));
             }
             Expr::Float(text) => {
-                let v: f64 = text
+                let mut v: f64 = text
                     .replace('_', "")
                     .parse()
                     .map_err(|_| self.error(format!("bad number `{text}`")))?;
                 let single = matches!(self.facts.ty(expr), Type::Float(Some("f32")));
+                if single {
+                    #[allow(clippy::cast_possible_truncation)]
+                    let narrow = v as f32;
+                    v = f64::from(narrow);
+                }
                 if matches!(self.facts.ty(expr), Type::Float(Some("f128"))) {
                     self.constant(Value::Float(v, false));
                     self.emit(Op::Cast(Cast::Quad));

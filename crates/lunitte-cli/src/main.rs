@@ -55,15 +55,19 @@ fn main() -> ExitCode {
             run_check(&path)
         }
         "build" => {
-            let rest: Vec<String> = args.collect();
+            let mut rest: Vec<String> = args.collect();
+            let typed = rest.first().is_some_and(|a| a == "--ir");
+            if typed {
+                rest.remove(0);
+            }
             match rest
                 .iter()
                 .map(String::as_str)
                 .collect::<Vec<_>>()
                 .as_slice()
             {
-                [path] => run_build(path, None),
-                [path, "-o", output] | ["-o", output, path] => run_build(path, Some(output)),
+                [path] => run_build(path, None, typed),
+                [path, "-o", output] | ["-o", output, path] => run_build(path, Some(output), typed),
                 _ => {
                     eprintln!("error: usage: lunitte build <file|directory> [-o <output>]");
                     ExitCode::from(EXIT_ERROR)
@@ -71,11 +75,20 @@ fn main() -> ExitCode {
             }
         }
         "run" => {
-            let Some(path) = args.next() else {
+            let mut path = args.next();
+            let typed = path.as_deref() == Some("--ir");
+            if typed {
+                path = args.next();
+            }
+            let Some(path) = path else {
                 eprintln!("error: usage: lunitte run <file> [args...]");
                 return ExitCode::from(EXIT_ERROR);
             };
-            run_program(&path, &args.collect::<Vec<_>>())
+            if typed {
+                run_typed(&path, args.collect())
+            } else {
+                run_program(&path, &args.collect::<Vec<_>>())
+            }
         }
         "inspect" => {
             let (Some(spec_path), Some(format_name), Some(target_path)) =
@@ -158,6 +171,87 @@ fn position(source: &str, offset: usize) -> String {
         .map_or(0, |i| i + 1);
     let column = String::from_utf8_lossy(&before[start..]).chars().count() + 1;
     format!("{line}:{column}")
+}
+
+fn tables(program: &lunitte_ir::ir::Program) -> lunitte_ir::files::Tables {
+    lunitte_ir::files::Tables {
+        errors: program.errors.clone(),
+        grants: program.grants.clone(),
+        wires: program.wires.clone(),
+        forms: program.forms.clone(),
+    }
+}
+
+/// The text of every `format`: the only source a built program carries.
+fn format_sources(loaded: &Loaded) -> String {
+    let program = &loaded.program;
+    let mut out = String::new();
+    for (item, module) in program.items.iter().zip(&program.modules) {
+        let Item::Format(format) = item else { continue };
+        let source = loaded
+            .sources
+            .iter()
+            .enumerate()
+            .find(|(n, s)| s.module.join("::") == *module || (*n == 0 && module.is_empty()));
+        if let Some(text) = source.and_then(|(_, s)| s.text.get(format.span.start..format.span.end))
+        {
+            out.push_str(text);
+            out.push('\n');
+        }
+    }
+    out
+}
+
+/// `run --ir`: the typed IR and its VM, which do not cover the whole language.
+fn run_typed(path: &str, args: Vec<String>) -> ExitCode {
+    let (program, facts) = match load_checked(path) {
+        Ok(found) => found,
+        Err(code) => return code,
+    };
+    let program = match lunitte_ir::lower(&program, &facts) {
+        Ok(program) => program,
+        Err(err) => {
+            let place = locate(path, &err.module, err.span);
+            eprintln!("{place} error: {}", err.message);
+            return ExitCode::from(EXIT_ERROR);
+        }
+    };
+    let stdout = std::io::stdout();
+    let mut out = std::io::BufWriter::new(stdout.lock());
+    let files = lunitte_ir::files::Files::new(
+        Box::new(NativeHost::new()),
+        args,
+        tables(&program),
+        program.formats.clone(),
+    );
+    let files = match files {
+        Ok(files) => files,
+        Err(message) => {
+            eprintln!("error: {message}");
+            return ExitCode::from(EXIT_ERROR);
+        }
+    };
+    let mut vm = lunitte_ir::vm::Vm::new(&program, &mut out);
+    vm.files(files);
+    if env::var_os("LUNITTE_GC_STRESS").is_some() {
+        vm.stress();
+    }
+    let result = vm.run();
+    let flushed = out.flush();
+    match result {
+        Ok(()) if flushed.is_ok() => ExitCode::SUCCESS,
+        Ok(()) => ExitCode::from(EXIT_ERROR),
+        Err(trap) if trap.uncaught => {
+            eprintln!("error: `main` failed with {}", trap.message);
+            ExitCode::from(EXIT_INVALID)
+        }
+        Err(trap) => {
+            let site = &program.sites[trap.site as usize];
+            let place = locate(path, &site.module, site.span);
+            eprintln!("{place} runtime error: {}", trap.message);
+            ExitCode::from(EXIT_ERROR)
+        }
+    }
 }
 
 fn run_program(path: &str, args: &[String]) -> ExitCode {
@@ -422,23 +516,48 @@ fn link_executable(object: &Path, output: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn run_build(path: &str, output: Option<&str>) -> ExitCode {
+/// The object of the typed IR, which carries no source and no interpreter.
+fn typed_object(loaded: &Loaded) -> Result<lunitte_native::Object, String> {
+    let entry = &loaded.target.entry;
+    let program = lunitte_ir::lower(&loaded.program, &loaded.facts)
+        .map_err(|e| format!("{} error: {}", locate(entry, &e.module, e.span), e.message))?;
+    let data = lunitte_ir::blob::Data {
+        layouts: program.layouts.clone(),
+        shapes: program.shapes.clone(),
+        bytes: program.bytes.clone(),
+        tables: tables(&program),
+        formats: format_sources(loaded),
+        places: program
+            .sites
+            .iter()
+            .map(|s| locate(entry, &s.module, s.span))
+            .collect(),
+    };
+    lunitte_native::ir::object(&program, &data.encode())
+}
+
+fn run_build(path: &str, output: Option<&str>, typed: bool) -> ExitCode {
     let loaded = match load(path) {
         Ok(loaded) => loaded,
         Err(code) => return code,
     };
-    let module = match lunitte_vm::compile(&loaded.program, &loaded.facts) {
-        Ok(module) => module,
-        Err(err) => {
-            let place = locate(&loaded.target.entry, &err.module, err.span);
-            eprintln!("{place} error: {}", err.message);
-            return ExitCode::from(EXIT_ERROR);
+    // The bytecode of the program, unless the typed IR builds it.
+    let module = if typed {
+        None
+    } else {
+        match lunitte_vm::compile(&loaded.program, &loaded.facts) {
+            Ok(module) if module.main.is_some() => Some(module),
+            Ok(_) => {
+                eprintln!("error: there is no `fn main`");
+                return ExitCode::from(EXIT_ERROR);
+            }
+            Err(err) => {
+                let place = locate(&loaded.target.entry, &err.module, err.span);
+                eprintln!("{place} error: {}", err.message);
+                return ExitCode::from(EXIT_ERROR);
+            }
         }
     };
-    if module.main.is_none() {
-        eprintln!("error: there is no `fn main`");
-        return ExitCode::from(EXIT_ERROR);
-    }
     let output = PathBuf::from(output.unwrap_or(&loaded.target.name));
     let same = |a: &Path, b: &Path| {
         a.canonicalize()
@@ -457,21 +576,26 @@ fn run_build(path: &str, output: Option<&str>) -> ExitCode {
         );
         return ExitCode::from(EXIT_ERROR);
     }
-    let payload = lunitte_rt::encode(&loaded.sources);
-    let built = lunitte_native::object(&module, &payload, lunitte_rt::fingerprint(&module))
-        .and_then(|object| {
-            let file = env::temp_dir().join(format!("lunitte_{}.o", std::process::id()));
-            fs::write(&file, &object.bytes).map_err(|e| format!("{}: {e}", file.display()))?;
-            let linked = link_executable(&file, &output);
-            let _ = fs::remove_file(&file);
-            linked.map(|()| object.native.len())
-        });
+    let object = match &module {
+        Some(module) => {
+            let payload = lunitte_rt::encode(&loaded.sources);
+            lunitte_native::object(module, &payload, lunitte_rt::fingerprint(module))
+        }
+        None => typed_object(&loaded),
+    };
+    let built = object.and_then(|object| {
+        let file = env::temp_dir().join(format!("lunitte_{}.o", std::process::id()));
+        fs::write(&file, &object.bytes).map_err(|e| format!("{}: {e}", file.display()))?;
+        let linked = link_executable(&file, &output);
+        let _ = fs::remove_file(&file);
+        linked.map(|()| object.native.len())
+    });
     match built {
         Ok(native) => {
             println!(
                 "built {} ({native} of {} functions compiled to machine code)",
                 output.display(),
-                module.functions.len()
+                module.map_or(native, |m| m.functions.len())
             );
             ExitCode::SUCCESS
         }
@@ -589,6 +713,7 @@ fn print_usage() {
     println!("  lunitte check <file>                       Run static checks");
     println!("  lunitte run <file> [args...]               Run `main`");
     println!("  lunitte build <file|dir> [-o <out>]        Compile to an executable");
+    println!("  run --ir, build --ir                       The typed IR (part of the language)");
     println!("  lunitte inspect <spec> <format> <target>   Inspect a file using a format");
     println!("  lunitte --version                          Print version information");
     println!();

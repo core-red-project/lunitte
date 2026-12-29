@@ -200,6 +200,8 @@ De menor a mayor precedencia:
 * Un literal entero sin contexto es `i64` en cuanto recibe un nombre (`let`,
   la variable de un `for` o de un patrón). En un rango, el extremo con tipo decide
   el de ambos; `for i: u64 in 0..n` se lo da a los literales.
+* Toda expresión de un programa válido tiene un tipo. Si nada lo decide
+  (`emit None;`, `emit [];`), hay que anotarlo.
 
 ### 6.5 Capacidades a través de llamadas
 * Llamar a una función que declara `with cap::read(p)` exige que el llamador

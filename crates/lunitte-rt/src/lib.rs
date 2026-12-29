@@ -31,6 +31,8 @@ macro_rules! export {
     )*};
 }
 
+mod ir;
+
 fn with<T>(default: T, run: impl FnOnce(&mut Machine<'static>) -> T) -> T {
     STATE.with_borrow_mut(|s| s.as_mut().map_or(default, |s| run(&mut s.machine)))
 }
@@ -208,7 +210,11 @@ fn finish(state: State) -> i64 {
 mod tests {
     #[test]
     fn the_only_unsafe_is_the_export_attribute() {
-        let sources = [include_str!("lib.rs"), include_str!("payload.rs")];
+        let sources = [
+            include_str!("lib.rs"),
+            include_str!("payload.rs"),
+            include_str!("ir.rs"),
+        ];
         // Built in two parts so this test does not find itself.
         let word = ["un", "safe"].concat();
         for text in sources {
