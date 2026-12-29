@@ -22,6 +22,8 @@ pub struct BinarySession {
     id: ResourceId,
     initial_stat: ResourceStat,
     pages: BTreeMap<u64, Vec<u8>>,
+    /// Where offset 0 of a read is in the resource.
+    base: u64,
     /// Holds reads that straddle two pages.
     scratch: Vec<u8>,
 }
@@ -34,14 +36,20 @@ impl BinarySession {
             id,
             initial_stat,
             pages: BTreeMap::new(),
+            base: 0,
             scratch: Vec::new(),
         })
     }
 
-    /// Returns the snapshot size observed when the session started.
+    /// The bytes from the base to the end of the snapshot.
     #[must_use]
     pub const fn size(&self) -> ByteCount {
-        self.initial_stat.size
+        ByteCount(self.initial_stat.size.0.saturating_sub(self.base))
+    }
+
+    /// Makes offsets count from `base`. The pages read so far are kept.
+    pub const fn set_base(&mut self, base: u64) {
+        self.base = base;
     }
 
     /// Fails if the resource changed since the session started.
@@ -61,7 +69,8 @@ impl BinarySession {
         buf: &mut [u8],
     ) -> Result<(), LunitteError> {
         self.ensure_unchanged(host)?;
-        fill(host, self.id, offset, buf)?;
+        let at = Offset(self.base.saturating_add(offset.0));
+        fill(host, self.id, at, buf)?;
         Ok(())
     }
 
@@ -75,15 +84,16 @@ impl BinarySession {
         let out_of_range = BoundsError {
             offset,
             requested: len,
-            available: self.initial_stat.size,
+            available: self.size(),
         };
         let size = self.initial_stat.size.0;
         match offset.checked_add(len) {
-            Some(end) if end.0 <= size => {}
+            Some(end) if end.0 <= self.size().0 => {}
             _ => return Err(out_of_range.into()),
         }
         let byte_len = usize::try_from(len.0).map_err(|_| out_of_range)?;
         self.ensure_unchanged(host)?;
+        let offset = Offset(self.base + offset.0);
 
         let page = offset.0 / PAGE_SIZE;
         let start = offset.0 % PAGE_SIZE;

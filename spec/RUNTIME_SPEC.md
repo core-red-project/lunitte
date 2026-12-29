@@ -60,7 +60,7 @@ pub trait HostAdapter {
 
 * **`IoError`:** `NotFound`, `PermissionDenied`, `UnexpectedEof`, `ConcurrentModification`, `ClosedResource`, `Corrupted` (una entrada o un archivo comprimido no coincide con su tamaño o CRC32), `Other(String)`.
 * **`BoundsError`:** `OutOfRange { offset, requested, available }`.
-* **`ParseError`:** `UnexpectedTag`, `InvalidLength`, `TruncatedStructure`.
+* **`ParseError`:** `UnexpectedTag`, `InvalidLength`, `Truncated`, `LimitExceeded`.
 * **`IntegrityError`:** `ChecksumMismatch { expected, actual }`.
 * **`CapabilityError`:** `MissingReadCap(Path)`, `MissingWriteCap(Path)`.
 

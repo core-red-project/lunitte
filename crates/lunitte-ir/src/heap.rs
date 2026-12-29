@@ -181,8 +181,11 @@ impl Heap {
             return 0;
         };
         let buffer = self.take(data, content.len(), content.len().div_ceil(8));
-        for (at, byte) in content.iter().enumerate() {
-            self.set_byte(buffer, at, *byte);
+        let to = &mut self.words[index(buffer) + 1..];
+        for (word, eight) in to.iter_mut().zip(content.chunks(8)) {
+            let mut full = [0; 8];
+            full[..eight.len()].copy_from_slice(eight);
+            *word = u64::from_le_bytes(full);
         }
         let object = self.take(list, 0, 2);
         self.words[index(object) + 1] = content.len() as u64;
@@ -344,6 +347,8 @@ impl Heap {
                 }
                 true
             }
+            // An object equals itself, however it refers back to itself.
+            Shape::Object | Shape::Variant(..) if a[0] == b[0] => true,
             Shape::Object | Shape::Variant(..) => {
                 // Each class and each variant has a layout of its own.
                 if self.layout(a[0]) != self.layout(b[0]) {
@@ -421,6 +426,16 @@ impl Heap {
         if let Some(capacity) = self.grown(list) {
             let words = self.data_words(layout, capacity);
             let old = self.words[index(list) + 2];
+            // The buffer that was taken last grows where it is, and leaves no
+            // dead copy behind.
+            if old != 0 && index(old) + self.size(old) == self.next {
+                let end = index(old) + 1 + words;
+                self.words[self.next..end].fill(0);
+                self.words[index(old)] = header(layout, capacity);
+                self.next = end;
+                self.words[index(list) + 1] += 1;
+                return;
+            }
             let new = self.take(layout, capacity, words);
             if old != 0 {
                 let used = self.size(old) - 1;

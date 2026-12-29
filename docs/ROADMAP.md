@@ -33,13 +33,16 @@ Formatter and language server come after the syntax of phase 2 settles.
   `unsafe` block and is not decided.
 - Refused with an error: holding in one variable or list both what a cursor reads
   from a `format` with `meta` and what `inspect` gives; `emit` of a result nobody
-  handled; a codec that is a `class` with fields.
+  handled; a codec that is a `class` with fields. `check` reports them for what
+  `main` reaches, and in a file without one only for its codecs.
 - `File`, `Cursor`, `Directory`, `Digest` and ZIP handles are freed only when the
   program ends.
 - The collector copies the whole live heap; it is not generational.
 - `build` needs the system's C compiler, and `liblunitte_rt.a` next to the
   `lunitte` binary (or `LUNITTE_RT`). It builds for the machine it runs on;
   tried on macOS only.
+- A built program also stops with a stack overflow when functions with very
+  large frames fill its stack, at a depth that `run` still accepts.
 - Bytes a `format` reads are copied whole. In a program with `defer`, each call
   checks for a trap, and each `try` inside a `defer` repeats the ones left.
 - A user codec has no time or memory limit of its own, and `inspect` runs the

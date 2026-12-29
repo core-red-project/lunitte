@@ -465,6 +465,18 @@ impl<'a> Vm<'a> {
                 reg!(dst) = self.heap.new_list(*layout);
             }
             Inst::Len(dst, list) => reg!(dst) = self.heap.len(reg!(list)) as u64,
+            Inst::Each {
+                bytes: _,
+                dsts,
+                list,
+                index,
+            } => {
+                let (list, at) = (reg!(list), reg!(index) as usize);
+                for (word, dst) in dsts.iter().enumerate() {
+                    reg!(dst) = self.heap.get(list, at, word);
+                }
+            }
+            Inst::Step(at) => reg!(at) += 1,
             Inst::Get {
                 bytes: _,
                 dsts,

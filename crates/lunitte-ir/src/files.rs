@@ -2,7 +2,7 @@
 //! code. An operation runs first and writes its result afterwards, once the
 //! caller has made the room it asks for: nothing it read can move meanwhile.
 
-use crate::decode::{Form, Region, Wire};
+use crate::decode::{Form, Wire};
 use crate::heap::Heap;
 use crate::ir::Native;
 use lunitte_binary::BinarySession;
@@ -11,10 +11,12 @@ use lunitte_core::{
     ParseError, ResourceId, ResourceStat,
 };
 use lunitte_formats::zip::{self, Listing};
-use lunitte_formats::{Codecs, FormatRegistry, InspectReport, Value, decode_at, inspect_with};
+use lunitte_formats::{
+    Codecs, FormatRegistry, InspectReport, Saved, Value, decode_at, inspect_with,
+};
 use lunitte_syntax::ast::{Expr, FieldSpec, FormatDecl, TypeExpr};
 use sha2::{Digest, Sha256};
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::sync::Arc;
 
 /// What the engine decodes for a wire type.
@@ -159,12 +161,15 @@ struct Stream {
     position: u64,
 }
 
-/// What the codecs of one read have answered so far. The read is done over
-/// from the start each time one more is needed, so the engine never has to
-/// call into the program.
+/// Where one read with codecs is. The read is left each time a codec is needed
+/// and resumed with its answer, so the engine never has to call into the
+/// program.
 #[derive(Default)]
 struct Frame {
-    answers: Vec<Result<Value, ParseError>>,
+    /// What the codec asked for last has answered.
+    answer: Option<Result<Value, ParseError>>,
+    /// What the containers of the read had when it was left.
+    saved: Vec<Saved>,
     /// A codec and its input, not yet handed to the program.
     wanted: Option<(usize, Vec<u8>)>,
     /// The codec that is running, its cursor, its input and its length.
@@ -174,17 +179,21 @@ struct Frame {
 /// The codecs as the engine sees them during one pass.
 struct Asking<'a> {
     names: &'a [String],
-    answers: &'a [Result<Value, ParseError>],
-    asked: Cell<usize>,
+    answer: RefCell<Option<Result<Value, ParseError>>>,
+    saved: RefCell<Vec<Saved>>,
     wanted: RefCell<Option<(usize, Vec<u8>)>>,
 }
 
 impl<'a> Asking<'a> {
-    fn new(names: &'a [String], frames: &'a [Frame]) -> Self {
+    fn new(names: &'a [String], frames: &mut [Frame]) -> Self {
+        let frame = frames.last_mut();
+        let (answer, saved) = frame.map_or_else(Default::default, |f| {
+            (f.answer.take(), std::mem::take(&mut f.saved))
+        });
         Self {
             names,
-            answers: frames.last().map_or(&[], |f| &f.answers),
-            asked: Cell::new(0),
+            answer: RefCell::new(answer),
+            saved: RefCell::new(saved),
             wanted: RefCell::new(None),
         }
     }
@@ -196,18 +205,30 @@ impl Codecs for Asking<'_> {
     }
 
     fn decode(&self, name: &str, input: &[u8]) -> Result<Value, LunitteError> {
-        let at = self.asked.replace(self.asked.get() + 1);
-        if let Some(answer) = self.answers.get(at) {
-            return answer.clone().map_err(Into::into);
+        if let Some(answer) = self.answer.take() {
+            return answer.map_err(Into::into);
         }
-        if at == self.answers.len()
-            && let Some(codec) = self.names.iter().position(|n| n == name)
-        {
+        if let Some(codec) = self.names.iter().position(|n| n == name) {
             *self.wanted.borrow_mut() = Some((codec, input.to_vec()));
         }
         Err(ParseError::InvalidValue.into())
     }
+
+    fn paused(&self) -> bool {
+        self.wanted.borrow().is_some()
+    }
+
+    fn save(&self, saved: Saved) {
+        self.saved.borrow_mut().push(saved);
+    }
+
+    fn resume(&self) -> Option<Saved> {
+        self.saved.borrow_mut().pop()
+    }
 }
+
+/// How many files keep their reader: each holds up to 1 MiB.
+const MAX_READERS: usize = 4;
 
 /// Deeper than this, a codec is reading itself.
 const MAX_CODECS: usize = 64;
@@ -338,6 +359,9 @@ pub struct Files {
     streams: Vec<Stream>,
     /// The file the held entry is of.
     held: Option<u64>,
+    /// What was read last of the files cursors read, the most recent at the
+    /// end. A codec reads its own input between two reads of a file.
+    readers: Vec<((u64, ResourceId), BinarySession)>,
     /// The open one among the files `walk` found.
     lazy: Option<(u64, ResourceId)>,
     // shortcut: a digest or a directory lasts until the program ends; free
@@ -345,8 +369,7 @@ pub struct Files {
     digests: Vec<Sha256>,
     directories: Vec<(String, bool)>,
     frames: Vec<Frame>,
-    // shortcut: an input is emptied once its codec returns; the file and
-    // cursor made for it stay until the program ends.
+    /// The bytes given to each codec that is running.
     inputs: Vec<Vec<u8>>,
     /// The file of each archive, its entries and whether it was closed.
     archives: Vec<(u64, Vec<u64>, bool)>,
@@ -394,6 +417,7 @@ impl Files {
             cursors: Vec::new(),
             open: Vec::new(),
             streams: Vec::new(),
+            readers: Vec::new(),
             held: None,
             lazy: None,
             digests: Vec::new(),
@@ -463,6 +487,7 @@ impl Files {
     /// Tells `heap` the paths it does not have yet.
     pub fn name(&self, heap: &mut Heap) {
         let [files, directories] = &mut heap.paths;
+        files.truncate(self.open.len());
         files.extend(self.open.iter().skip(files.len()).map(|f| f.path.clone()));
         directories.extend(
             self.directories
@@ -551,6 +576,18 @@ impl Files {
         Outcome::Words(vec![0])
     }
 
+    /// The reader of `file` kept from its last read, so that a small read does
+    /// not fetch its page again, or a new one if the file has changed since.
+    fn reader(&mut self, file: u64, id: ResourceId) -> Result<BinarySession, IoError> {
+        if let Some(at) = self.readers.iter().position(|r| r.0 == (file, id)) {
+            let (_, session) = self.readers.remove(at);
+            if session.ensure_unchanged(&self.host).is_ok() {
+                return Ok(session);
+            }
+        }
+        BinarySession::new(&self.host, id)
+    }
+
     fn size(&self, id: ResourceId) -> Result<u64, IoError> {
         Ok(self.host.stat(id)?.size.0)
     }
@@ -582,6 +619,7 @@ impl Files {
             }
             LunitteError::Bounds(_) => "BoundsError::OutOfRange",
             LunitteError::Parse(ParseError::TruncatedStructure) => "ParseError::Truncated",
+            LunitteError::Parse(ParseError::LimitExceeded) => "ParseError::LimitExceeded",
             LunitteError::Parse(
                 ParseError::UnexpectedTag { .. } | ParseError::ConstraintFailed,
             ) => "ParseError::UnexpectedTag",
@@ -668,10 +706,10 @@ impl Files {
             Ok(session) => session,
             Err(e) => return self.io(&e, zeros),
         };
-        let asking = Asking::new(&self.tables.codecs, &self.frames);
+        let asking = Asking::new(&self.tables.codecs, &mut self.frames);
         let report = inspect_with(&mut self.host, &mut session, decl, &self.formats, &asking);
-        if let Some(wanted) = asking.wanted.into_inner() {
-            return self.ask(wanted, zeros);
+        if let (Some(wanted), saved) = (asking.wanted.into_inner(), asking.saved.into_inner()) {
+            return self.ask(wanted, saved, zeros);
         }
         let report = match report {
             Ok(report) => report,
@@ -693,9 +731,10 @@ impl Files {
     }
 
     /// Leaves a read undone, its results zeros, until the codec has answered.
-    fn ask(&mut self, wanted: (usize, Vec<u8>), zeros: usize) -> Outcome {
+    fn ask(&mut self, wanted: (usize, Vec<u8>), saved: Vec<Saved>, zeros: usize) -> Outcome {
         if let Some(frame) = self.frames.last_mut() {
             frame.wanted = Some(wanted);
+            frame.saved = saved;
         }
         Outcome::Words(vec![0; 1 + zeros])
     }
@@ -726,18 +765,28 @@ impl Files {
 
     /// What it answered.
     pub fn answer(&mut self) -> Option<Result<Value, ParseError>> {
-        self.frames.pop()?.answers.pop()
+        self.frames.pop()?.answer
     }
 
     /// What a trap says first: the codecs it happened in, outermost first.
     #[must_use]
     pub fn blame(&self) -> String {
         let running = self.frames.iter().filter_map(|f| f.running);
-        let mut out = String::new();
+        // A codec inside itself is named once, with how many times.
+        let mut chain: Vec<(&str, u32)> = Vec::new();
         for name in running.filter_map(|r| self.tables.codecs.get(r.0)) {
-            out.extend(["in codec `", name, "`: "]);
+            match chain.last_mut() {
+                Some((last, times)) if last == name => *times += 1,
+                _ => chain.push((name, 1)),
+            }
         }
-        out
+        chain
+            .into_iter()
+            .map(|(name, times)| match times {
+                1 => format!("in codec `{name}`: "),
+                _ => format!("in codec `{name}` ({times} deep): "),
+            })
+            .collect()
     }
 
     /// `kind` says what `words` are, as `answer_kind` numbers it.
@@ -756,10 +805,31 @@ impl Files {
         } else {
             Ok(answered(heap, kind, &words))
         };
+        self.forget(cursor, input);
         if let Some(frame) = self.frames.last_mut() {
-            frame.answers.push(answer);
+            frame.answer = Some(answer);
         }
         Outcome::Words(Vec::new())
+    }
+
+    /// Frees the file, cursor and input made for a codec that has returned.
+    /// They are the last ones: the codecs inside it have freed theirs.
+    fn forget(&mut self, cursor: usize, input: usize) {
+        let file = self.cursors[cursor].0;
+        if cursor + 1 != self.cursors.len()
+            || input + 1 != self.inputs.len()
+            || file + 1 != self.open.len() as u64
+        {
+            return;
+        }
+        self.cursors.pop();
+        self.inputs.pop();
+        self.open.pop();
+        // The next file takes this number: nothing read from this one stays.
+        self.readers.retain(|r| r.0.0 != file);
+        if self.held == Some(file) {
+            self.held = None;
+        }
     }
 
     fn identify(&mut self, file: u64) -> Outcome {
@@ -787,14 +857,14 @@ impl Files {
         else {
             return Outcome::Trap("unknown format".to_owned());
         };
-        let asking = Asking::new(&self.tables.codecs, &self.frames);
+        let asking = Asking::new(&self.tables.codecs, &mut self.frames);
         let found = BinarySession::new(&self.host, id)
             .map_err(LunitteError::from)
             .and_then(|mut session| {
                 inspect_with(&mut self.host, &mut session, decl, &self.formats, &asking)
             });
-        if let Some(wanted) = asking.wanted.into_inner() {
-            return self.ask(wanted, form.words());
+        if let (Some(wanted), saved) = (asking.wanted.into_inner(), asking.saved.into_inner()) {
+            return self.ask(wanted, saved, form.words());
         }
         let report = match found {
             Ok(report) => report,
@@ -828,18 +898,26 @@ impl Files {
             Ok(id) => id,
             Err(e) => return Outcome::Trap(e.to_owned()),
         };
-        let mut region = Region {
-            host: &mut self.host,
-            base: position,
-        };
-        let mut session = match BinarySession::new(&region, id) {
+        let mut session = match self.reader(file, id) {
             Ok(session) => session,
             Err(e) => return self.fault(e.into(), DECLARED, zeros),
         };
-        let asking = Asking::new(&self.tables.codecs, &self.frames);
-        let decoded = decode_at(&mut region, &mut session, &spec, 0, &self.formats, &asking);
-        if let Some(wanted) = asking.wanted.into_inner() {
-            return self.ask(wanted, zeros);
+        session.set_base(position);
+        let asking = Asking::new(&self.tables.codecs, &mut self.frames);
+        let decoded = decode_at(
+            &mut self.host,
+            &mut session,
+            &spec,
+            0,
+            &self.formats,
+            &asking,
+        );
+        if self.readers.len() >= MAX_READERS {
+            self.readers.remove(0);
+        }
+        self.readers.push(((file, id), session));
+        if let (Some(wanted), saved) = (asking.wanted.into_inner(), asking.saved.into_inner()) {
+            return self.ask(wanted, saved, zeros);
         }
         let (mut value, used) = match decoded {
             Ok(found) => found,
@@ -905,10 +983,15 @@ impl Files {
             Native::BadRange => {
                 Outcome::Trap(format!("range {}..{} is out of bounds", arg(0), arg(1)))
             }
-            Native::BadPosition => Outcome::Trap(format!(
-                "`{}` is not a valid position",
-                arg(0).cast_signed()
-            )),
+            Native::BadPosition => {
+                let wide = u128::from(arg(0)) | u128::from(arg(1)) << 64;
+                let shown = if arg(2) == 0 {
+                    wide.to_string()
+                } else {
+                    wide.cast_signed().to_string()
+                };
+                Outcome::Trap(format!("`{shown}` is not a valid position"))
+            }
             Native::CodecSupply(kind) => self.codec_supply(heap, kind, arg(0), [arg(1), arg(2)]),
             Native::Decode { wire, form } => self.decode(arg(0), wire, form, arg(1), true),
             Native::Peek { wire, form } => self.decode(arg(0), wire, form, arg(1), false),

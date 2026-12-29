@@ -72,6 +72,18 @@ fn execute(source: &str, host: &mut MemoryHost, args: &[&str]) -> (String, Resul
     run(&program, &facts, host, &args, true)
 }
 
+/// [`execute`] collecting only when the heap is full, for large inputs.
+fn execute_once(
+    source: &str,
+    host: &mut MemoryHost,
+    args: &[&str],
+) -> (String, Result<(), RunError>) {
+    let (program, facts) = compiled(source);
+    let args: Vec<String> = args.iter().map(ToString::to_string).collect();
+    let host = Box::new(std::mem::take(host));
+    run(&program, &facts, host, &args, false)
+}
+
 fn emits(source: &str, expected: &[&str]) {
     let (out, result) = execute(source, &mut MemoryHost::new(), &[]);
     assert_eq!(result, Ok(()), "{out}");
@@ -1059,4 +1071,273 @@ fn modules_share_types_and_impls() {
     let (out, result) = run(&program, &facts, Box::new(MemoryHost::new()), &[], true);
     assert_eq!(result, Ok(()));
     assert_eq!(out, "8\n5\n0\nP { x: 4 }\n7\n");
+}
+
+/// A `for` copies the list it walks only when the body names it.
+#[test]
+fn a_list_is_walked_as_it_was() {
+    emits(
+        r"
+        fn main() {
+            let mut a: []u64 = [1, 2, 3];
+            let mut seen: []u64 = [];
+            for x in a { a[2] = 9; a.push(x); seen.push(x); }
+            emit (seen, a);
+            for x in a { if x == 1 { a = [7]; } }
+            emit a;
+            for x in seen { seen = [x]; }
+            emit seen;
+            let mut b: []u64 = [4, 5];
+            for x in b { b[1] = 0; emit x; }
+            for x in b { let r = &mut b; r[1] = 8; emit x; }
+        }
+        ",
+        &[
+            "([1, 2, 3], [1, 2, 9, 1, 2, 3])",
+            "[7]",
+            "[3]",
+            "4",
+            "5",
+            "4",
+            "0",
+        ],
+    );
+}
+
+/// Calls every method the standard library and the built-in types offer, so
+/// that one which checks but cannot be compiled does not go unnoticed.
+#[test]
+fn every_library_method_compiles_and_runs() {
+    let source = r#"
+        format Pair { layout { a: u8 } }
+        fn main(args: []Path) -> void ! IoError, ParseError, BoundsError with cap::read(args[0]), cap::write(args[0]), cap::read(args[1]), cap::read(args[2]) {
+            let mut file = try File::open(args[0], OpenMode::ReadWrite);
+            try file.write_all_at(0, b"h");
+            try file.flush();
+            emit file.path();
+            emit file.matches(Pair);
+            let binary = file.binary();
+            emit binary.len();
+            for chunk in try file.stream(64) { emit chunk.len() + chunk.count(); }
+            let mut c = binary.cursor();
+            let a = try c.peek::<Pair>();
+            let b = try c.read::<Pair>();
+            emit a.a == b.a;
+            try c.seek(0);
+            try c.skip(1);
+            try c.align(2);
+            emit (c.position(), c.remaining());
+            let mut hash = Digest::sha256();
+            hash.update(b"a");
+            emit hash.finalize().len();
+            let seen = inspect file { identity, };
+            emit seen.identity.matches(Pair);
+            let text = "ab";
+            let mut list: []i64 = [1];
+            list.push(2);
+            emit (text.len(), text.count(), list.len(), list.count());
+            emit (b"a".len(), b"a".count(), b"a".encode(Encoding::Hex));
+            try file.close();
+            let dir = try Directory::open(args[1]);
+            for f in try dir.walk() { emit f.path(); }
+            try dir.close();
+            let zip = try Archive::open(args[2]);
+            emit zip.entries().len();
+            try zip.close();
+        }
+    "#;
+    // A method added to the library has to be added above.
+    for line in lunitte_typecheck::PRELUDE.lines() {
+        let Some((_, rest)) = line.trim().split_once("pub fn ") else {
+            continue;
+        };
+        let name = rest.split(['(', '<']).next().unwrap_or_default();
+        assert!(
+            [".", "::"].iter().any(|dot| {
+                source.contains(&format!("{dot}{name}("))
+                    || source.contains(&format!("{dot}{name}::<"))
+            }),
+            "`{name}` is not called"
+        );
+    }
+    let mut host = MemoryHost::new();
+    host.insert_file("in.bin", vec![b'x', b'y']);
+    host.insert_file("d/one", vec![1]);
+    host.insert_file("a.zip", ZIPPED.to_vec());
+    let (out, result) = execute(source, &mut host, &["in.bin", "d", "a.zip"]);
+    assert_eq!(result, Ok(()), "{out}");
+}
+
+#[test]
+fn an_object_that_reaches_itself_equals_itself() {
+    emits(
+        "class N { pub let mut next: N?; }
+         fn main() { let mut n = N { next: None }; n.next = n; emit n == n; }",
+        &["true"],
+    );
+}
+
+/// A read is left at each codec and resumed, at every depth of containers.
+#[test]
+fn a_read_resumes_where_each_codec_left_it() {
+    let source = r#"
+        class Sum implements Codec<[]u8> {
+            pub fn decode(&self, input: &mut Cursor) -> []u8 ! ParseError {
+                let mut total: u8 = 0;
+                while true { match input.read::<u8>() { Ok(x) -> { total = total + x; }, Err(e) -> { break; }, } }
+                let mut out: []u8 = b"";
+                out.push(total);
+                return out;
+            }
+            pub fn encode(&self, value: []u8, out: &mut Writer) -> void ! IoError {}
+        }
+        format Row { layout { len: u8, a: [len]u8 via Sum, b: [1]u8 via Sum, tail: u8 == 9 } }
+        format Table {
+            layout {
+                magic: u8 == 7,
+                first: [2]u8 via Sum,
+                rows: repeat Row until end,
+                last @1: [1]u8 via Sum,
+            }
+        }
+        fn main(args: []Path) -> void ! IoError, ParseError, BoundsError with cap::read(args[0]) {
+            let file = try File::open(args[0], OpenMode::ReadOnly);
+            let mut c = file.binary().cursor();
+            let t = try c.read::<Table>();
+            emit (t.first, t.last);
+            for row in t.rows { emit (row.len, row.a, row.b, row.tail); }
+        }
+    "#;
+    let mut host = MemoryHost::new();
+    host.insert_file("in.bin", vec![7, 1, 2, 2, 3, 4, 5, 9, 0, 6, 9]);
+    let (out, result) = execute(source, &mut host, &["in.bin"]);
+    assert_eq!(result, Ok(()), "{out}");
+    assert_eq!(
+        out.lines().collect::<Vec<_>>(),
+        ["(03, 01)", "(2, 07, 05, 9)", "(0, 00, 06, 9)",]
+    );
+}
+
+/// Cursors keep the pages of a file between reads, but not past a change.
+#[test]
+fn a_read_after_a_write_sees_the_new_bytes() {
+    let source = r#"
+        format R { layout { a: u8, b @1: u8 } }
+        fn main(args: []Path) -> void ! IoError, ParseError, BoundsError with cap::read(args[0]), cap::write(args[0]) {
+            let mut file = try File::open(args[0], OpenMode::ReadWrite);
+            let mut c = file.binary().cursor();
+            try c.skip(1);
+            emit try c.peek::<R>();
+            try file.write_all_at(2, b"\x09");
+            emit try c.peek::<R>();
+        }
+    "#;
+    let mut host = MemoryHost::new();
+    host.insert_file("in.bin", vec![1, 2, 3]);
+    let (out, result) = execute(source, &mut host, &["in.bin"]);
+    assert_eq!(result, Ok(()), "{out}");
+    assert_eq!(
+        out.lines().collect::<Vec<_>>(),
+        ["{ a: 2, b: 3 }", "{ a: 2, b: 9 }"]
+    );
+}
+
+#[test]
+fn a_position_of_128_bits_is_not_cut_short() {
+    const PAST: &str = "let h: u128 = (18446744073709551615 as u128) + 1;";
+    for body in [
+        "let a = [1, 2]; emit a[h];",
+        "let mut a = [1, 2]; a[h + 1] = 9;",
+        "let a = b\"abc\"; emit a[h..h + 2];",
+    ] {
+        traps(
+            &format!("fn main() {{ {PAST} {body} }}"),
+            "is not a valid position",
+        );
+    }
+    traps(
+        "fn main() { let a = [1]; let i: i128 = -1; emit a[i]; }",
+        "`-1` is not a valid position",
+    );
+    emits(
+        "fn main() { let a = [1, 2]; let i: u128 = 1; let j: i128 = 0; emit a[i] + a[j]; }",
+        &["3"],
+    );
+}
+
+/// The ways out that `try`s in `defer`s share run each pending one once, and
+/// return the error of the last that failed.
+#[test]
+fn failing_defers_share_one_way_out() {
+    let many = "    defer try bad(2);\n".repeat(100);
+    let source = format!(
+        "enum E {{ A(u32) }}
+        fn bad(n: u32) -> void ! E {{ emit n; return Err(E::A(n)); }}
+        fn between() {{ emit \"between\"; }}
+        fn g() -> u64 ! E {{
+            defer try bad(1);
+            defer between();
+        {many}            return 7;
+        }}
+        fn main() {{ match g() {{ Ok(v) -> emit v, Err(e) -> emit e, }} }}"
+    );
+    let mut expected = vec!["2"; 100];
+    expected.extend(["between", "1", "E::A(1)"]);
+    emits(&source, &expected);
+}
+
+#[test]
+fn reading_past_the_limit_of_values_is_named() {
+    let source = "
+        format R { layout { a: u8 } }
+        format Many { layout { items: repeat R until end } }
+        fn main(args: []Path) -> void ! IoError, ParseError, BoundsError with cap::read(args[0]) {
+            let file = try File::open(args[0], OpenMode::ReadOnly);
+            let mut c = file.binary().cursor();
+            let m = try c.read::<Many>();
+        }
+    ";
+    let mut host = MemoryHost::new();
+    host.insert_file("in.bin", vec![0; 2_100_000]);
+    let (_, result) = execute_once(source, &mut host, &["in.bin"]);
+    let Err(RunError::Uncaught(message)) = result else {
+        panic!("{result:?}");
+    };
+    assert!(message.contains("ParseError::LimitExceeded"), "{message}");
+}
+
+/// Codecs run inside one another up to 64 deep, and no further.
+#[test]
+fn codecs_nest_sixty_four_deep() {
+    let source = "
+        class Deep implements Codec<[]u8> {
+            pub fn decode(&self, input: &mut Cursor) -> []u8 ! ParseError {
+                if input.remaining() > 0 {
+                    match input.read::<Node>() { Ok(n) -> {}, Err(e) -> { return Err(ParseError::Truncated); }, }
+                }
+                return b\"\";
+            }
+            pub fn encode(&self, value: []u8, out: &mut Writer) -> void ! IoError {}
+        }
+        format Node { layout { n: u8, body: [n]u8 via Deep } }
+        fn main(args: []Path) -> void ! IoError, ParseError, BoundsError with cap::read(args[0]) {
+            let file = try File::open(args[0], OpenMode::ReadOnly);
+            let mut c = file.binary().cursor();
+            let n = try c.read::<Node>();
+            emit n.n;
+        }
+    ";
+    for (depth, fits) in [(64_u8, true), (65, false)] {
+        let mut host = MemoryHost::new();
+        host.insert_file("in.bin", (0..depth).rev().collect());
+        let (out, result) = execute(source, &mut host, &["in.bin"]);
+        if fits {
+            assert_eq!(result, Ok(()), "{out}");
+        } else {
+            let Err(RunError::Trap { message, .. }) = result else {
+                panic!("{result:?}");
+            };
+            assert!(message.contains("nested too deeply"), "{message}");
+        }
+    }
 }

@@ -20,16 +20,16 @@ with `opt-level=3`, Swift 6.4.2 with `-O`.
 
 | Workload | C | C++ | Rust | Swift | Lunitte build | Lunitte run |
 |---|---|---|---|---|---|---|
-| Startup | 0.002 | 0.002 | 0.002 | 0.002 | 0.002 | 0.002 |
-| `fib(30)` | 0.004 | 0.005 | 0.005 | 0.006 | 0.007 | 0.037 |
-| 10M-step loop | 0.008 | 0.007 | 0.008 | 0.009 | 0.011 | 0.079 |
-| Map, filter, fold over 1M | 0.005 | 0.007 | 0.006 | 0.009 | 0.013 | 0.077 |
-| 1M array updates | 0.003 | 0.002 | 0.003 | 0.004 | 0.004 | 0.016 |
-| Map: 200k inserts and lookups | 0.003 | 0.008 | 0.008 | 0.012 | no map type | no map type |
-| Binary trees | 0.030 | 0.032 | 0.034 | 0.048 | 0.060 | 0.144 |
-| 100k string appends | 0.002 | 0.003 | 0.002 | 0.005 | 0.003 | 0.004 |
-| 200k-deep recursion | 0.002 | 0.002 | 0.002 | 0.005 | fails | fails |
-| Sum the bytes of a 100 MB file | 0.013 | 0.013 | 0.013 | 0.034 | 0.213 | 1.536 |
+| Startup | 0.002 | 0.003 | 0.003 | 0.004 | 0.003 | 0.003 |
+| `fib(30)` | 0.005 | 0.005 | 0.005 | 0.006 | 0.008 | 0.039 |
+| 10M-step loop | 0.008 | 0.008 | 0.008 | 0.009 | 0.011 | 0.085 |
+| Map, filter, fold over 1M | 0.006 | 0.008 | 0.006 | 0.010 | 0.011 | 0.066 |
+| 1M array updates | 0.004 | 0.002 | 0.004 | 0.005 | 0.005 | 0.019 |
+| Map: 200k inserts and lookups | 0.004 | 0.009 | 0.009 | 0.013 | no map type | no map type |
+| Binary trees | 0.031 | 0.033 | 0.033 | 0.051 | 0.062 | 0.151 |
+| 100k string appends | 0.002 | 0.003 | 0.004 | 0.005 | 0.003 | 0.004 |
+| 200k-deep recursion | 0.002 | 0.003 | 0.003 | 0.005 | fails | fails |
+| Sum the bytes of a 100 MB file | 0.013 | 0.013 | 0.013 | 0.035 | 0.086 | 1.220 |
 
 ## Peak memory (MB)
 
@@ -38,13 +38,13 @@ with `opt-level=3`, Swift 6.4.2 with `-O`.
 | Startup | 1 | 1 | 2 | 2 | 2 | 3 |
 | `fib(30)` | 1 | 1 | 2 | 2 | 2 | 3 |
 | 10M-step loop | 1 | 1 | 2 | 2 | 2 | 3 |
-| Map, filter, fold over 1M | 21 | 29 | 24 | 32 | 101 | 166 |
+| Map, filter, fold over 1M | 23 | 29 | 22 | 32 | 47 | 48 |
 | 1M array updates | 1 | 1 | 2 | 2 | 2 | 3 |
 | Map: 200k inserts and lookups | 9 | 11 | 10 | 18 | no map type | no map type |
-| Binary trees | 2 | 2 | 2 | 3 | 6 | 18 |
+| Binary trees | 2 | 2 | 2 | 3 | 7 | 18 |
 | 100k string appends | 2 | 2 | 2 | 2 | 2 | 3 |
 | 200k-deep recursion | 1 | 1 | 2 | 8 | fails | fails |
-| Sum the bytes of a 100 MB file | 1 | 1 | 2 | 6 | 5 | 8 |
+| Sum the bytes of a 100 MB file | 1 | 1 | 2 | 6 | 7 | 8 |
 
 ## Reading the figures
 
@@ -59,8 +59,8 @@ with `opt-level=3`, Swift 6.4.2 with `-O`.
 | Workload | Cause |
 |---|---|
 | `run`, all | The typed IR is interpreted. |
-| Summing a file, both | Not investigated. |
+| Summing a file, `build` | Each chunk read is copied into the heap, the sum checks for overflow and the loop reloads where the bytes are. |
 | Loop, `build` | Every sum checks for overflow. |
-| Map, filter, fold, memory | Not investigated; the collector copies the live heap into new space. |
+| Map, filter, fold, memory | The collector copies the live heap into new space, so both exist at once. |
 | Deep recursion | A fixed limit of 10,000 frames. |
 | Maps | The language has none. |

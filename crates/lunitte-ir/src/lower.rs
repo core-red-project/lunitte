@@ -240,6 +240,8 @@ struct Deferred<'p> {
     scopes: Vec<HashMap<String, Local>>,
     /// The pad in force before it.
     before: Option<u32>,
+    /// Its own, which also names it.
+    pad: u32,
 }
 
 #[derive(Default)]
@@ -256,6 +258,14 @@ struct Frame<'p> {
     /// Set in the `defer`s a trap runs: where a failing `try` goes, giving up
     /// on that one only.
     abandon: Option<Term>,
+    /// Set while a `defer` runs on the way out of its scope: how many are
+    /// still pending below it.
+    below: Option<usize>,
+    /// The ways out with an error that `try`s in `defer`s share, by the pad of
+    /// the last `defer` they run.
+    exits: HashMap<Option<u32>, u32>,
+    /// The error such a way out returns.
+    failing: Option<Reg>,
     fallible: bool,
     at: usize,
     scopes: Vec<HashMap<String, Local>>,
@@ -1717,10 +1727,10 @@ impl<'p> Lower<'p> {
             let next = self.block_new();
             self.jump_to(next);
             // A `try` that fails in it leaves through those still pending.
-            // shortcut: each such `try` repeats them, so code doubles with
-            // every one; share the way out when a function has many.
             let done = self.frame.defers.split_off(at);
+            let outer = self.frame.below.replace(at);
             self.deferred(&d)?;
+            self.frame.below = outer;
             self.frame.defers.extend(done);
         }
         if self.frame.pad != pad {
@@ -1738,15 +1748,69 @@ impl<'p> Lower<'p> {
         Ok(())
     }
 
+    /// The way out with the error in `failing` that runs the pending `defer`s.
+    /// It is made once, so `try`s in `defer`s do not repeat each other.
+    fn exit(&mut self) -> Result<(u32, Reg)> {
+        if self.frame.failing.is_none() {
+            self.frame.failing = Some(self.reg(true));
+        }
+        let failing = self.frame.failing.unwrap_or_default();
+        let top = self.frame.defers.last().map(|d| d.pad);
+        if let Some(&block) = self.frame.exits.get(&top) {
+            return Ok((block, failing));
+        }
+        let (at, pad) = (self.frame.at, self.frame.pad);
+        let below = self.frame.below.take();
+        // Built from the first `defer` up, so that each finds the way out below
+        // it already made, however many there are.
+        let pending = std::mem::take(&mut self.frame.defers);
+        let made = self.frame.exits.get(&None).copied();
+        let mut next = if let Some(block) = made {
+            block
+        } else {
+            let block = self.block_new();
+            self.frame.exits.insert(None, block);
+            self.goto(block);
+            let ret = self.frame.ret.clone().unwrap_or(Ty::Void);
+            let mut values = vec![failing];
+            for _ in self.kinds(&ret)? {
+                values.push(self.constant(0));
+            }
+            values.extend(self.frame.changed.clone());
+            self.end(Term::Return(values));
+            block
+        };
+        for d in pending {
+            if let Some(&block) = self.frame.exits.get(&Some(d.pad)) {
+                next = block;
+            } else {
+                self.frame.pad = d.before;
+                let block = self.block_new();
+                self.goto(block);
+                self.frame.below = Some(self.frame.defers.len());
+                self.deferred(&d)?;
+                self.frame.below = None;
+                self.end(Term::Jump(next));
+                self.frame.exits.insert(Some(d.pad), block);
+                next = block;
+            }
+            self.frame.defers.push(d);
+        }
+        self.frame.below = below;
+        (self.frame.at, self.frame.pad) = (at, pad);
+        Ok((next, failing))
+    }
+
     /// Makes the block a trap goes to while `expr` is pending.
     fn defer(&mut self, expr: &'p Expr) -> Result {
+        let here = self.frame.at;
+        let pad = self.block_new();
         let d = Deferred {
             expr,
             scopes: self.frame.scopes.clone(),
             before: self.frame.pad,
+            pad,
         };
-        let here = self.frame.at;
-        let pad = self.block_new();
         self.goto(pad);
         let next = d.before.map_or(Term::Unwind, Term::Jump);
         let outside = self.frame.abandon.replace(next.clone());
@@ -1773,6 +1837,13 @@ impl<'p> Lower<'p> {
 
     /// Returns the error in `error` and no value.
     fn raise(&mut self, error: Reg) -> Result {
+        // From a `defer`, and not from inside `defer`s of its own.
+        if self.frame.below == Some(self.frame.defers.len()) {
+            let (block, failing) = self.exit()?;
+            self.emit(Inst::Move(failing, error));
+            self.end(Term::Jump(block));
+            return Ok(());
+        }
         let ret = self.frame.ret.clone().unwrap_or(Ty::Void);
         let mut values = vec![error];
         for _ in self.kinds(&ret)? {
@@ -2110,6 +2181,14 @@ impl<'p> Lower<'p> {
         // A list the body can change is walked as it was.
         let changes = matches!(iter, Expr::Field { .. } | Expr::Index { .. })
             || matches!(iter, Expr::Ident(n) if self.local(n).is_some_and(|l| l.mutable));
+        // Where the copy went, to drop it if the body turns out not to name the
+        // list: only a local nothing refers to has no other way in.
+        let copy = (self.frame.at, self.frame.blocks[self.frame.at].0.len());
+        // What the body reads is the register of the local, not of `list`.
+        let alone = match iter {
+            Expr::Ident(n) => self.local(n).filter(|l| !l.boxed).map(|l| l.val.regs[0]),
+            _ => None,
+        };
         if changes {
             self.emit(Inst::Clone(held, list.regs[0]));
         } else {
@@ -2131,13 +2210,11 @@ impl<'p> Lower<'p> {
         self.goto(inside);
         self.frame.scopes.push(HashMap::new());
         let var = self.regs(&item)?;
-        let site = self.frame.site;
-        self.emit(Inst::Get {
+        self.emit(Inst::Each {
             bytes: list.ty == Ty::Bytes,
             dsts: var.regs.clone(),
             list: held,
             index: at,
-            site,
         });
         self.bind(binding, var, false)?;
         let depth = self.frame.scopes.len() - 1;
@@ -2146,11 +2223,34 @@ impl<'p> Lower<'p> {
         self.frame.loops.pop();
         self.frame.scopes.pop();
         self.jump_to(step);
-        let one = self.constant(1);
-        self.emit(Inst::Bin(at, BinOp::Add, IntTy::U64, at, one, site));
+        self.emit(Inst::Step(at));
         self.end(Term::Jump(test));
+        if changes
+            && let Some(local) = alone
+            && !self.reads_since(local, inside, after)
+        {
+            self.frame.blocks[copy.0].0[copy.1] = Inst::Move(held, list.regs[0]);
+        }
         self.goto(after);
         Ok(())
+    }
+
+    /// Whether the body of a loop, which is `inside` and every block made after
+    /// `after`, reads `reg`.
+    fn reads_since(&mut self, reg: Reg, inside: u32, after: u32) -> bool {
+        let mut found = false;
+        let mut look = |r: &mut Reg| found |= *r == reg;
+        for (at, (code, end, _)) in self.frame.blocks.iter_mut().enumerate() {
+            if at == inside as usize || at > after as usize {
+                for inst in code {
+                    inst.each_read(&mut look);
+                }
+                if let Some(end) = end {
+                    end.each_read(&mut look);
+                }
+            }
+        }
+        found
     }
 
     fn for_stream(&mut self, binding: &str, stream: &Val, body: &'p ast::Block) -> Result {

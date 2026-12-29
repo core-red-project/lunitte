@@ -103,6 +103,42 @@ pub trait Codecs {
     fn has(&self, name: &str) -> bool;
     /// Must consume all of `input`.
     fn decode(&self, name: &str, input: &[u8]) -> Result<Value, LunitteError>;
+
+    /// Whether `decode` failed only because it cannot answer yet, and the
+    /// read will be asked for again.
+    fn paused(&self) -> bool {
+        false
+    }
+
+    /// Keeps where a container was when the read paused, innermost first.
+    fn save(&self, _: Saved) {}
+
+    /// What the next container of a resumed read had kept, outermost first.
+    fn resume(&self) -> Option<Saved> {
+        None
+    }
+}
+
+/// Where a paused read was inside one struct, array or `repeat`, so that the
+/// next pass does not read again what came before.
+pub struct Saved {
+    at: Mark,
+    done: Done,
+}
+
+enum Done {
+    /// The fields read, and where each started and ended.
+    Fields(Vec<(Arc<str>, Value)>, Vec<(u64, u64)>),
+    Items(Vec<Value>),
+}
+
+/// The state of the evaluator before the field or item that paused.
+#[derive(Clone, Copy)]
+struct Mark {
+    pos: u64,
+    limit: u64,
+    values: usize,
+    decompressed: usize,
 }
 
 /// Only the built-in codecs.
@@ -317,6 +353,45 @@ impl Evaluator<'_> {
         }
     }
 
+    fn mark(&self) -> Mark {
+        Mark {
+            pos: self.pos,
+            limit: self.limit,
+            values: self.values,
+            decompressed: self.decompressed,
+        }
+    }
+
+    /// Goes back to where this container paused, if it did.
+    fn resume(&mut self) -> Option<Done> {
+        let saved = self.codecs.resume()?;
+        let at = saved.at;
+        (self.pos, self.limit) = (at.pos, at.limit);
+        (self.values, self.decompressed) = (at.values, at.decompressed);
+        Some(saved.done)
+    }
+
+    fn resume_items(&mut self) -> Vec<Value> {
+        match self.resume() {
+            Some(Done::Items(items)) => items,
+            _ => Vec::new(),
+        }
+    }
+
+    /// Keeps the items read so far if `item` is only waiting for a codec.
+    fn pausing(
+        &mut self,
+        item: Result<Value, LunitteError>,
+        at: Mark,
+        items: &mut Vec<Value>,
+    ) -> Result<Value, LunitteError> {
+        if item.is_err() && self.codecs.paused() {
+            let done = Done::Items(std::mem::take(items));
+            self.codecs.save(Saved { at, done });
+        }
+        item
+    }
+
     fn intern(&mut self, name: &str) -> Arc<str> {
         if let Some(found) = self.names.get(name) {
             return Arc::clone(found);
@@ -338,65 +413,96 @@ impl Evaluator<'_> {
     /// With `chunk`, `data` is confined to exactly `len` bytes.
     fn fields(&mut self, fields: &[LayoutField], chunk: bool) -> Result<(), LunitteError> {
         let mut spans = Vec::with_capacity(fields.len());
-        for field in fields {
-            let name = self.intern(&field.name);
-            self.path.push(Arc::clone(&name));
-            self.count()?;
-
-            let outer = self.limit;
-            let sized = chunk && field.name == "data";
-            if sized {
-                let len = self.integer(&Expr::Ident("len".to_owned()))?;
-                self.require(len)?;
-                self.limit = self.pos + len;
+        if let Some(Done::Fields(scope, read)) = self.resume() {
+            if let Some(last) = self.scopes.last_mut() {
+                *last = scope;
             }
-
-            let resume = match &field.offset {
-                Some(expr) => {
-                    let resume = (self.pos, self.limit);
-                    self.limit = self.session.size().0;
-                    self.pos = self.integer(expr)?;
-                    Some(resume)
-                }
-                None => None,
-            };
-            let start = self.pos;
-            let value = self.spec(&field.spec)?;
-            let end = self.pos;
-            if let Some((pos, limit)) = resume {
-                (self.pos, self.limit) = (pos, limit);
-            }
-            if sized {
-                if end != self.limit {
-                    return Err(ParseError::InvalidLength(Length(end - start)).into());
-                }
-                self.limit = outer;
-            }
-
-            if let Some(expected) = &field.constraint {
-                let expected = self.expr(expected)?;
-                if !self.equal(&value, &expected)? {
-                    return Err(match (expected, value) {
-                        (Value::Bytes(expected), Value::Bytes(actual)) => {
-                            ParseError::UnexpectedTag {
-                                expected: expected.to_vec(),
-                                actual: actual.to_vec(),
-                            }
-                        }
-                        _ => ParseError::ConstraintFailed,
-                    }
-                    .into());
-                }
-            }
-
-            if let Some(scope) = self.scopes.last_mut() {
-                scope.push((name, value));
-            }
-            spans.push((field.name.as_str(), start, end));
-            self.path.pop();
+            spans = read;
         }
+        let depth = self.scopes.len();
+        for field in fields.iter().skip(spans.len()) {
+            let at = self.mark();
+            if let Err(err) = self.field(field, chunk, &mut spans) {
+                if self.codecs.paused() {
+                    // Structs below this one that paused left theirs behind.
+                    self.scopes.truncate(depth);
+                    let scope = self.scopes.last_mut().map(std::mem::take);
+                    let done = Done::Fields(scope.unwrap_or_default(), spans);
+                    self.codecs.save(Saved { at, done });
+                }
+                return Err(err);
+            }
+        }
+        let spans: Vec<(&str, u64, u64)> = fields
+            .iter()
+            .zip(spans)
+            .map(|(f, (start, end))| (f.name.as_str(), start, end))
+            .collect();
         self.verify(fields, &spans)?;
         self.derived(fields)
+    }
+
+    /// Reads one field into the innermost scope.
+    fn field(
+        &mut self,
+        field: &LayoutField,
+        chunk: bool,
+        spans: &mut Vec<(u64, u64)>,
+    ) -> Result<(), LunitteError> {
+        let name = self.intern(&field.name);
+        self.path.push(Arc::clone(&name));
+        self.count()?;
+
+        let outer = self.limit;
+        let sized = chunk && field.name == "data";
+        if sized {
+            let len = self.integer(&Expr::Ident("len".to_owned()))?;
+            self.require(len)?;
+            self.limit = self.pos + len;
+        }
+
+        let resume = match &field.offset {
+            Some(expr) => {
+                let resume = (self.pos, self.limit);
+                self.limit = self.session.size().0;
+                self.pos = self.integer(expr)?;
+                Some(resume)
+            }
+            None => None,
+        };
+        let start = self.pos;
+        let value = self.spec(&field.spec)?;
+        let end = self.pos;
+        if let Some((pos, limit)) = resume {
+            (self.pos, self.limit) = (pos, limit);
+        }
+        if sized {
+            if end != self.limit {
+                return Err(ParseError::InvalidLength(Length(end - start)).into());
+            }
+            self.limit = outer;
+        }
+
+        if let Some(expected) = &field.constraint {
+            let expected = self.expr(expected)?;
+            if !self.equal(&value, &expected)? {
+                return Err(match (expected, value) {
+                    (Value::Bytes(expected), Value::Bytes(actual)) => ParseError::UnexpectedTag {
+                        expected: expected.to_vec(),
+                        actual: actual.to_vec(),
+                    },
+                    _ => ParseError::ConstraintFailed,
+                }
+                .into());
+            }
+        }
+
+        if let Some(scope) = self.scopes.last_mut() {
+            scope.push((name, value));
+        }
+        spans.push((start, end));
+        self.path.pop();
+        Ok(())
     }
 
     /// `derive` runs after the struct, so it may refer to later fields.
@@ -584,11 +690,13 @@ impl Evaluator<'_> {
                 return decode_text(encoding, raw);
             }
         }
-        let mut items = Vec::new();
-        for _ in 0..len {
+        let mut items = self.resume_items();
+        while (items.len() as u64) < len {
+            let at = self.mark();
             let before = self.pos;
-            self.count()?;
-            items.push(self.spec(elem)?);
+            let item = self.count().and_then(|()| self.spec(elem));
+            let item = self.pausing(item, at, &mut items)?;
+            items.push(item);
             if self.pos == before {
                 return Err(ParseError::NoProgress.into());
             }
@@ -610,11 +718,12 @@ impl Evaluator<'_> {
         let name = self.intern(name);
         // `until end` fills the current region, and may hold nothing.
         let to_end = matches!(until, Expr::Ident(n) if n == "end") && self.lookup(until).is_none();
-        let mut items = Vec::new();
+        let mut items = self.resume_items();
         while !(to_end && self.pos >= self.limit) {
+            let at = self.mark();
             let before = self.pos;
-            self.count()?;
-            let item = self.spec(inner)?;
+            let item = self.count().and_then(|()| self.spec(inner));
+            let item = self.pausing(item, at, &mut items)?;
             let done = if to_end {
                 items.push(item);
                 Value::Bool(false)

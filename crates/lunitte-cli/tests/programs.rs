@@ -1127,3 +1127,97 @@ fn inspect_runs_codecs_without_a_main() {
         "{err}"
     );
 }
+
+/// A directory holding one project, emptied first.
+fn project(name: &str, files: &[(&str, &str)]) -> PathBuf {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("proj")).unwrap_or_else(|e| panic!("{e}"));
+    for (file, source) in files {
+        std::fs::write(dir.join(file), source).unwrap_or_else(|e| panic!("{e}"));
+    }
+    dir
+}
+
+#[test]
+fn a_trap_in_a_project_is_placed_in_its_own_file() {
+    let dir = project(
+        "place",
+        &[
+            ("proj/lunitte.toml", ""),
+            (
+                "proj/main.lun",
+                "use m;\nfn main() {\n    emit m::half(0);\n}\n",
+            ),
+            (
+                "proj/m.lun",
+                "pub fn half(by: u32) -> u32 {\n    return 2 / by;\n}\n",
+            ),
+        ],
+    );
+    let (_, err, status) = outcome(&mut lunitte(&dir, &["run", "proj"]));
+    assert_eq!(status, Some(2), "{err}");
+    assert!(err.starts_with("proj/m.lun:2:5:"), "{err}");
+}
+
+#[test]
+fn check_refuses_what_run_cannot_compile() {
+    let dir = project(
+        "refused",
+        &[(
+            "p.lun",
+            r"fn f<T>(x: T, n: u64) { if n > 0 { f([x], n - 1); } }
+fn main() { f(1 as u64, 3); emit 1; }
+",
+        )],
+    );
+    for command in ["check", "run"] {
+        let (_, err, status) = outcome(&mut lunitte(&dir, &[command, "p.lun"]));
+        assert_eq!(status, Some(2), "{command}: {err}");
+        assert!(err.contains("without end"), "{command}: {err}");
+    }
+}
+
+#[test]
+fn a_closed_pipe_ends_run_quietly() {
+    let dir = project(
+        "pipe",
+        &[("p.lun", "fn main() { for i in 0..100000 { emit i; } }\n")],
+    );
+    let mut child = lunitte(&dir, &["run", "p.lun"])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap_or_else(|e| panic!("{e}"));
+    drop(child.stdout.take());
+    let out = child.wait_with_output().unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(String::from_utf8_lossy(&out.stderr), "");
+    assert_eq!(out.status.code(), Some(141));
+}
+
+/// The count of calls does not bound large frames, so a built program looks at
+/// the stack it has left, and says so instead of crashing.
+#[test]
+fn a_built_program_with_large_frames_stops_cleanly() {
+    let locals: Vec<String> = (0..3000)
+        .map(|i| format!("let v{i} = n + {i};\n"))
+        .collect();
+    let used: Vec<String> = (0..3000).map(|i| format!("s = s + v{i} % 7;\n")).collect();
+    let (locals, used) = (locals.concat(), used.concat());
+    let source = format!(
+        "fn r(n: u64) -> u64 {{
+            if n == 0 {{ return 0; }}
+            {locals}let below = r(n - 1);
+            let mut s: u64 = below % 1000;
+            {used}return s;
+        }}
+        fn main() {{ emit r(9000); }}"
+    );
+    let dir = project("frames", &[("p.lun", &source)]);
+    let built =
+        outcome(lunitte(&dir, &["build", "p.lun", "-o", "p"]).env("LUNITTE_RT", runtime_library()));
+    assert_eq!(built.2, Some(0), "{built:?}");
+    let (_, err, status) = outcome(&mut Command::new(dir.join("p")));
+    assert_eq!(status, Some(2), "{err}");
+    assert!(err.contains("stack overflow"), "{err}");
+}

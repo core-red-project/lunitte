@@ -30,9 +30,10 @@ pub struct Object {
 }
 
 /// What the object imports: name, parameters, whether it returns. All `i64`.
-const RUNTIME: [(&str, usize, bool); 35] = [
+const RUNTIME: [(&str, usize, bool); 36] = [
     ("lir_data", 2, false),
     ("lir_start", 0, false),
+    ("lir_deep", 1, true),
     ("lir_base", 0, true),
     ("lir_need", 1, true),
     ("lir_root", 1, false),
@@ -131,6 +132,7 @@ pub fn object(program: &Program, data: &[u8]) -> Result<Object, String> {
         let mut code = Code {
             program,
             f,
+            entry: at == program.main as usize,
             b,
             module: &mut module,
             runtime: &runtime,
@@ -251,9 +253,15 @@ fn live_out(f: &Function) -> Vec<(BTreeSet<Reg>, BTreeSet<Reg>)> {
     out
 }
 
+/// Above this many registers, a frame may be too large for the count of calls
+/// to keep the stack within bounds.
+const LARGE_FRAME: usize = 256;
+
 struct Code<'a, 'b> {
     program: &'a Program,
     f: &'a Function,
+    /// Whether this is where the program starts.
+    entry: bool,
     b: FunctionBuilder<'b>,
     module: &'a mut ObjectModule,
     runtime: &'a HashMap<&'static str, FuncId>,
@@ -431,6 +439,27 @@ impl Code<'_, '_> {
             .icmp(IntCC::UnsignedGreaterThanOrEqual, index, len);
         self.check(outside, site, BOUNDS, Some(index));
         (self.load(list, 2), len)
+    }
+
+    /// Loads element `index` of the list whose buffer is `data`.
+    fn read_element(&mut self, bytes: bool, dsts: &[Reg], data: Value, index: Value) {
+        if bytes {
+            let (start, offset) = self.address(data, 1);
+            let at = self.b.ins().iadd(start, index);
+            let v = self
+                .b
+                .ins()
+                .uload8(types::I64, MemFlags::trusted(), at, offset);
+            self.set(dsts[0], v);
+        } else {
+            let stride = self.int(dsts.len() as i64);
+            let first = self.b.ins().imul(index, stride);
+            let element = self.b.ins().iadd(data, first);
+            for (word, d) in dsts.iter().enumerate() {
+                let v = self.load(element, 1 + word as u32);
+                self.set(*d, v);
+            }
+        }
     }
 
     fn narrow(&mut self, v: Value, t: IntTy) -> Value {
@@ -685,6 +714,18 @@ impl Code<'_, '_> {
         self.pad = None;
         self.stop(params[1], DEPTH, None);
         self.b.switch_to_block(good);
+        // The count of calls covers small frames. A large one looks at how
+        // much stack is left, and so does `main`, where it starts.
+        if f.refs.len() > LARGE_FRAME || self.entry {
+            let sp = self.b.ins().get_stack_pointer(types::I64);
+            let out = self.rt("lir_deep", &[sp]);
+            let (stop, good) = (self.b.create_block(), self.b.create_block());
+            self.b.set_cold_block(stop);
+            self.b.ins().brif(out, stop, &[], good, &[]);
+            self.b.switch_to_block(stop);
+            self.stop(params[1], DEPTH, None);
+            self.b.switch_to_block(good);
+        }
         let looks = f.blocks.iter().flat_map(|b| &b.code).any(|i| {
             matches!(
                 i,
@@ -692,6 +733,7 @@ impl Code<'_, '_> {
                     | Inst::Store(..)
                     | Inst::Len(..)
                     | Inst::Get { .. }
+                    | Inst::Each { .. }
                     | Inst::Set { .. }
                     | Inst::Push(..)
                     | Inst::Virtual { .. }
@@ -821,8 +863,11 @@ impl Code<'_, '_> {
                 site,
             } => {
                 let v = self.get(*src);
-                let bad = self.unfit(v, *from, *to);
-                self.check(bad, *site, FIT, None);
+                // Widening an unsigned number always fits.
+                if from.signed || from.bits >= to.bits {
+                    let bad = self.unfit(v, *from, *to);
+                    self.check(bad, *site, FIT, None);
+                }
                 self.set(*dst, v);
             }
             Inst::Not(d, a) => {
@@ -966,23 +1011,22 @@ impl Code<'_, '_> {
             } => {
                 let (list, index) = (self.get(*list), self.get(*index));
                 let (data, _) = self.element(list, index, *site);
-                if *bytes {
-                    let (start, offset) = self.address(data, 1);
-                    let at = self.b.ins().iadd(start, index);
-                    let v = self
-                        .b
-                        .ins()
-                        .uload8(types::I64, MemFlags::trusted(), at, offset);
-                    self.set(dsts[0], v);
-                } else {
-                    let stride = self.int(dsts.len() as i64);
-                    let first = self.b.ins().imul(index, stride);
-                    let element = self.b.ins().iadd(data, first);
-                    for (word, d) in dsts.iter().enumerate() {
-                        let v = self.load(element, 1 + word as u32);
-                        self.set(*d, v);
-                    }
-                }
+                self.read_element(*bytes, dsts, data, index);
+            }
+            Inst::Each {
+                bytes,
+                dsts,
+                list,
+                index,
+            } => {
+                let (list, index) = (self.get(*list), self.get(*index));
+                let data = self.load(list, 2);
+                self.read_element(*bytes, dsts, data, index);
+            }
+            Inst::Step(at) => {
+                let now = self.get(*at);
+                let next = self.b.ins().iadd_imm(now, 1);
+                self.set(*at, next);
             }
             Inst::Set {
                 bytes,

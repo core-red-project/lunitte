@@ -2,9 +2,6 @@
 //! values, and the static type says how to hold it in the heap.
 
 use crate::heap::Heap;
-use lunitte_core::{
-    ByteCount, CapSet, DirEntry, HostAdapter, IoError, Offset, OpenMode, ResourceId, ResourceStat,
-};
 use lunitte_formats::Value;
 use lunitte_syntax::ast::{Expr, TypeExpr};
 
@@ -127,52 +124,5 @@ impl Wire {
                 len: Box::new(Expr::Int(len.unwrap_or(length))),
                 elem: Box::new(elem),
             })
-    }
-}
-
-/// The file from `base` on: offsets a `format` names are relative to where the
-/// cursor is.
-pub(crate) struct Region<'h> {
-    pub(crate) host: &'h mut dyn HostAdapter,
-    pub(crate) base: u64,
-}
-
-impl HostAdapter for Region<'_> {
-    fn open(&mut self, path: &str, _: OpenMode, _: &CapSet) -> Result<ResourceId, IoError> {
-        Err(IoError::PermissionDenied(path.to_owned()))
-    }
-
-    fn read_at(
-        &mut self,
-        id: ResourceId,
-        offset: Offset,
-        buf: &mut [u8],
-    ) -> Result<ByteCount, IoError> {
-        let at = self.base.saturating_add(offset.0);
-        self.host.read_at(id, Offset(at), buf)
-    }
-
-    fn write_all_at(&mut self, _: ResourceId, _: Offset, _: &[u8]) -> Result<(), IoError> {
-        Err(IoError::PermissionDenied("cursor".to_owned()))
-    }
-
-    fn flush(&mut self, _: ResourceId) -> Result<(), IoError> {
-        Ok(())
-    }
-
-    fn close(&mut self, _: ResourceId) -> Result<(), IoError> {
-        Ok(())
-    }
-
-    fn stat(&self, id: ResourceId) -> Result<ResourceStat, IoError> {
-        let stat = self.host.stat(id)?;
-        Ok(ResourceStat {
-            size: ByteCount(stat.size.0.saturating_sub(self.base)),
-            generation: stat.generation,
-        })
-    }
-
-    fn list_dir(&self, path: &str, _: &CapSet) -> Result<Vec<DirEntry>, IoError> {
-        Err(IoError::NotFound(path.to_owned()))
     }
 }

@@ -325,6 +325,16 @@ pub enum Inst {
     Bytes(Reg, u32),
     NewList(Reg, u32),
     Len(Reg, Reg),
+    /// The words of the element a `for` is at, whose index is below the
+    /// length: lists never get shorter.
+    Each {
+        bytes: bool,
+        dsts: Vec<Reg>,
+        list: Reg,
+        index: Reg,
+    },
+    /// Adds one to the index of a `for`, which the length bounds.
+    Step(Reg),
     /// The words of an element.
     Get {
         /// The list is a byte list.
@@ -386,6 +396,7 @@ impl Inst {
             | Self::Not(_, a)
             | Self::Load(_, a, _)
             | Self::Len(_, a)
+            | Self::Step(a)
             | Self::Clone(_, a)
             | Self::Assert(a, _)
             | Self::Present(a, ..)
@@ -414,7 +425,7 @@ impl Inst {
                 read(b);
                 read(c);
             }
-            Self::Get { list, index, .. } => {
+            Self::Get { list, index, .. } | Self::Each { list, index, .. } => {
                 read(list);
                 read(index);
             }
@@ -449,6 +460,7 @@ impl Inst {
             | Self::Bytes(d, _)
             | Self::NewList(d, _)
             | Self::Len(d, _)
+            | Self::Step(d)
             | Self::Clone(d, _)
             | Self::BytesEq(d, ..)
             | Self::RefGet(d, ..)
@@ -457,6 +469,7 @@ impl Inst {
             | Self::Virtual { dsts, .. }
             | Self::Native { dsts, .. }
             | Self::Get { dsts, .. }
+            | Self::Each { dsts, .. }
             | Self::Wide { dsts, .. } => dsts.clone(),
             _ => Vec::new(),
         }

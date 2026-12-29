@@ -13,6 +13,7 @@ use lunitte_ir::wide::WideOp;
 use lunitte_syntax::Item;
 use std::cell::RefCell;
 use std::io::Write as _;
+use std::sync::atomic::{AtomicI64, Ordering};
 
 /// Set to collect before every allocation, to find missing roots.
 const STRESS: &str = "LUNITTE_GC_STRESS";
@@ -235,6 +236,26 @@ export! {
 
     fn lir_unwind() {
         with(|s| s.raised = true);
+    }
+
+    /// Whether a frame at `sp` leaves the stack too little room. `main` calls
+    /// it first, which says where the stack starts.
+    fn lir_deep(sp: i64) -> i64 {
+        /// Under what the link asks for on macOS, and the usual limit elsewhere.
+        const ROOM: i64 = if cfg!(target_os = "macos") {
+            56 << 20
+        } else {
+            6 << 20
+        };
+        /// For the `defer`s of a stack that overflowed.
+        const SPARE: i64 = 1 << 20;
+        static BASE: AtomicI64 = AtomicI64::new(0);
+        let base = match BASE.compare_exchange(0, sp, Ordering::Relaxed, Ordering::Relaxed) {
+            Ok(_) => sp,
+            Err(first) => first,
+        };
+        let spare = with(|s| if s.trap.is_some() { SPARE } else { 0 });
+        i64::from(base - sp > ROOM + spare)
     }
 
     fn lir_trapped() -> i64 {

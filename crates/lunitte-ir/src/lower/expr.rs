@@ -225,36 +225,39 @@ impl<'p> Lower<'p> {
     /// An index or a size, which stops the program if it is negative.
     pub(super) fn position(&mut self, expr: &'p Expr) -> Result<Val> {
         let val = self.value_of(expr)?;
-        // shortcut: an `i128` or `u128` is cut to its low word; no list or file
-        // is that long, check the high word if one ever is used.
-        let Ty::Int(bits, true) = val.ty else {
+        let Ty::Int(bits, signed) = val.ty else {
             return Ok(val);
         };
-        if bits > 64 {
-            return Ok(val);
-        }
         let zero = self.constant(0);
-        let negative = self.reg(false);
-        self.emit(Inst::Cmp(
-            negative,
-            CmpOp::Lt,
-            IntTy::I64,
-            val.regs[0],
-            zero,
-        ));
+        let wrong = self.reg(false);
+        // A position is one word: a negative number is none, and nor is one of
+        // 128 bits that uses its high word.
+        let high = if bits > 64 {
+            self.emit(Inst::Cmp(wrong, CmpOp::Ne, IntTy::U64, val.regs[1], zero));
+            val.regs[1]
+        } else if signed {
+            self.emit(Inst::Cmp(wrong, CmpOp::Lt, IntTy::I64, val.regs[0], zero));
+            self.constant(u64::MAX)
+        } else {
+            return Ok(val);
+        };
         let (bad, good) = (self.block_new(), self.block_new());
-        self.end(Term::Branch(negative, bad, good));
+        self.end(Term::Branch(wrong, bad, good));
         self.goto(bad);
         let site = self.frame.site;
+        let signed = self.constant(u64::from(signed));
         self.emit(Inst::Native {
             dsts: Vec::new(),
             op: Native::BadPosition,
-            args: vec![val.regs[0]],
+            args: vec![val.regs[0], high, signed],
             site,
         });
         self.end(Term::Unreachable(site));
         self.goto(good);
-        Ok(val)
+        Ok(Val {
+            ty: val.ty,
+            regs: vec![val.regs[0]],
+        })
     }
 
     fn slice(
@@ -1241,15 +1244,15 @@ impl<'p> Lower<'p> {
         if let Ty::Ref(inner) = ty {
             ty = *inner;
         }
-        if matches!(ty, Ty::Bytes | Ty::List(_)) {
+        if matches!(ty, Ty::Bytes | Ty::Str | Ty::List(_)) {
             let list = self.value_of(target)?;
             return match (name, args) {
-                ("len", []) => {
+                ("len" | "count", []) => {
                     let out = self.result(U64, false);
                     self.emit(Inst::Len(out.regs[0], list.regs[0]));
                     Ok(out)
                 }
-                ("push", [value]) => {
+                ("push", [value]) if list.ty != Ty::Str => {
                     let val = self.owned(value)?;
                     if let Ty::List(item) = &list.ty {
                         self.same_record(item, &val.ty)?;

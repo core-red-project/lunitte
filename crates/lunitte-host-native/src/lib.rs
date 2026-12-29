@@ -52,6 +52,10 @@ impl HostAdapter for NativeHost {
             OpenMode::ReadWrite => OpenOptions::new().read(true).write(true).open(path),
         }
         .map_err(|e| map_io_err(path, &e))?;
+        // A directory opens like a file and then fails on every read.
+        if file.metadata().map_err(|e| map_io_err(path, &e))?.is_dir() {
+            return Err(IoError::Other(format!("`{path}` is a directory")));
+        }
 
         self.next_id = self.next_id.saturating_add(1);
         let id = ResourceId(self.next_id);
@@ -216,6 +220,15 @@ mod tests {
         assert_eq!(host.stat(id), Err(IoError::ClosedResource));
 
         let _ = fs::remove_file(&temp_path);
+    }
+
+    #[test]
+    fn a_directory_does_not_open_as_a_file() {
+        let path = std::env::temp_dir().to_string_lossy().into_owned();
+        let mut caps = CapSet::new();
+        caps.grant_read(&path);
+        let opened = NativeHost::new().open(&path, OpenMode::ReadOnly, &caps);
+        assert!(matches!(opened, Err(IoError::Other(_))), "{opened:?}");
     }
 
     #[cfg(unix)]

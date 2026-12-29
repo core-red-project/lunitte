@@ -44,7 +44,7 @@ Un codec es una `class` sin campos ni genéricos que implementa `Codec<T>`, con
 solo ve los bytes de su región, sin capacidades ni archivos, y debe consumirlos
 todos. Si devuelve un error o sobran bytes, la estructura del `format` no es
 válida; si cae en una trampa, el programa termina. Los codecs pueden leer otros
-codecs hasta 16 niveles.
+codecs hasta 64 niveles.
 
 ### 1.2 Tipos Dimensionales (`Offset`, `Length`, `ByteCount`)
 Para evitar errores de mezcla entre posiciones absolutas, tamaños de campos y conteos de bytes:

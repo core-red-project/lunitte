@@ -138,13 +138,29 @@ fn run_parse(path: &str) -> ExitCode {
 }
 
 fn run_check(path: &str) -> ExitCode {
-    match load_checked(path) {
-        Ok(_) => {
-            println!("ok: {path} passed type, capability, and format checks");
-            ExitCode::SUCCESS
-        }
-        Err(code) => code,
+    let loaded = match load(path) {
+        Ok(loaded) => loaded,
+        Err(code) => return code,
+    };
+    // What cannot be compiled is found now, not by `run`.
+    let main = loaded
+        .program
+        .items
+        .iter()
+        .zip(&loaded.program.modules)
+        .any(|(item, module)| matches!(item, Item::Fn(f) if f.name == "main" && module.is_empty()));
+    let lower = if main {
+        lunitte_ir::lower
+    } else {
+        lunitte_ir::lower_codecs
+    };
+    if let Err(err) = lower(&loaded.program, &loaded.facts) {
+        let place = locate(&loaded.target.entry, &err.module, err.span);
+        eprintln!("{place} error: {}", err.message);
+        return ExitCode::from(EXIT_ERROR);
     }
+    println!("ok: {path} passed type, capability, and format checks");
+    ExitCode::SUCCESS
 }
 
 /// `line:column` of a byte offset, both counted from 1.
@@ -180,11 +196,14 @@ fn format_sources(loaded: &Loaded) -> String {
 }
 
 fn run_program(path: &str, args: Vec<String>) -> ExitCode {
-    let (program, facts) = match load_checked(path) {
-        Ok(found) => found,
+    let loaded = match load(path) {
+        Ok(loaded) => loaded,
         Err(code) => return code,
     };
-    let program = match lunitte_ir::lower(&program, &facts) {
+    // Errors are placed in the file the program starts from, which `path` only
+    // names when it is not a directory.
+    let path = loaded.target.entry.as_str();
+    let program = match lunitte_ir::lower(&loaded.program, &loaded.facts) {
         Ok(program) => program,
         Err(err) => {
             let place = locate(path, &err.module, err.span);
@@ -193,7 +212,7 @@ fn run_program(path: &str, args: Vec<String>) -> ExitCode {
         }
     };
     let stdout = std::io::stdout();
-    let mut out = std::io::BufWriter::new(stdout.lock());
+    let mut out = std::io::BufWriter::new(Pipe(stdout.lock()));
     let files = lunitte_ir::files::Files::new(
         Box::new(NativeHost::new()),
         args,
@@ -227,6 +246,30 @@ fn run_program(path: &str, args: Vec<String>) -> ExitCode {
             eprintln!("{place} runtime error: {}", trap.message);
             ExitCode::from(EXIT_ERROR)
         }
+    }
+}
+
+/// Standard output that ends the process quietly when nothing reads it any
+/// more, as the signal does to a built program.
+struct Pipe<W>(W);
+
+impl<W: Write> Pipe<W> {
+    fn or_leave<T>(done: std::io::Result<T>) -> std::io::Result<T> {
+        if matches!(&done, Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe) {
+            // What a shell reports for a program the signal ended.
+            std::process::exit(141);
+        }
+        done
+    }
+}
+
+impl<W: Write> Write for Pipe<W> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        Self::or_leave(self.0.write(bytes))
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Self::or_leave(self.0.flush())
     }
 }
 
@@ -335,11 +378,6 @@ fn locate(path: &str, module: &str, span: Option<Span>) -> String {
     format!("{}:{place}", file.display())
 }
 
-/// Reads, parses, and statically checks a source file.
-fn load_checked(path: &str) -> Result<(Program, Facts), ExitCode> {
-    load(path).map(|l| (l.program, l.facts))
-}
-
 /// A file of a program.
 struct Source {
     module: Vec<String>,
@@ -441,8 +479,9 @@ fn link_executable(object: &Path, output: &Path) -> Result<(), String> {
     let mut command = std::process::Command::new(&linker);
     command.arg(object).arg(&library).arg("-o").arg(output);
     if cfg!(target_os = "macos") {
-        // shortcut: room for 10,000 compiled frames of about 6 KiB; Linux keeps
-        // the shell's limit, set it there if deep recursion crashes.
+        // shortcut: room for 10,000 compiled frames of about 6 KiB, and larger
+        // ones look at what is left (`lir_deep`). Linux keeps the shell's limit,
+        // set it there if deep recursion stops too early.
         command.args(["-Wl,-dead_strip", "-Wl,-stack_size,0x4000000"]);
     } else {
         command.args(["-Wl,--gc-sections", "-lgcc_s", "-lutil", "-lrt"]);
@@ -477,6 +516,23 @@ fn compile_object(loaded: &Loaded) -> Result<lunitte_native::Object, String> {
     lunitte_native::object(&program, &data.encode())
 }
 
+/// Writes the object to a new file: one that is already there, or a link put in
+/// its place, is never written through.
+fn write_object(bytes: &[u8]) -> Result<PathBuf, String> {
+    let unique = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let name = format!("lunitte_{}_{unique}.o", std::process::id());
+    let file = env::temp_dir().join(name);
+    fs::File::options()
+        .write(true)
+        .create_new(true)
+        .open(&file)
+        .and_then(|mut f| f.write_all(bytes))
+        .map_err(|e| format!("{}: {e}", file.display()))?;
+    Ok(file)
+}
+
 fn run_build(path: &str, output: Option<&str>) -> ExitCode {
     let loaded = match load(path) {
         Ok(loaded) => loaded,
@@ -502,8 +558,7 @@ fn run_build(path: &str, output: Option<&str>) -> ExitCode {
     }
     let object = compile_object(&loaded);
     let built = object.and_then(|object| {
-        let file = env::temp_dir().join(format!("lunitte_{}.o", std::process::id()));
-        fs::write(&file, &object.bytes).map_err(|e| format!("{}: {e}", file.display()))?;
+        let file = write_object(&object.bytes)?;
         let linked = link_executable(&file, &output);
         let _ = fs::remove_file(&file);
         linked
@@ -521,8 +576,8 @@ fn run_build(path: &str, output: Option<&str>) -> ExitCode {
 }
 
 fn run_inspect(spec_path: &str, format_name: &str, target_path: &str) -> ExitCode {
-    let (program, facts) = match load_checked(spec_path) {
-        Ok(loaded) => loaded,
+    let (program, facts) = match load(spec_path) {
+        Ok(loaded) => (loaded.program, loaded.facts),
         Err(code) => return code,
     };
     let lowered = match lunitte_ir::lower_codecs(&program, &facts) {
