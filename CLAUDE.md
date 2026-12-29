@@ -21,7 +21,7 @@ Cargo workspace (`edition = "2024"`, `rust-version = "1.93"`, `unsafe_code = "fo
 - `examples/`: Programs that must pass `lunitte check`; `audit_pngs`, `list_zip` and `patch_header` also run.
 - `formats/`: Bundled `.lun` format declarations (PNG, ZIP, ELF64).
 - `spec/`: Language, binary model, and runtime specifications.
-- `docs/ROADMAP.md`: MVP phases and acceptance criteria.
+- `docs/ROADMAP.md`: stages up to v1.0 and MVP acceptance criteria.
 
 ## Commands
 

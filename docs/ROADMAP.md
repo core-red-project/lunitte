@@ -1,22 +1,75 @@
 # Roadmap
 
 Goal: a viable, fast, low-level language with files as first-class citizens.
-The MVP is all of the phases below, tooling included.
+The MVP is the whole of the Foundation stage, tooling included.
 
-| Phase | Scope | State |
-|---|---|---|
-| 0 | Git, README, exit codes, unsupported constructs fail loudly | Done |
-| 1 | Complete format engine, validated on PNG, ZIP, ELF | Done |
-| 2 | Type system and `format` design: [language](../spec/LANGUAGE_SPEC.md) §6–7, [binary model](../spec/BINARY_MODEL.md) §5–6, [runtime](../spec/RUNTIME_SPEC.md) §5 | Done |
-| 3 | `lunitte run`: VM over a typed IR, garbage collector, diagnostics with line and column | Done |
-| 4 | `format` writing and editing, through a temporary file plus rename | |
-| 5 | Formatter | |
-| 6 | Language server | |
-| 7 | WASM host | |
-| 8 | Package system | |
-| 9 | `lunitte build`: the whole program as machine code, through Cranelift | Done |
+Binary parsing is one part of Lunitte. Its architecture is designed to address
+file format engineering, digital forensics, archive processing, asset pipelines,
+metadata extraction and developer tooling. The stages say in what order; only
+what is marked done exists today.
 
-Formatter and language server come after the syntax of phase 2 settles.
+## 1. Foundation — v0.x
+
+The current MVP.
+
+| Scope | State |
+|---|---|
+| Compiler and interpreter: `lunitte build` through Cranelift, `lunitte run` on a VM over a typed IR with a garbage collector | Done |
+| Static type checking, with diagnostics that give line and column | Done |
+| Format registry and binary layouts, validated on PNG, ZIP and ELF | Done |
+| `format` design: [language](../spec/LANGUAGE_SPEC.md) §6–7, [binary model](../spec/BINARY_MODEL.md) §5–6, [runtime](../spec/RUNTIME_SPEC.md) §5 | Done |
+| File I/O, streams and cursors | Done |
+| First bundled formats | Done |
+| Security model: capabilities, bounded input, no `unsafe` blocks | Done |
+| Formatter | |
+| Language server | |
+| WASM host | |
+| Package system | |
+
+## 2. File Intelligence — v0.2–0.3
+
+- MIME and signature detection (`sig` identifies the bundled formats today; there
+  are no MIME types).
+- Advanced metadata extraction.
+- Structured binary inspection.
+- Format validation.
+- Archive inspection.
+- Resource budgets (today the limits are fixed).
+
+## 3. File Engineering — v0.4–0.5
+
+- Format serialization, through a temporary file plus rename, rejecting a
+  `format` that cannot be written back.
+- Binary mutation.
+- Format conversion primitives.
+- Memory mapping.
+- Advanced filesystem operations.
+- Safe archive extraction.
+
+## 4. Ecosystem Integration — v0.6–0.7
+
+- Stable native interoperability API.
+- Embeddable runtime.
+- C ABI or an equivalent interface.
+- Python bindings.
+- C++ interoperability.
+- Integration with Colossal Conversor.
+
+## 5. Advanced Processing — v0.8–0.9
+
+- Digital forensics capabilities.
+- Advanced media container inspection.
+- Asset pipeline tooling.
+- Advanced integrity verification.
+- Developer tooling ecosystem.
+
+## 6. Stable — v1.0
+
+- Stable language specification.
+- Runtime compatibility guarantees.
+- Cross-platform verification.
+- Security testing.
+- Stable format registry.
 
 ## MVP acceptance
 
@@ -47,10 +100,9 @@ Formatter and language server come after the syntax of phase 2 settles.
   checks for a trap, and each `try` inside a `defer` repeats the ones left.
 - A user codec has no time or memory limit of its own, and `inspect` runs the
   codecs of the spec it is given. They cannot touch files.
-- `Codec::encode` is checked but not called until phase 4.
+- `Codec::encode` is checked but not called until format serialization.
 - One decompressed ZIP entry is cached: reading two in turns repeats the work.
-- Phase 4: rejecting a `format` that cannot be written back.
-- Phase 8: packages. `lunitte.toml` names a project and its entry file; there are
-  no dependencies yet.
+- Packages: `lunitte.toml` names a project and its entry file; there are no
+  dependencies yet.
 - `inspect` memory grows with the number of parsed items (every value is retained): a
   1 GB PNG peaks near 13 MB with 64 KiB chunks and 69 MB with 8 KiB chunks.
