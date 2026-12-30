@@ -1,8 +1,8 @@
 //! Calls: functions, methods and the runtime's own.
 
-use super::{Lower, Result, Subst, Ty, U64, Val, error_names, without_meta};
+use super::{BYTE, Lower, Result, Subst, Ty, U64, Val, error_names, without_meta};
 use crate::decode::Wire;
-use crate::ir::{BinOp, Inst, IntTy, Native};
+use crate::ir::{BinOp, CmpOp, Inst, IntTy, Native, Scan};
 use lunitte_syntax::ast::{Expr, FnDecl, Receiver, TypeExpr};
 use lunitte_typecheck::Reflect;
 use std::collections::BTreeSet;
@@ -371,6 +371,59 @@ impl<'p> Lower<'p> {
         }
     }
 
+    /// `sum`, `count` and `find` of a list of integers.
+    fn scan(&mut self, list: &Val, name: &str, args: &'p [Expr]) -> Result<Val> {
+        let item = match &list.ty {
+            Ty::Bytes => BYTE,
+            Ty::List(item) => (**item).clone(),
+            _ => return Err(self.unsupported(&format!("`{name}` of this"))),
+        };
+        let Ty::Int(..=64, signed) = item else {
+            return Err(self.unsupported(&format!("`{name}` of a list of this")));
+        };
+        let value = match args {
+            [value] => self.value_of(value)?.regs[0],
+            _ => self.constant(0),
+        };
+        let (op, ty) = match name {
+            "sum" => {
+                let op = if signed { Scan::SignedSum } else { Scan::Sum };
+                (op, Ty::Int(64, signed))
+            }
+            "count" => (Scan::Count, U64),
+            _ => (Scan::Find, U64),
+        };
+        let out = self.result(ty, false);
+        let site = self.frame.site;
+        self.emit(Inst::Scan {
+            dst: out.regs[0],
+            op,
+            list: list.regs[0],
+            value,
+            site,
+        });
+        if op != Scan::Find {
+            return Ok(out);
+        }
+        // `None` when the answer is no position, with 0 in both words.
+        let none = self.constant(u64::MAX);
+        let found = self.reg(false);
+        self.emit(Inst::Cmp(found, CmpOp::Ne, IntTy::U64, out.regs[0], none));
+        let at = self.reg(false);
+        self.emit(Inst::Bin(
+            at,
+            BinOp::Mul,
+            IntTy::U64,
+            out.regs[0],
+            found,
+            site,
+        ));
+        Ok(Val {
+            ty: Ty::Option(Box::new(U64)),
+            regs: vec![found, at],
+        })
+    }
+
     pub(super) fn method_call(
         &mut self,
         whole: &'p Expr,
@@ -404,6 +457,7 @@ impl<'p> Lower<'p> {
                     self.emit(Inst::Len(out.regs[0], list.regs[0]));
                     Ok(out)
                 }
+                ("sum" | "count" | "find", _) if list.ty != Ty::Str => self.scan(&list, name, args),
                 ("push", [value]) if list.ty != Ty::Str => {
                     let val = self.owned(value)?;
                     if let Ty::List(item) = &list.ty {

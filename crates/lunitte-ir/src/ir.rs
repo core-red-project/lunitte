@@ -69,6 +69,41 @@ impl IntTy {
     }
 }
 
+/// What `Inst::Scan` finds out about a list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scan {
+    /// The sum as a `u64`; it has none when it does not fit.
+    Sum,
+    /// The sum as an `i64`.
+    SignedSum,
+    /// How many elements are the value.
+    Count,
+    /// The first position of the value, `u64::MAX` when it is not there.
+    Find,
+}
+
+impl Scan {
+    #[must_use]
+    pub fn number(self) -> u64 {
+        match self {
+            Self::Sum => 0,
+            Self::SignedSum => 1,
+            Self::Count => 2,
+            Self::Find => 3,
+        }
+    }
+
+    #[must_use]
+    pub fn numbered(n: u64) -> Self {
+        match n {
+            0 => Self::Sum,
+            1 => Self::SignedSum,
+            2 => Self::Count,
+            _ => Self::Find,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BinOp {
     Add,
@@ -375,6 +410,15 @@ pub enum Inst {
     Clone(Reg, Reg),
     /// Whether two byte strings hold the same bytes.
     BytesEq(Reg, Reg, Reg),
+    /// Goes through a list of integers: `sum`, or how often or where `value`
+    /// is in it. It allocates nothing.
+    Scan {
+        dst: Reg,
+        op: Scan,
+        list: Reg,
+        value: Reg,
+        site: u32,
+    },
     Emit(u32, Vec<Reg>),
     Wide {
         dsts: Vec<Reg>,
@@ -444,6 +488,10 @@ impl Inst {
                 read(c);
             }
             Self::Open(_, list) => read(list),
+            Self::Scan { list, value, .. } => {
+                read(list);
+                read(value);
+            }
             Self::Byte { start, index, .. } => {
                 read(start);
                 read(index);
@@ -488,6 +536,7 @@ impl Inst {
             | Self::Step(d)
             | Self::Clone(d, _)
             | Self::BytesEq(d, ..)
+            | Self::Scan { dst: d, .. }
             | Self::RefGet(d, ..)
             | Self::Compare { dst: d, .. } => vec![*d],
             Self::Call { dsts, .. }

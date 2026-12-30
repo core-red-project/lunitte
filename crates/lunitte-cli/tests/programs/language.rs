@@ -917,3 +917,34 @@ fn main() {
 ",
     );
 }
+
+#[test]
+fn sum_count_and_find_go_through_a_list_of_integers() {
+    let (out, err, code) = agrees(
+        "scan",
+        r#"
+fn show(b: []u8) { emit (b.sum(), b.count(7), b.find(7), b.find(9)); }
+fn main() {
+    let mut b = b"";
+    show(b);
+    for i in 0..11 { b.push((i % 8) as u8); }
+    show(b);
+    b.push(9);
+    show(b);
+    // The unused end of the last word holds zeros, which are not in the list.
+    emit (b.count(0), b"a".count(0), b"a".find(0), b.find(0));
+    let signed: []i32 = [5, -7, -7, 0 - 1];
+    emit (signed.sum(), signed.count(-7), signed.find(-1), signed.find(2));
+    let empty: []u16 = [];
+    emit (empty.sum(), empty.count(0), empty.find(0));
+    let wide: []u64 = [18446744073709551615, 0];
+    emit (wide.sum(), wide.find(18446744073709551615), wide.find(1) == None);
+    match b.find(3) { Some(at) -> { emit b[at]; }, None -> { emit "absent"; }, }
+    let over: []u64 = [18446744073709551615, 1];
+    emit over.sum();
+}
+"#,
+    );
+    assert_eq!(code, Some(2), "{out}{err}");
+    assert!(err.contains("arithmetic overflow"), "{err}");
+}

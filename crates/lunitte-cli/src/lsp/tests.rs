@@ -106,7 +106,10 @@ fn after_a_dot_only_the_members_of_that_type_are_offered() {
     for line in ["a.|", "a.wi|", "emit a.|", "f(a.|", "let y = a.|"] {
         assert_eq!(offered(line), ["grow", "wide"], "{line}");
     }
-    assert_eq!(offered("l.|"), ["count", "encode", "len", "push"]);
+    assert_eq!(
+        offered("l.|"),
+        ["count", "encode", "find", "len", "push", "sum"]
+    );
     // Broken after the cursor, in this function or in another one.
     for line in [
         "a.|\n    let = ;",

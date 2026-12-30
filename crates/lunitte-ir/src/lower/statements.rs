@@ -546,6 +546,7 @@ impl<'p> Lower<'p> {
                     | Inst::Byte { .. }
                     | Inst::Step(..)
                     | Inst::BytesEq(..)
+                    | Inst::Scan { .. }
                     | Inst::Assert(..)
                     | Inst::Present(..)
             )

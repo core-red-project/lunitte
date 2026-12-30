@@ -1,0 +1,10 @@
+("(0, 0, None, None)
+(31, 1, Some(7), None)
+(40, 1, Some(7), Some(11))
+(2, 0, None, Some(0))
+(-10, 2, Some(3), None)
+(0, 0, None)
+(18446744073709551615, Some(0), true)
+3
+", "p.lun:20:5: runtime error: arithmetic overflow
+", Some(2))

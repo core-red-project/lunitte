@@ -4,6 +4,7 @@
 //! can exhaust the stack. Compiled code reads the array directly.
 
 mod collect;
+mod scan;
 mod show;
 use crate::ir::{CmpOp, IntTy};
 use std::cmp::Ordering;

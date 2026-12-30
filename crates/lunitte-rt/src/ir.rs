@@ -8,7 +8,7 @@ use lunitte_host_native::NativeHost;
 use lunitte_ir::blob::Data;
 use lunitte_ir::files::{Files, Outcome};
 use lunitte_ir::heap::Heap;
-use lunitte_ir::ir::{CmpOp, Native};
+use lunitte_ir::ir::{CmpOp, Native, Scan};
 use lunitte_ir::limits::{Limits, MEMORY_EXCEEDED, MEMORY_VARIABLE, TIME_EXCEEDED, TIME_VARIABLE};
 use lunitte_ir::wide::WideOp;
 use lunitte_syntax::Item;
@@ -57,6 +57,8 @@ struct State {
     /// the first `cells[TOP]`.
     roots: Vec<u64>,
     words: Vec<u64>,
+    /// Whether the last `lir_scan` had a sum that did not fit.
+    overflowed: bool,
     out: std::io::BufWriter<std::io::Stdout>,
     /// The first trap, while the `defer`s run.
     trap: Option<String>,
@@ -199,6 +201,7 @@ export! {
             cells: Box::new([0; CELLS]),
             roots: vec![0; 1 << 12],
             words: Vec::new(),
+            overflowed: false,
             out: std::io::BufWriter::with_capacity(buffer, std::io::stdout()),
             trap: None,
             files,
@@ -276,6 +279,20 @@ export! {
 
     fn lir_bytes_eq(a: i64, b: i64) -> i64 {
         with(|s| i64::from(s.heap.same_bytes(a.cast_unsigned(), b.cast_unsigned())))
+    }
+
+    /// `Inst::Scan`. A sum that does not fit is told by `lir_overflowed`.
+    fn lir_scan(op: i64, list: i64, value: i64) -> i64 {
+        with(|s| {
+            let op = Scan::numbered(op.cast_unsigned());
+            let found = s.heap.scan(op, list.cast_unsigned(), value.cast_unsigned());
+            s.overflowed = found.is_none();
+            found.unwrap_or(0).cast_signed()
+        })
+    }
+
+    fn lir_overflowed() -> i64 {
+        with(|s| i64::from(s.overflowed))
     }
 
     /// One word of what the next `lir_emit` shows.

@@ -30,6 +30,19 @@ pub enum Type {
     Unknown,
 }
 
+impl Type {
+    /// The element of a list that `sum`, `count` and `find` take: an integer
+    /// of at most 64 bits.
+    #[must_use]
+    pub fn scanned(&self) -> Option<&Self> {
+        let (Self::Slice(item) | Self::Array(item)) = self else {
+            return None;
+        };
+        let narrow = !matches!(**item, Self::Int(Some("u128" | "i128")));
+        (matches!(**item, Self::Int(_)) && narrow).then_some(item)
+    }
+}
+
 pub const INTS: [&str; 14] = [
     "u8",
     "u16",
@@ -446,6 +459,9 @@ impl Table {
                 } else {
                     "encode"
                 });
+                if ty.scanned().is_some() {
+                    names.extend(["sum", "find"]);
+                }
                 out.extend(names.into_iter().map(|n| (n.to_owned(), member(true, ""))));
             }
             Type::Int(_) | Type::Float(_) => {

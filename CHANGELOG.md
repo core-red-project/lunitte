@@ -14,6 +14,11 @@ yet is listed in [the roadmap](docs/ROADMAP.md).
 
 ### Added
 
+#### Lists
+
+- `sum()`, `count(value)` and `find(value)` on lists of integers and bytes,
+  done by the runtime at native speed with both `run` and `build`.
+
 #### Binary formats
 
 - `format` declarations with `sig`, `layout` and `meta`: sizes read from the

@@ -268,6 +268,7 @@ Ranges that together cover an entire integer type of up to 64 bits are sufficien
 * Assigning to a `&mut` reference of an integer, float, `bool`, `str`, or `[]u8` writes through to the referent: with `p: &mut u32`, `p = 7;` updates the original. Assigning `&mut x` rebinds it to point elsewhere.
 * `&mut data[i]` on `[]u8` refers to that byte.
 * `list.push(value)` appends to a mutable `[]T` or `[]u8`.
+* A list of integers of at most 64 bits, `[]u8` included, answers `sum()` (a `u64`, or an `i64` for signed elements; a sum that does not fit stops the program, as `+` does), `count(value)` (how many elements are `value`, a `usize`) and `find(value)` (the position of the first one, a `usize?`). `count()` with no argument is `len()`.
 
 ### 6.7 Byte Order in Code
 * Code types do not carry byte order (`u16`). Only `format` types and `cursor.read::<u16be>()` / `peek` carry endianness.

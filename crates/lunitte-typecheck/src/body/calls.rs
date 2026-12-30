@@ -431,6 +431,24 @@ impl Body<'_> {
                 _ => {}
             }
         }
+        if let Some(item) = plain.scanned() {
+            let item = settle(item.clone());
+            match (method, args) {
+                ("sum", []) => {
+                    let signed = matches!(item, Type::Int(Some(n)) if n.starts_with('i'));
+                    return Type::Int(Some(if signed { "i64" } else { "u64" }));
+                }
+                ("count", [value]) => {
+                    self.expect(value, &item);
+                    return Type::Int(Some("usize"));
+                }
+                ("find", [value]) => {
+                    self.expect(value, &item);
+                    return Type::Optional(Box::new(Type::Int(Some("usize"))));
+                }
+                _ => {}
+            }
+        }
         let found = match &plain {
             Type::Param(p) => self
                 .generics

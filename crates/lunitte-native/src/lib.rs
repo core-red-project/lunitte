@@ -45,7 +45,7 @@ const FIT_ROOTS: i32 = 4;
 /// The stack of the thread the program runs on.
 const STACK: i64 = 64 << 20;
 
-const RUNTIME: [(&str, usize, bool); 34] = [
+const RUNTIME: [(&str, usize, bool); 36] = [
     ("lir_data", 2, false),
     ("lir_start", 0, true),
     ("lir_deep", 1, true),
@@ -61,6 +61,8 @@ const RUNTIME: [(&str, usize, bool); 34] = [
     ("lir_clone_needs", 1, true),
     ("lir_clone", 1, true),
     ("lir_bytes_eq", 2, true),
+    ("lir_scan", 3, true),
+    ("lir_overflowed", 0, true),
     ("lir_word", 1, false),
     ("lir_emit", 1, false),
     ("lir_trap", 3, false),
@@ -484,6 +486,7 @@ impl Code<'_, '_> {
                     | Inst::Open(..)
                     | Inst::Set { .. }
                     | Inst::Push(..)
+                    | Inst::Scan { .. }
                     | Inst::Virtual { .. }
             )
         });

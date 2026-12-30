@@ -12,7 +12,16 @@ use std::sync::OnceLock;
 type Outcome = (String, String, Option<i32>);
 
 fn outcome(command: &mut Command) -> Outcome {
-    let out = command.output().unwrap_or_else(|e| panic!("{e}"));
+    // Linux refuses to run a file just written while a process another test is
+    // starting still has it open: it is over in an instant.
+    let out = loop {
+        match command.output() {
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                std::thread::yield_now();
+            }
+            other => break other.unwrap_or_else(|e| panic!("{e}")),
+        }
+    };
     (
         String::from_utf8_lossy(&out.stdout).into_owned(),
         String::from_utf8_lossy(&out.stderr).into_owned(),

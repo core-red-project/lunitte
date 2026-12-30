@@ -2,8 +2,9 @@
 
 use super::{
     ASSERT, BTreeSet, COUNT_SHIFT, CmpOp, Code, FIT, Inst, InstBuilder, IntCC, MISSING, MemFlags,
-    Native, Reg, Switch, Value, types,
+    Native, OVERFLOW, Reg, Switch, Value, types,
 };
+use lunitte_ir::ir::Scan;
 
 impl Code<'_, '_> {
     /// Runs a file operation, makes room, and takes its results.
@@ -317,6 +318,22 @@ impl Code<'_, '_> {
                 let (x, y) = (self.get(*a), self.get(*b));
                 let v = self.rt("lir_bytes_eq", &[x, y]);
                 self.set(*d, v);
+            }
+            Inst::Scan {
+                dst,
+                op,
+                list,
+                value,
+                site,
+            } => {
+                let (list, value) = (self.get(*list), self.get(*value));
+                let code = self.int(op.number().cast_signed());
+                let found = self.rt("lir_scan", &[code, list, value]);
+                if matches!(op, Scan::Sum | Scan::SignedSum) {
+                    let bad = self.rt("lir_overflowed", &[]);
+                    self.check(bad, *site, OVERFLOW, None);
+                }
+                self.set(*dst, found);
             }
             Inst::Emit(shape, regs) => {
                 for r in regs {

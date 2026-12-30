@@ -545,6 +545,18 @@ impl<'a> Vm<'a> {
             Inst::BytesEq(dst, a, b) => {
                 reg!(dst) = u64::from(self.heap.same_bytes(reg!(a), reg!(b)));
             }
+            Inst::Scan {
+                dst,
+                op,
+                list,
+                value,
+                site,
+            } => {
+                reg!(dst) = self
+                    .heap
+                    .scan(*op, reg!(list), reg!(value))
+                    .ok_or_else(|| trap("arithmetic overflow", site))?;
+            }
             Inst::Emit(shape, regs) => {
                 let words: Vec<u64> = regs.iter().map(|r| reg!(r)).collect();
                 let text = self.heap.show(&self.program.shapes, *shape, &words);
