@@ -1221,3 +1221,51 @@ fn a_built_program_with_large_frames_stops_cleanly() {
     assert_eq!(status, Some(2), "{err}");
     assert!(err.contains("stack overflow"), "{err}");
 }
+
+#[test]
+fn what_ships_is_formatted() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let said = outcome(&mut lunitte(
+        &root,
+        &["fmt", "--check", "examples", "formats"],
+    ));
+    assert_eq!(said, (String::new(), String::new(), Some(0)));
+}
+
+/// A dependency's `use` is relative to it, in `check`, `run` and `build`.
+#[test]
+fn packages_build_and_run() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("packages");
+    let write = |file: &str, text: &str| {
+        let file = dir.join(file);
+        std::fs::create_dir_all(file.parent().unwrap_or(&dir)).unwrap_or_else(|e| panic!("{e}"));
+        std::fs::write(file, text).unwrap_or_else(|e| panic!("{e}"));
+    };
+    write(
+        "app/lunitte.toml",
+        "[project]\nentry = \"main.lun\"\n[dependencies]\nshapes = { path = \"../shapes\" }\n",
+    );
+    write(
+        "app/main.lun",
+        "use shapes::area;\nuse shapes::square::Square;\nfn main() { emit area(Square { side: 3 }); }\n",
+    );
+    write("shapes/lunitte.toml", "");
+    write(
+        "shapes/main.lun",
+        "use square::Square;\npub fn area(s: Square) -> u64 { return s.side * s.side; }\n",
+    );
+    write("shapes/square.lun", "pub struct Square { pub side: u64 }\n");
+    let app = dir.join("app");
+    let said = outcome(&mut lunitte(&app, &["run", "."]));
+    assert_eq!(said, ("9\n".to_owned(), String::new(), Some(0)));
+    let built =
+        outcome(lunitte(&app, &["build", ".", "-o", "p"]).env("LUNITTE_RT", runtime_library()));
+    assert_eq!(built.2, Some(0), "{}{}", built.0, built.1);
+    assert_eq!(outcome(&mut Command::new(app.join("p"))), said);
+    write(
+        "shapes/square.lun",
+        "pub struct Square { pub side: nope }\n",
+    );
+    let wrong = outcome(&mut lunitte(&app, &["check", "main.lun"]));
+    assert!(wrong.1.contains("square.lun:1:"), "{}", wrong.1);
+}

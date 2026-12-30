@@ -64,6 +64,25 @@ pub fn link(
     root_name: &[String],
     read: &mut Reader<'_>,
 ) -> Result<Program, LinkError> {
+    link_packages(root, root_name, read, &|_, path| Ok(path.to_vec()))
+}
+
+/// The program-wide path of a `use`, given the module it is written in (empty
+/// for the root file) and the path as written.
+pub type Qualifier<'a> = dyn Fn(&[String], &[String]) -> Result<Vec<String>, String> + 'a;
+
+/// [`link`] for a program of several packages, whose `use` paths are relative to
+/// the package they are written in.
+///
+/// # Errors
+///
+/// As [`link`], and what `qualify` rejects.
+pub fn link_packages(
+    root: Program,
+    root_name: &[String],
+    read: &mut Reader<'_>,
+    qualify: &Qualifier<'_>,
+) -> Result<Program, LinkError> {
     let mut loaded = BTreeMap::from([(root_name.to_vec(), 0)]);
     let mut modules = vec![Module {
         label: String::new(),
@@ -79,6 +98,13 @@ pub fn link(
                 message,
             };
             let here = modules[from].label.clone();
+            let written = path.join("::");
+            let segments: Vec<String> = here
+                .split("::")
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .collect();
+            let path = qualify(&segments, &path).map_err(|e| fail(&here, Some(span), e))?;
             let (last, parent) = path.split_last().unwrap_or((&path[0], &[]));
             let mut found = None;
             for (candidate, name) in [(parent, Some(last.clone())), (&path[..], None)] {
@@ -105,7 +131,7 @@ pub fn link(
                 break;
             }
             let Some((of, name)) = found else {
-                let message = format!("there is no module for `use {}`", path.join("::"));
+                let message = format!("there is no module for `use {written}`");
                 return Err(fail(&here, Some(span), message));
             };
             let alias = alias.unwrap_or_else(|| name.clone().unwrap_or_else(|| last.clone()));

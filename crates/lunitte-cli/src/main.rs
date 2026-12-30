@@ -1,5 +1,10 @@
 //! Command-line entry point for the Lunitte language toolchain.
 
+#[cfg_attr(target_arch = "wasm32", path = "build_wasm.rs")]
+mod build;
+mod lsp;
+mod packages;
+
 use lunitte_binary::BinarySession;
 use lunitte_core::{CapSet, HostAdapter, OpenMode};
 use lunitte_formats::{FormatRegistry, Value, inspect_with, quad_to_f64};
@@ -7,9 +12,10 @@ use lunitte_host_native::NativeHost;
 use lunitte_ir::codecs::UserCodecs;
 use lunitte_syntax::{Item, Program, Span};
 use lunitte_typecheck::Facts;
+use packages::{MANIFEST, Manifest, Mode, Project};
 use std::env;
 use std::fs;
-use std::io::Write;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -46,6 +52,17 @@ fn main() -> ExitCode {
             };
             run_parse(&path)
         }
+        "lsp" => lsp::run(),
+        "fetch" => run_fetch(args.next(), Mode::Fetch),
+        "update" => run_fetch(args.next(), Mode::Update),
+        "fmt" => {
+            let (flags, paths): (Vec<_>, Vec<_>) = args.partition(|a| a.starts_with('-'));
+            if paths.is_empty() || flags.iter().any(|f| f != "--check") {
+                eprintln!("error: usage: lunitte fmt <file|directory>... [--check]");
+                return ExitCode::from(EXIT_ERROR);
+            }
+            run_fmt(&paths, !flags.is_empty())
+        }
         "check" => {
             let Some(path) = args.next() else {
                 eprintln!("error: missing <file> argument");
@@ -61,8 +78,8 @@ fn main() -> ExitCode {
                 .collect::<Vec<_>>()
                 .as_slice()
             {
-                [path] => run_build(path, None),
-                [path, "-o", output] | ["-o", output, path] => run_build(path, Some(output)),
+                [path] => build::run_build(path, None),
+                [path, "-o", output] | ["-o", output, path] => build::run_build(path, Some(output)),
                 _ => {
                     eprintln!("error: usage: lunitte build <file|directory> [-o <output>]");
                     ExitCode::from(EXIT_ERROR)
@@ -111,6 +128,101 @@ fn run_lex(path: &str) -> ExitCode {
     }
 }
 
+/// The `.lun` files under `path`, or `path` itself. Links are not followed, and
+/// build output and hidden directories are skipped.
+fn sources(path: &Path, found: &mut Vec<PathBuf>) -> io::Result<()> {
+    if !fs::metadata(path)?.is_dir() {
+        found.push(path.to_path_buf());
+        return Ok(());
+    }
+    let mut entries = fs::read_dir(path)?.collect::<io::Result<Vec<_>>>()?;
+    entries.sort_by_key(fs::DirEntry::file_name);
+    for entry in entries {
+        let name = entry.file_name();
+        let kind = entry.file_type()?;
+        if kind.is_dir() && name != "target" && !name.to_string_lossy().starts_with('.') {
+            sources(&entry.path(), found)?;
+        } else if kind.is_file() && Path::new(&name).extension().is_some_and(|e| e == "lun") {
+            found.push(entry.path());
+        }
+    }
+    Ok(())
+}
+
+/// Formats one file in place, and says whether it was not formatted already.
+/// `check` leaves it as it is.
+fn format_file(path: &Path, check: bool) -> Result<bool, String> {
+    let source = fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let tokens = lunitte_syntax::lex(&source).map_err(|e| e.to_string())?;
+    // A program that does not parse is left alone.
+    lunitte_syntax::parse(&tokens).map_err(|e| e.to_string())?;
+    let formatted = lunitte_syntax::format(&source).map_err(|e| e.to_string())?;
+    if formatted == source {
+        return Ok(false);
+    }
+    if !check {
+        // Through a second file, so the source is never half written.
+        let temporary = path.with_extension("lun.tmp");
+        let written = fs::copy(path, &temporary)
+            .and_then(|_| fs::write(&temporary, formatted))
+            .and_then(|()| fs::rename(&temporary, path));
+        written.map_err(|e| e.to_string())?;
+    }
+    Ok(true)
+}
+
+fn run_fmt(paths: &[String], check: bool) -> ExitCode {
+    let mut files = Vec::new();
+    for path in paths {
+        if let Err(err) = sources(Path::new(path), &mut files) {
+            eprintln!("error: {path}: {err}");
+            return ExitCode::from(EXIT_ERROR);
+        }
+    }
+    let (mut unformatted, mut failed) = (false, false);
+    for file in files {
+        match format_file(&file, check) {
+            Ok(changed) => {
+                if changed {
+                    println!("{}", file.display());
+                    unformatted = true;
+                }
+            }
+            Err(err) => {
+                eprintln!("error: {}: {err}", file.display());
+                failed = true;
+            }
+        }
+    }
+    if failed {
+        ExitCode::from(EXIT_ERROR)
+    } else {
+        ExitCode::from(u8::from(check && unformatted))
+    }
+}
+
+/// Downloads the dependencies of the project `path` is in.
+fn run_fetch(path: Option<String>, mode: Mode) -> ExitCode {
+    let path = path.unwrap_or_else(|| ".".to_owned());
+    let fetched = std::path::absolute(&path)
+        .map_err(|e| format!("{path}: {e}"))
+        .and_then(|from| {
+            let root = from.ancestors().find(|dir| dir.join(MANIFEST).is_file());
+            let root = root.ok_or_else(|| format!("{path}: there is no {MANIFEST} here"))?;
+            Project::open(root, mode)
+        });
+    match fetched {
+        Ok(_) => {
+            println!("ok: dependencies are ready");
+            ExitCode::SUCCESS
+        }
+        Err(message) => {
+            eprintln!("error: {message}");
+            ExitCode::from(EXIT_ERROR)
+        }
+    }
+}
+
 fn run_parse(path: &str) -> ExitCode {
     let Ok(source) = fs::read_to_string(path) else {
         eprintln!("error: could not read `{path}`");
@@ -142,21 +254,9 @@ fn run_check(path: &str) -> ExitCode {
         Ok(loaded) => loaded,
         Err(code) => return code,
     };
-    // What cannot be compiled is found now, not by `run`.
-    let main = loaded
-        .program
-        .items
-        .iter()
-        .zip(&loaded.program.modules)
-        .any(|(item, module)| matches!(item, Item::Fn(f) if f.name == "main" && module.is_empty()));
-    let lower = if main {
-        lunitte_ir::lower
-    } else {
-        lunitte_ir::lower_codecs
-    };
-    if let Err(err) = lower(&loaded.program, &loaded.facts) {
-        let place = locate(&loaded.target.entry, &err.module, err.span);
-        eprintln!("{place} error: {}", err.message);
+    if let Err(p) = lowers(&loaded.program, &loaded.facts) {
+        let place = locate(&loaded.target.entry, &p.module, p.span);
+        eprintln!("{place} {}: {}", p.label, p.message);
         return ExitCode::from(EXIT_ERROR);
     }
     println!("ok: {path} passed type, capability, and format checks");
@@ -173,26 +273,6 @@ fn position(source: &str, offset: usize) -> String {
         .map_or(0, |i| i + 1);
     let column = String::from_utf8_lossy(&before[start..]).chars().count() + 1;
     format!("{line}:{column}")
-}
-
-/// The text of every `format`: the only source a built program carries.
-fn format_sources(loaded: &Loaded) -> String {
-    let program = &loaded.program;
-    let mut out = String::new();
-    for (item, module) in program.items.iter().zip(&program.modules) {
-        let Item::Format(format) = item else { continue };
-        let source = loaded
-            .sources
-            .iter()
-            .enumerate()
-            .find(|(n, s)| s.module.join("::") == *module || (*n == 0 && module.is_empty()));
-        if let Some(text) = source.and_then(|(_, s)| s.text.get(format.span.start..format.span.end))
-        {
-            out.push_str(text);
-            out.push('\n');
-        }
-    }
-    out
 }
 
 fn run_program(path: &str, args: Vec<String>) -> ExitCode {
@@ -273,16 +353,8 @@ impl<W: Write> Write for Pipe<W> {
     }
 }
 
-/// The file that marks the directory `use` paths start from. It may name the
-/// project and its entry file:
-///
-/// ```toml
-/// [project]
-/// name = "audio"
-/// entry = "src/main.lun"
-/// ```
-const MANIFEST: &str = "lunitte.toml";
-
+// `build`, which WebAssembly lacks, is what reads `name` and `sources`.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 struct Target {
     /// The file to start from.
     entry: String,
@@ -300,33 +372,17 @@ fn target(path: &str) -> Result<Target, String> {
             name: name.to_string_lossy().into_owned(),
         });
     }
-    let file = dir.join(MANIFEST);
-    let shown = file.display();
-    let text = fs::read_to_string(&file).map_err(|e| format!("{shown}: {e}"))?;
-    let table: toml::Table = text.parse().map_err(|e| format!("{shown}: {e}"))?;
-    let (mut name, mut entry) = (None, None);
-    for (section, value) in &table {
-        let Some(project) = value.as_table().filter(|_| section == "project") else {
-            return Err(format!("{shown}: unknown entry `{section}`"));
-        };
-        for (key, value) in project {
-            let slot = match key.as_str() {
-                "name" => &mut name,
-                "entry" => &mut entry,
-                _ => return Err(format!("{shown}: unknown key `project.{key}`")),
-            };
-            let text = value.as_str().filter(|s| !s.is_empty());
-            *slot = Some(text.ok_or_else(|| format!("{shown}: `project.{key}` must be text"))?);
-        }
-    }
+    let shown = dir.join(MANIFEST);
+    let shown = shown.display();
+    let Manifest { name, entry, .. } = packages::manifest(dir)?;
     let folder = std::path::absolute(dir).map_err(|e| format!("{shown}: {e}"))?;
     let folder = folder.file_name().map(|n| n.to_string_lossy().into_owned());
-    let name = name.map(str::to_owned).or(folder);
+    let name = name.or(folder);
     // It becomes a file name next to where `build` runs.
     let name = name.filter(|n| !n.contains(['/', '\\']) && n != "." && n != "..");
     Ok(Target {
         entry: dir
-            .join(entry.unwrap_or("main.lun"))
+            .join(entry.as_deref().unwrap_or("main.lun"))
             .to_string_lossy()
             .into_owned(),
         name: name.ok_or_else(|| format!("{shown}: `project.name` is not a file name"))?,
@@ -352,12 +408,15 @@ fn project(path: &str) -> (PathBuf, Vec<String>) {
     (root.to_path_buf(), name)
 }
 
-/// `use a::b::C;` reads `a/b.lun` from the project's root.
-fn module_path<'a>(root: &Path, module: impl Iterator<Item = &'a str>) -> PathBuf {
-    let mut file = root.to_path_buf();
-    file.extend(module);
-    file.set_extension("lun");
-    file
+/// The file of a module of the program whose root file is `path`.
+fn module_file(path: &str, module: &str) -> PathBuf {
+    let root = project(path).0;
+    let segments: Vec<String> = module.split("::").map(str::to_owned).collect();
+    match Project::open(&root, Mode::Offline) {
+        Ok(packages) => packages.file(&segments),
+        // Already reported: the program does not load.
+        Err(_) => root.join(module),
+    }
 }
 
 /// `file:line:column:` for a position in the root file or an imported module.
@@ -365,7 +424,7 @@ fn locate(path: &str, module: &str, span: Option<Span>) -> String {
     let file = if module.is_empty() {
         PathBuf::from(path)
     } else {
-        let file = module_path(&project(path).0, module.split("::"));
+        let file = module_file(path, module);
         // Shorter to read when it is below where the command runs.
         std::env::current_dir()
             .ok()
@@ -385,6 +444,7 @@ struct Source {
     text: String,
 }
 
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 struct Loaded {
     target: Target,
     program: Program,
@@ -404,46 +464,11 @@ fn load(path: &str) -> Result<Loaded, ExitCode> {
         eprintln!("error: could not read `{path}`");
         return Err(fail);
     };
-    let tokens = lunitte_syntax::lex(&source).map_err(|err| {
-        let place = position(&source, err.span.start);
-        eprintln!("{path}:{place}: lex error: {}", err.message);
-        fail
-    })?;
-    let program = lunitte_syntax::parse(&tokens).map_err(|err| {
-        let place = position(&source, err.span.start);
-        eprintln!("{path}:{place}: parse error: {}", err.message);
-        fail
-    })?;
-    let (root, name) = project(path);
-    let mut sources = vec![Source {
-        module: name.clone(),
-        path: path.to_owned(),
-        text: source.clone(),
-    }];
-    let program = lunitte_syntax::link(program, &name, &mut |module| {
-        let file = module_path(&root, module.iter().map(String::as_str));
-        match fs::read_to_string(&file) {
-            Ok(source) => {
-                sources.push(Source {
-                    module: module.to_vec(),
-                    path: file.display().to_string(),
-                    text: source.clone(),
-                });
-                Ok(Some(source))
-            }
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(err) => Err(format!("{}: {err}", file.display())),
-        }
-    })
-    .map_err(|err| {
-        let place = locate(path, &err.module, err.span);
-        eprintln!("{place} error: {}", err.message);
-        fail
-    })?;
-    let facts = lunitte_typecheck::analyze(&program).map_err(|diagnostics| {
-        for d in diagnostics {
-            let place = locate(path, &d.module, d.span);
-            eprintln!("{place} type error: {}", d.error);
+    let (sources, analysed) = analyse(path, source, &|file| fs::read_to_string(file));
+    let (program, facts) = analysed.map_err(|problems| {
+        for p in problems {
+            let place = locate(path, &p.module, p.span);
+            eprintln!("{place} {}: {}", p.label, p.message);
         }
         fail
     })?;
@@ -455,124 +480,112 @@ fn load(path: &str) -> Result<Loaded, ExitCode> {
     })
 }
 
-/// The runtime's library: where `LUNITTE_RT` says, or next to this executable.
-fn runtime_library() -> PathBuf {
-    env::var_os("LUNITTE_RT").map_or_else(
-        || {
-            let here = env::current_exe().unwrap_or_default();
-            here.with_file_name("liblunitte_rt.a")
-        },
-        PathBuf::from,
-    )
+/// Something wrong with a program, before it runs.
+struct Problem {
+    /// The module it is in, empty for the root file.
+    module: String,
+    span: Option<Span>,
+    label: &'static str,
+    message: String,
 }
 
-/// Links `object` with the runtime using the system's C compiler.
-fn link_executable(object: &Path, output: &Path) -> Result<(), String> {
-    let library = runtime_library();
-    if !library.is_file() {
-        return Err(format!(
-            "the runtime library is missing: {} (set LUNITTE_RT)",
-            library.display()
-        ));
-    }
-    let linker = env::var_os("CC").unwrap_or_else(|| "cc".into());
-    let mut command = std::process::Command::new(&linker);
-    command.arg(object).arg(&library).arg("-o").arg(output);
-    if cfg!(target_os = "macos") {
-        // shortcut: room for 10,000 compiled frames of about 6 KiB, and larger
-        // ones look at what is left (`lir_deep`). Linux keeps the shell's limit,
-        // set it there if deep recursion stops too early.
-        command.args(["-Wl,-dead_strip", "-Wl,-stack_size,0x4000000"]);
-    } else {
-        command.args(["-Wl,--gc-sections", "-lgcc_s", "-lutil", "-lrt"]);
-        command.args(["-lpthread", "-lm", "-ldl", "-lc"]);
-    }
-    let done = command
-        .status()
-        .map_err(|e| format!("cannot run `{}`: {e}", linker.to_string_lossy()))?;
-    if !done.success() {
-        return Err("linking failed".to_owned());
-    }
-    Ok(())
+type Analysed = Result<(Program, Facts), Vec<Problem>>;
+
+/// Parses, links and type checks the program whose root file is `path` and says
+/// `source`. `read` gives the text of the other files. The files read are
+/// returned even when the program is wrong.
+fn analyse(
+    path: &str,
+    source: String,
+    read: &dyn Fn(&Path) -> io::Result<String>,
+) -> (Vec<Source>, Analysed) {
+    let (root, name) = project(path);
+    let mut sources = vec![Source {
+        module: name.clone(),
+        path: path.to_owned(),
+        text: source,
+    }];
+    let analysed = analyse_into(&root, &name, read, &mut sources);
+    (sources, analysed)
 }
 
-/// The object of a program, which carries no source and no interpreter.
-fn compile_object(loaded: &Loaded) -> Result<lunitte_native::Object, String> {
-    let entry = &loaded.target.entry;
-    let program = lunitte_ir::lower(&loaded.program, &loaded.facts)
-        .map_err(|e| format!("{} error: {}", locate(entry, &e.module, e.span), e.message))?;
-    let data = lunitte_ir::blob::Data {
-        layouts: program.layouts.clone(),
-        shapes: program.shapes.clone(),
-        bytes: program.bytes.clone(),
-        tables: program.tables(),
-        formats: format_sources(loaded),
-        places: program
-            .sites
-            .iter()
-            .map(|s| locate(entry, &s.module, s.span))
-            .collect(),
+fn analyse_into(
+    root: &Path,
+    name: &[String],
+    read: &dyn Fn(&Path) -> io::Result<String>,
+    sources: &mut Vec<Source>,
+) -> Analysed {
+    let one = |label, span, message| {
+        vec![Problem {
+            module: String::new(),
+            span,
+            label,
+            message,
+        }]
     };
-    lunitte_native::object(&program, &data.encode())
+    let tokens = lunitte_syntax::lex(&sources[0].text)
+        .map_err(|e| one("lex error", Some(e.span), e.message))?;
+    let program =
+        lunitte_syntax::parse(&tokens).map_err(|e| one("parse error", Some(e.span), e.message))?;
+    let packages =
+        Project::open(root, Mode::Offline).map_err(|message| one("error", None, message))?;
+    let mut find = |module: &[String]| {
+        let file = packages.file(module);
+        match read(&file) {
+            Ok(source) => {
+                sources.push(Source {
+                    module: module.to_vec(),
+                    path: file.display().to_string(),
+                    text: source.clone(),
+                });
+                Ok(Some(source))
+            }
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(err) => Err(format!("{}: {err}", file.display())),
+        }
+    };
+    let program = lunitte_syntax::link_packages(program, name, &mut find, &|from, path| {
+        packages.qualify(from, path)
+    })
+    .map_err(|e| {
+        vec![Problem {
+            module: e.module,
+            span: e.span,
+            label: "error",
+            message: e.message,
+        }]
+    })?;
+    let facts = lunitte_typecheck::analyze(&program).map_err(|diagnostics| {
+        diagnostics
+            .into_iter()
+            .map(|d| Problem {
+                label: "type error",
+                message: d.error.to_string(),
+                module: d.module,
+                span: d.span,
+            })
+            .collect::<Vec<_>>()
+    })?;
+    Ok((program, facts))
 }
 
-/// Writes the object to a new file: one that is already there, or a link put in
-/// its place, is never written through.
-fn write_object(bytes: &[u8]) -> Result<PathBuf, String> {
-    let unique = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos());
-    let name = format!("lunitte_{}_{unique}.o", std::process::id());
-    let file = env::temp_dir().join(name);
-    fs::File::options()
-        .write(true)
-        .create_new(true)
-        .open(&file)
-        .and_then(|mut f| f.write_all(bytes))
-        .map_err(|e| format!("{}: {e}", file.display()))?;
-    Ok(file)
-}
-
-fn run_build(path: &str, output: Option<&str>) -> ExitCode {
-    let loaded = match load(path) {
-        Ok(loaded) => loaded,
-        Err(code) => return code,
-    };
-    let output = PathBuf::from(output.unwrap_or(&loaded.target.name));
-    let same = |a: &Path, b: &Path| {
-        a.canonicalize()
-            .ok()
-            .zip(b.canonicalize().ok())
-            .is_some_and(|(a, b)| a == b)
-    };
-    if loaded
-        .sources
-        .iter()
-        .any(|s| same(Path::new(&s.path), &output))
-    {
-        eprintln!(
-            "error: `{}` is a source of the program; pass -o",
-            output.display()
+/// What cannot be compiled, which is found now and not by `run`.
+fn lowers(program: &Program, facts: &Facts) -> Result<(), Problem> {
+    let main =
+        program.items.iter().zip(&program.modules).any(
+            |(item, module)| matches!(item, Item::Fn(f) if f.name == "main" && module.is_empty()),
         );
-        return ExitCode::from(EXIT_ERROR);
-    }
-    let object = compile_object(&loaded);
-    let built = object.and_then(|object| {
-        let file = write_object(&object.bytes)?;
-        let linked = link_executable(&file, &output);
-        let _ = fs::remove_file(&file);
-        linked
-    });
-    match built {
-        Ok(()) => {
-            println!("built {}", output.display());
-            ExitCode::SUCCESS
-        }
-        Err(message) => {
-            eprintln!("error: {message}");
-            ExitCode::from(EXIT_ERROR)
-        }
-    }
+    let lower = if main {
+        lunitte_ir::lower
+    } else {
+        lunitte_ir::lower_codecs
+    };
+    lower(program, facts).map(drop).map_err(|e| Problem {
+        module: e.module,
+        span: e.span,
+        label: "error",
+        message: e.message,
+    })
 }
 
 fn run_inspect(spec_path: &str, format_name: &str, target_path: &str) -> ExitCode {
@@ -679,6 +692,12 @@ fn print_usage() {
     println!("Usage:");
     println!("  lunitte lex <file>                         Tokenize a Lunitte source file");
     println!("  lunitte parse <file>                       Parse a source file into an AST");
+    println!("  lunitte fmt <file|dir>... [--check]        Format source files");
+    println!("  lunitte lsp                                Language server, on stdin and stdout");
+    println!("  lunitte fetch [dir]                        Download a project's dependencies");
+    println!(
+        "  lunitte update [dir]                       Move dependencies to their newest commit"
+    );
     println!("  lunitte check <file>                       Run static checks");
     println!("  lunitte run <file> [args...]               Run `main`");
     println!("  lunitte build <file|dir> [-o <out>]        Compile to an executable");

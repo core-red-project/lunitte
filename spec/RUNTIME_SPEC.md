@@ -51,7 +51,12 @@ pub trait HostAdapter {
 
 ### Adaptadores Previstos
 1. **`lunitte-host-native`:** Implementa `HostAdapter` sobre el filesystem del sistema operativo.
-2. **`lunitte-host-wasm`:** Implementa `HostAdapter` sobre Web `File` / `Blob.slice()` / OPFS vía imports de WASM.
+2. **Host WASM** (`wasm/lunitte.mjs`): la línea de comandos compilada para
+   `wasm32-wasip1` usa el mismo adaptador nativo; las llamadas WASI que importa
+   las atiende este módulo sobre memoria, `File` / `Blob.slice()` u OPFS
+   (`FileSystemSyncAccessHandle`), o un runtime WASI sobre el sistema de
+   archivos. Un `Blob` es de solo lectura, y en el navegador `Blob` y OPFS
+   exigen un Web Worker. `build` no existe en WASM.
 3. **`lunitte-host-memory` (Testing / Custom):** Implementa `HostAdapter` sobre un VFS en memoria para pruebas deterministas y embebido.
 
 ---

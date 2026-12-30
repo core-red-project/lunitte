@@ -1194,7 +1194,7 @@ impl<'p> Lower<'p> {
             .collect::<Result<_>>()?;
         // Unique over all `enum`s, so that a variant is told from any error.
         let owner = self.types.keys().position(|k| k == of).unwrap_or(0);
-        Ok((((owner << 32) | at) as u64, payload))
+        Ok(((owner as u64) << 32 | at as u64, payload))
     }
 
     /// The layout of the objects holding variant `name`.

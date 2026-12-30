@@ -16,7 +16,8 @@ Cargo workspace (`edition = "2024"`, `rust-version = "1.93"`, `unsafe_code = "fo
 - `crates/lunitte-ir`: Typed IR with monomorphization, flat heap with a copying collector, the VM of `run` and the file operations both ways of running share.
 - `crates/lunitte-native`: Cranelift backend of `lunitte build`: the whole IR becomes machine code.
 - `crates/lunitte-rt`: Static library a built program links against. The only crate that may write `unsafe(no_mangle)`, and nothing else unsafe (a test checks it).
-- `crates/lunitte-cli`: Command-line interface (`lunitte lex`, `lunitte parse`, `lunitte check`, `lunitte run`, `lunitte build`, `lunitte inspect`, `lunitte --version`). `tests/expected/` holds what its programs must print (`LUNITTE_BLESS=1` rewrites it).
+- `crates/lunitte-cli`: Command-line interface (`lunitte lex`, `lunitte parse`, `lunitte check`, `lunitte run`, `lunitte build`, `lunitte inspect`, `lunitte fmt`, `lunitte lsp`, `lunitte fetch`, `lunitte update`, `lunitte --version`). `tests/expected/` holds what its programs must print (`LUNITTE_BLESS=1` rewrites it).
+- `wasm/`: JavaScript host of the `wasm32-wasip1` build, and its test.
 - `bench/`, `scripts/`: PGO training program, Python-twin benchmarks, release build.
 - `examples/`: Programs that must pass `lunitte check`; `audit_pngs`, `list_zip` and `patch_header` also run.
 - `formats/`: Bundled `.lun` format declarations (PNG, ZIP, ELF64).
@@ -28,6 +29,7 @@ Cargo workspace (`edition = "2024"`, `rust-version = "1.93"`, `unsafe_code = "fo
 - `just check`: Run `format-check`, `lint` (`clippy -D warnings`), `typecheck`, and `test`.
 - `just test`: Run workspace tests.
 - `just format`: Format all Rust code.
+- `just wasm`: build for WebAssembly and test the JavaScript host (needs Node).
 - `just release` / `just bench`: profile-guided build; compare it with CPython.
 - `just dev`: Lex `example.txt` via `lunitte-cli`.
 
@@ -38,6 +40,7 @@ Cargo workspace (`edition = "2024"`, `rust-version = "1.93"`, `unsafe_code = "fo
 | A crate | `crates/lunitte-<name>` |
 | Crate tests | `crates/<crate>/tests` |
 | A bundled format | `formats/<name>.lun` |
+| The WASM host | `wasm/` |
 | An example program | `examples/<name>.lun` |
 | Language, binary model and runtime rules | `spec/` |
 | Roadmap and benchmarks | `docs/` |

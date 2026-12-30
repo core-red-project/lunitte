@@ -64,6 +64,10 @@ Part of the Core Red Project realm within the Sxnnyside Project ecosystem.
 - **File operations**: streams, cursors, directories, ZIP archives, SHA-256 and
   in-place patching.
 - **Two ways to run**: `run` interprets, `build` makes a native executable.
+- **Tooling**: a formatter, a language server and packages from directories or
+  git repositories.
+- **WebAssembly**: the same `check`, `run` and `inspect` under WASI and in the
+  browser.
 
 ## Installation
 
@@ -103,6 +107,10 @@ lunitte check <file>
 lunitte run <file> [args...]
 lunitte build <file|dir> [-o <output>]
 lunitte inspect <spec> <format> <target>
+lunitte fmt <file|dir>... [--check]
+lunitte lsp
+lunitte fetch [dir]
+lunitte update [dir]
 ```
 
 `inspect` exits with 0 when the file is valid, 1 when it is not, and 2 on a
@@ -112,6 +120,28 @@ runtime error or when the program does not compile.
 More programs: [audit PNGs](examples/audit_pngs.lun) and
 [patch a header](examples/patch_header.lun). The language is specified in
 [spec/](spec/).
+
+### Editor
+
+`lunitte lsp` speaks the Language Server Protocol on stdin and stdout; point your
+editor's LSP client at it for `.lun` files.
+
+### Dependencies
+
+```toml
+# lunitte.toml
+[dependencies]
+shapes = { path = "../shapes" }
+riff = { git = "https://example.com/riff.git", tag = "v1" }
+```
+
+`use riff::Chunk;` reads from the dependency. `lunitte fetch` downloads what is
+missing and writes `lunitte.lock`; only it and `update` use the network.
+
+### WebAssembly
+
+`just wasm` builds `lunitte.wasm` for `wasm32-wasip1` and tests
+[its JavaScript host](wasm/lunitte.mjs). It needs Node.
 
 ## Architecture
 

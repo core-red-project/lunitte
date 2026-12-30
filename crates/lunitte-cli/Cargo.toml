@@ -20,6 +20,11 @@ lunitte-syntax.workspace = true
 lunitte-typecheck.workspace = true
 lunitte-ir.workspace = true
 toml.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+
+# `build` compiles for the machine it runs on, which WebAssembly is not.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 lunitte-native.workspace = true
 
 [lints]

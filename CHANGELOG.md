@@ -46,6 +46,13 @@ yet is listed in [the roadmap](docs/ROADMAP.md).
   with a garbage collector.
 - `lunitte build`: a native executable, through Cranelift.
 - `lunitte inspect`, `lunitte lex` and `lunitte parse`.
+- `lunitte fmt`: indentation and spacing, keeping comments and line breaks.
+- `lunitte lsp`: diagnostics, formatting, symbols, go to definition, hover and
+  completion.
+- Packages: directory and git dependencies, `lunitte.lock`, `lunitte fetch` and
+  `lunitte update`.
+- A WebAssembly build that runs under WASI and, through a JavaScript host, in the
+  browser over `File` and OPFS.
 
 ### Security
 

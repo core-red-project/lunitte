@@ -8,6 +8,7 @@ default:
 # Bootstrap toolchain components and install the git hooks
 install:
     rustup component add rustfmt clippy llvm-tools
+    rustup target add wasm32-wasip1
 
 # Run CLI against the syntax baseline example
 dev:
@@ -24,6 +25,11 @@ release:
 # Compare the release binary with CPython
 bench: release
     ./scripts/bench.sh
+
+# The command line for WebAssembly, and its JavaScript host under Node
+wasm:
+    cargo build --release --target wasm32-wasip1 -p lunitte-cli
+    node wasm/test.mjs "${CARGO_TARGET_DIR:-target}/wasm32-wasip1/release/lunitte.wasm"
 
 # Run complete test suite across all workspace crates
 test:

@@ -14,7 +14,7 @@ lunitte-core.workspace = true
 lunitte-formats.workspace = true
 lunitte-syntax.workspace = true
 lunitte-typecheck.workspace = true
-sha2 = "0.11"
+sha2.workspace = true
 
 [dev-dependencies]
 lunitte-host-memory.workspace = true

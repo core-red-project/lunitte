@@ -21,10 +21,10 @@ The current MVP.
 | File I/O, streams and cursors | Done |
 | First bundled formats | Done |
 | Security model: capabilities, bounded input, no `unsafe` blocks | Done |
-| Formatter | |
-| Language server | |
-| WASM host | |
-| Package system | |
+| Formatter: `lunitte fmt` | Done |
+| Language server: `lunitte lsp` | Done |
+| WASM host: WASI runtimes and the browser | Done |
+| Package system: directory and git dependencies with a lock file | Done |
 
 ## 2. File Intelligence — v0.2–0.3
 
@@ -102,7 +102,12 @@ The current MVP.
   codecs of the spec it is given. They cannot touch files.
 - `Codec::encode` is checked but not called until format serialization.
 - One decompressed ZIP entry is cached: reading two in turns repeats the work.
-- Packages: `lunitte.toml` names a project and its entry file; there are no
-  dependencies yet.
+- Packages have no registry and no versions: a dependency is a directory or a git
+  repository, and two under one name must be the same.
+- The language server finds names, not types: after a `.` it offers the members
+  of every type, and hover gives a type only for a `let`. It checks every open
+  file again on each change.
+- `fmt` keeps line breaks as written; it does not wrap long lines.
+- WASM runs `check`, `run` and `inspect`, not `build`.
 - `inspect` memory grows with the number of parsed items (every value is retained): a
   1 GB PNG peaks near 13 MB with 64 KiB chunks and 69 MB with 8 KiB chunks.

@@ -23,9 +23,13 @@ read by a separate engine that both ways share.
 | `crates/lunitte-host-native` | Host over the operating system's files | core |
 | `crates/lunitte-cli` | The `lunitte` command | all of the above but rt and host-memory |
 
-`formats/` holds the bundled declarations, `examples/` programs that must pass
+`wasm/` holds the JavaScript host of the WebAssembly build, `formats/` the
+bundled declarations, `examples/` programs that must pass
 `check`, `spec/` the language, binary model and runtime, `docs/` the roadmap and
 benchmarks, `bench/` and `scripts/` the profile-guided build and measurements.
+
+The command line also holds the language server and the packages; `fmt` works
+over the tokens, in `lunitte-syntax`.
 
 ## Data flow
 
@@ -43,6 +47,8 @@ benchmarks, `bench/` and `scripts/` the profile-guided build and measurements.
 | One typed IR for `run` and `build` | Both must behave the same | A bytecode VM apart from the compiler |
 | Flat heap with a copying collector | `struct` values stay inline and allocation is cheap | Reference counting |
 | Cranelift for `build` | Native code without a C++ toolchain | Keeping an interpreter inside the executable |
+| The WASM host is the WASI calls, written in JavaScript | One binary for runtimes and the browser, without `unsafe` | A second adapter crate with its own imports |
+| Only `fetch` and `update` use the network | Checking or opening a file in an editor downloads nothing | Fetching during `check` |
 | A read pauses at each codec and resumes | The engine never calls into compiled code, so no `unsafe` | Function pointers from the engine |
 
 ## Constraints

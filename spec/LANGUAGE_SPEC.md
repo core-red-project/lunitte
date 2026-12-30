@@ -145,6 +145,25 @@ cap_spec       := "with" cap_expr ("," cap_expr)*
   name = "audio"          # por omisión, el nombre del directorio
   entry = "src/main.lun"  # por omisión, main.lun
   ```
+* **Dependencias:** otros proyectos con su propio `lunitte.toml`, en una carpeta o
+  en un repositorio git (a lo sumo uno de `rev`, `tag` o `branch`):
+
+  ```toml
+  [dependencies]
+  audio = { path = "../audio" }
+  riff = { git = "https://example.com/riff.git", tag = "v1" }
+  ```
+
+  El nombre de la dependencia es el primer segmento de sus módulos y es único en
+  todo el programa: `use audio::Wave;` lee su archivo de entrada y
+  `use audio::wav::Wave;` su `wav.lun`. Dentro de un paquete, `use` es relativo a
+  él y solo ve las dependencias que declara. Un módulo y una dependencia no pueden
+  llamarse igual.
+* `lunitte fetch` descarga lo que falta y fija cada commit en `lunitte.lock`;
+  `lunitte update` los mueve. Ningún otro comando usa la red. Lo descargado queda
+  en `LUNITTE_HOME` (por omisión `~/.lunitte`), sin ejecutar hooks ni crear
+  enlaces simbólicos, y un paquete descargado no puede depender de una carpeta
+  fuera de él.
 * `use audio::wav::Wave;` carga `audio/wav.lun` desde la raíz y trae el nombre
   `Wave`. `use audio::wav::{Wave, Riff};` trae varios.
 * `use audio::wav;` trae el módulo: se usa como `wav::parse()`, `wav::Wave` o
