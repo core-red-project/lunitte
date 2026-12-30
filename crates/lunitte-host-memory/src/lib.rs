@@ -11,9 +11,9 @@ struct MemoryFile {
     generation: u64,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct OpenHandle {
-    path_id: u64,
+    path: String,
     mode: OpenMode,
 }
 
@@ -21,9 +21,7 @@ struct OpenHandle {
 #[derive(Debug, Default)]
 pub struct MemoryHost {
     files: BTreeMap<String, MemoryFile>,
-    path_index: BTreeMap<u64, String>,
     handles: BTreeMap<ResourceId, OpenHandle>,
-    next_path_id: u64,
     next_handle_id: u64,
 }
 
@@ -64,13 +62,11 @@ impl HostAdapter for MemoryHost {
             return Err(IoError::NotFound(path.to_owned()));
         }
 
-        self.next_path_id = self.next_path_id.saturating_add(1);
         self.next_handle_id = self.next_handle_id.saturating_add(1);
-        let path_id = self.next_path_id;
         let handle_id = ResourceId(self.next_handle_id);
 
-        self.path_index.insert(path_id, path.to_owned());
-        self.handles.insert(handle_id, OpenHandle { path_id, mode });
+        let path = path.to_owned();
+        self.handles.insert(handle_id, OpenHandle { path, mode });
         Ok(handle_id)
     }
 
@@ -83,11 +79,8 @@ impl HostAdapter for MemoryHost {
         let Some(handle) = self.handles.get(&id) else {
             return Err(IoError::ClosedResource);
         };
-        let Some(path) = self.path_index.get(&handle.path_id) else {
-            return Err(IoError::ClosedResource);
-        };
-        let Some(file) = self.files.get(path) else {
-            return Err(IoError::NotFound(path.clone()));
+        let Some(file) = self.files.get(&handle.path) else {
+            return Err(IoError::NotFound(handle.path.clone()));
         };
 
         let Ok(start) = usize::try_from(offset.0) else {
@@ -103,17 +96,14 @@ impl HostAdapter for MemoryHost {
     }
 
     fn write_all_at(&mut self, id: ResourceId, offset: Offset, data: &[u8]) -> Result<(), IoError> {
-        let Some(handle) = self.handles.get(&id).copied() else {
+        let Some(handle) = self.handles.get(&id) else {
             return Err(IoError::ClosedResource);
         };
         if handle.mode != OpenMode::ReadWrite {
             return Err(IoError::PermissionDenied("read-only handle".to_owned()));
         }
-        let Some(path) = self.path_index.get(&handle.path_id).cloned() else {
-            return Err(IoError::ClosedResource);
-        };
-        let Some(file) = self.files.get_mut(&path) else {
-            return Err(IoError::NotFound(path));
+        let Some(file) = self.files.get_mut(&handle.path) else {
+            return Err(IoError::NotFound(handle.path.clone()));
         };
 
         let Ok(start) = usize::try_from(offset.0) else {
@@ -150,11 +140,8 @@ impl HostAdapter for MemoryHost {
         let Some(handle) = self.handles.get(&id) else {
             return Err(IoError::ClosedResource);
         };
-        let Some(path) = self.path_index.get(&handle.path_id) else {
-            return Err(IoError::ClosedResource);
-        };
-        let Some(file) = self.files.get(path) else {
-            return Err(IoError::NotFound(path.clone()));
+        let Some(file) = self.files.get(&handle.path) else {
+            return Err(IoError::NotFound(handle.path.clone()));
         };
         Ok(ResourceStat {
             size: ByteCount(file.data.len() as u64),
@@ -166,10 +153,12 @@ impl HostAdapter for MemoryHost {
         if !caps.can_read(prefix) {
             return Err(IoError::PermissionDenied(prefix.to_owned()));
         }
+        // `dir` holds `dir/a`, not `dir-other/a`.
+        let inside = format!("{}/", prefix.trim_end_matches('/'));
         let entries = self
             .files
             .keys()
-            .filter(|k| k.starts_with(prefix))
+            .filter(|k| k.starts_with(&inside))
             .map(|k| DirEntry {
                 path: k.clone(),
                 is_dir: false,
@@ -210,5 +199,18 @@ mod tests {
         assert_eq!(stat1.generation, 1);
         assert_eq!(host.close(id), Ok(()));
         assert_eq!(host.stat(id), Err(IoError::ClosedResource));
+    }
+
+    #[test]
+    fn a_directory_lists_only_what_is_inside_it() {
+        let mut host = MemoryHost::new();
+        for path in ["logs/a", "logs-secret/b", "logs"] {
+            host.insert_file(path, Vec::new());
+        }
+        let mut caps = CapSet::new();
+        caps.grant_read("logs");
+        let listed = host.list_dir("logs", &caps).unwrap_or_default();
+        let paths: Vec<String> = listed.into_iter().map(|e| e.path).collect();
+        assert_eq!(paths, ["logs/a"]);
     }
 }

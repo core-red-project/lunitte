@@ -1,36 +1,35 @@
 # Lunitte Binary Model Specification (v0.1 Draft)
 
-> **Propósito:** Definir los tipos binarios, primitivas de longitud/offset, `ByteView`, `Cursor`, semántica de `format`/`chunk`/`repeat`/`verify`, y validar la expresividad del modelo contra **PNG**, **ELF** y **ZIP**.
+> **Purpose:** Define binary types, length/offset primitives, `ByteView`, `Cursor`, `format`/`chunk`/`repeat`/`verify` semantics, and validate the model's expressiveness against **PNG**, **ELF**, and **ZIP**.
 
 ---
 
-## 1. Tipos Numéricos, Endianness y Semántica Dimensional
+## 1. Numeric Types, Endianness, and Dimensional Semantics
 
-### 1.1 Primitivas de Representación
-* **Enteros sin signo:** `u8`, `u16le`, `u16be`, `u32le`, `u32be`, `u64le`, `u64be`.
-* **Enteros con signo:** `i8`, `i16le`, `i16be`, `i32le`, `i32be`, `i64le`, `i64be`.
-* **Flotantes IEEE-754:** `f32le`, `f32be`, `f64le`, `f64be`.
-* `f80` y `f128` se leen sin pérdida como el tipo `f128`. No tiene aritmética:
-  se convierte explícitamente con `as f64`.
-* **Enteros de longitud variable (para formatos como LEB128/VLQ):** `uleb128`, `sleb128`.
+### 1.1 Representation Primitives
+* **Unsigned integers:** `u8`, `u16le`, `u16be`, `u32le`, `u32be`, `u64le`, `u64be`.
+* **Signed integers:** `i8`, `i16le`, `i16be`, `i32le`, `i32be`, `i64le`, `i64be`.
+* **IEEE-754 floats:** `f32le`, `f32be`, `f64le`, `f64be`.
+* `f80` and `f128` are read losslessly as type `f128`. It has no arithmetic: convert explicitly with `as f64`.
+* **Variable-length integers (for formats like LEB128/VLQ):** `uleb128`, `sleb128`.
 
-### 1.1.1 Representación de archivos
+### 1.1.1 File Representation
 
-| Familia | Tipos |
+| Family | Types |
 | :--- | :--- |
-| Enteros | `u24`, `u40`, `u48`, `u128` y sus `i`, con sufijo `le`/`be` |
-| Bits | `u1`…`u64` dentro de `bits { }`, con orden `msb` o `lsb` |
-| Flotantes | `f16`, `bf16`, `f80`, `f128` |
-| Punto fijo | `fixed<16,16>`, `fixed<2,14>` |
-| Longitud variable | `vlq`, `zigzag`, `synchsafe` |
-| Texto | `utf8`, `utf16le`, `utf16be`, `ascii`, `latin1`; fijo, terminado en cero o con prefijo |
-| Tiempo | `unix32`, `unix64`, `dos_datetime`, `filetime`, `hfs_time` |
-| Identificadores | `fourcc`, `uuid`, `guid` |
-| Otros | `bool`, `bcd` |
+| Integers | `u24`, `u40`, `u48`, `u128` and their `i` counterparts, with `le`/`be` suffix |
+| Bits | `u1`…`u64` inside `bits { }`, with `msb` or `lsb` ordering |
+| Floats | `f16`, `bf16`, `f80`, `f128` |
+| Fixed-point | `fixed<16,16>`, `fixed<2,14>` |
+| Variable-length | `vlq`, `zigzag`, `synchsafe` |
+| Text | `utf8`, `utf16le`, `utf16be`, `ascii`, `latin1`; fixed, null-terminated, or length-prefixed |
+| Time | `unix32`, `unix64`, `dos_datetime`, `filetime`, `hfs_time` |
+| Identifiers | `fourcc`, `uuid`, `guid` |
+| Other | `bool`, `bcd` |
 
-El orden de bytes también puede fijarse con `@endian(little|big)`.
+Byte order can also be set with `@endian(little|big)`.
 
-Lo que no esté aquí lo añade el usuario con un codec, sin tocar el compilador:
+Anything not built in can be added by the user with a codec, without touching the compiler:
 
 ```lunitte
 class Ebcdic implements Codec<str> {
@@ -39,35 +38,29 @@ class Ebcdic implements Codec<str> {
 }
 ```
 
-Un codec es una `class` sin campos ni genéricos que implementa `Codec<T>`, con
-`T` entero, float, `bool`, `str` o `[]` de ellos. `decode` se ejecuta aislado:
-solo ve los bytes de su región, sin capacidades ni archivos, y debe consumirlos
-todos. Un `decode` que no puede fallar omite el `!`. Si devuelve un error o
-sobran bytes, la estructura del `format` no es
-válida; si cae en una trampa, el programa termina. Los codecs pueden leer otros
-codecs hasta 64 niveles.
+A codec is a fieldless, non-generic `class` implementing `Codec<T>`, where `T` is an integer, float, `bool`, `str`, or `[]` of them. `decode` runs in isolation: it sees only the bytes of its region, with no capabilities or files, and must consume all of them. A `decode` that cannot fail omits `!`. If it returns an error or leaves trailing bytes, the `format` structure is invalid; if it traps, the program terminates. Codecs may read other codecs up to 64 levels deep.
 
-### 1.2 Tipos Dimensionales (`Offset`, `Length`, `ByteCount`)
-Para evitar errores de mezcla entre posiciones absolutas, tamaños de campos y conteos de bytes:
-* `Offset`: Posición absoluta desde el inicio del recurso binario (`u64`).
-* `Length`: Dimensión o longitud declarada de una estructura o secuencia (`u64`).
-* `ByteCount`: Cantidad física de bytes leídos, escritos o disponibles (`u64`).
-* Las conversiones entre `u32be`/`u64le` y `Offset`/`Length`/`ByteCount` son explícitas (`as Offset`, `as Length`).
+### 1.2 Dimensional Types (`Offset`, `Length`, `ByteCount`)
+To prevent mixing absolute positions, field sizes, and byte counts:
+* `Offset`: Absolute position from the start of the binary resource (`u64`).
+* `Length`: Declared dimension or length of a structure or sequence (`u64`).
+* `ByteCount`: Physical count of bytes read, written, or available (`u64`).
+* Conversions between `u32be`/`u64le` and `Offset`/`Length`/`ByteCount` are explicit (`as Offset`, `as Length`).
 
-### 1.3 Secuencias y Vistas Binarias
-| Sintaxis / Tipo | Categoría Interna | Significado |
+### 1.3 Sequences and Binary Views
+| Syntax / Type | Internal Category | Meaning |
 | :--- | :--- | :--- |
-| `[N]u8` (ej. `[4]u8`) | `FixedArray<u8, N>` | Array estático de exactamente `N` bytes conocidos en compilación. |
-| `[len]u8` | `DynamicSequence<u8, len>` | Secuencia cuya longitud depende de un campo previo en el layout. |
-| `ByteView` | Vista prestada zero-copy | Ventana inmutable sobre una región de `Binary` o `Stream`. No posee memoria propia ni copia bytes. |
-| `Stream` | Flujo incremental | Secuencia de `ByteView` producida por chunks sin cargar el recurso completo. |
+| `[N]u8` (e.g. `[4]u8`) | `FixedArray<u8, N>` | Static array of exactly `N` bytes known at compile time. |
+| `[len]u8` | `DynamicSequence<u8, len>` | Sequence whose length depends on a prior field in the layout. |
+| `ByteView` | Zero-copy borrowed view | Immutable window over a region of `Binary` or `Stream`. Owns no memory and copies no bytes. |
+| `Stream` | Incremental stream | Sequence of `ByteView`s produced in chunks without loading the entire resource. |
 
 ---
 
-## 2. Semántica de `format`, `chunk`, `repeat` y `verify`
+## 2. Semantics of `format`, `chunk`, `repeat`, and `verify`
 
-### 2.1 `chunk` Intrínseco
-`chunk` representa el patrón estándar `length + kind + data + crc`:
+### 2.1 Intrinsic `chunk`
+`chunk` represents the standard `length + kind + data + crc` pattern:
 ```lunitte
 chunk {
     len:  u32be,
@@ -76,31 +69,31 @@ chunk {
     crc:  u32be,
 }
 ```
-La forma abreviada `chunk b"IHDR" { data: struct { ... }, crc: ... }` es azúcar sintáctico que:
-1. Verifica que `kind == b"IHDR"`.
-2. Valida que `len` coincida con el tamaño en bytes de `data: struct { ... }`.
+The shorthand `chunk b"IHDR" { data: struct { ... }, crc: ... }` is syntactic sugar that:
+1. Verifies `kind == b"IHDR"`.
+2. Validates that `len` matches the byte size of `data: struct { ... }`.
 
 ### 2.2 `repeat ... as ... until`
-* `repeat <spec> as <ident> { ... } until <cond>` introduce `<ident>` en el scope de cada iteración.
-* La condición `<cond>` se evalúa **después** de parsear el elemento actual, por lo que el elemento que satisface `until` **sí se incluye** en la colección (ej. `IEND` en PNG).
+* `repeat <spec> as <ident> { ... } until <cond>` binds `<ident>` in the scope of each iteration.
+* `<cond>` is evaluated **after** parsing the current element, so the element that satisfies `until` **is included** in the collection (e.g. `IEND` in PNG).
 
-Un `chunk` solo declara `data` y `crc`; `data` debe ocupar exactamente `len` bytes.
+A `chunk` only declares `data` and `crc`; `data` must occupy exactly `len` bytes.
 
-### 2.3 `verify` (Checksums e Integridad)
-Leer un checksum no implica verificarlo. La cláusula `verify` declara una comprobación de integridad:
+### 2.3 `verify` (Checksums and Integrity)
+Reading a checksum does not imply verifying it. The `verify` clause declares an integrity check:
 ```lunitte
 crc: u32be verify CRC32 { covers: kind..data }
 ```
-`covers` nombra campos del mismo struct; `a..b` incluye ambos. Se comprueba al terminar el struct.
-Si el valor calculado sobre `covers` difiere del campo leído, la validación estructural falla con `IntegrityError::ChecksumMismatch`.
+`covers` names fields of the same struct; `a..b` includes both. Verification runs at the end of the struct.
+If the value computed over `covers` differs from the read field, structural validation fails with `IntegrityError::ChecksumMismatch`.
 
 ---
 
-## 3. `Cursor` (Parsing Imperativo)
+## 3. `Cursor` (Imperative Parsing)
 
-Para formatos con tablas cruzadas o lógica condicional compleja:
+For formats with cross-referenced tables or complex conditional logic:
 * `let mut cursor = bin.cursor();`
-* Operaciones:
+* Operations:
   * `cursor.read<T>() -> T ! ParseError, BoundsError`
   * `cursor.peek<T>() -> T ! ParseError, BoundsError`
   * `cursor.seek(pos: Offset) -> void ! BoundsError`
@@ -108,19 +101,18 @@ Para formatos con tablas cruzadas o lógica condicional compleja:
   * `cursor.position() -> Offset`
   * `cursor.remaining() -> ByteCount`
   * `cursor.align(boundary: Length) -> void ! BoundsError`
-* `T` es un primitivo, un `format` o `[n]T`. Un `format` leído así ve desde la posición del cursor hasta
-  el final del archivo.
+* `T` is a primitive, a `format`, or `[n]T`. A `format` read this way sees from the cursor's position to the end of the file.
 
 ---
 
-## 4. Prueba de Estrés del Modelo: PNG, ELF y ZIP
+## 4. Stress-Testing the Model: PNG, ELF, and ZIP
 
-Para confirmar que el DSL no requiere excepciones especiales por formato:
+To confirm the DSL requires no format-specific special cases:
 
-### 4.1 PNG (Chunks secuenciales + CRC)
-Ya expresado en [example.txt](file:///Users/ti/Downloads/Core%20Red/lunitte/example.txt): `sig @0`, `layout @8`, `chunk b"IHDR"`, `repeat chunk as current until current.kind == b"IEND"`, `verify CRC32`.
+### 4.1 PNG (Sequential Chunks + CRC)
+Already expressed in [example.txt](file:///Users/ti/Downloads/Core%20Red/lunitte/example.txt): `sig @0`, `layout @8`, `chunk b"IHDR"`, `repeat chunk as current until current.kind == b"IEND"`, `verify CRC32`.
 
-### 4.2 ELF64 (Offsets absolutos + tablas referenciadas)
+### 4.2 ELF64 (Absolute Offsets + Referenced Tables)
 ```lunitte
 format Elf64 {
     mime: "application/x-elf",
@@ -165,9 +157,9 @@ format Elf64 {
     }
 }
 ```
-*Nota:* `@(header.e_shoff as Offset)` demuestra que el mismo mecanismo `@offset` resuelve saltos a tablas arbitrarias sin casos especiales.
+*Note:* `@(header.e_shoff as Offset)` demonstrates that the same `@offset` mechanism resolves jumps to arbitrary tables without special cases.
 
-### 4.3 ZIP (directorio central desde el final)
+### 4.3 ZIP (Central Directory from End of File)
 ```lunitte
 eocd @find_last(b"PK\x05\x06"): struct { ... },
 directory @eocd.cd_offset: [eocd.count]struct {
@@ -175,116 +167,96 @@ directory @eocd.cd_offset: [eocd.count]struct {
     local @offset: struct { ... },
 },
 ```
-La declaración completa está en [`formats/zip.lun`](../formats/zip.lun):
-`find_last` localiza el final, y los offsets `@` saltan al directorio y a cada
-cabecera local.
+The full declaration is in [`formats/zip.lun`](../formats/zip.lun): `find_last` locates the end, and `@` offsets jump to the directory and each local header.
 
 ---
 
-## 5. `format` bidireccional
+## 5. Bidirectional `format`
 
-Una misma declaración lee y escribe. El compilador rechaza un `format` que no
-sepa invertir.
+A single declaration both reads and writes. The compiler rejects any `format` it does not know how to invert.
 
-### 5.1 Leyes
-1. `decode(encode(v)) == v` para todo valor que `encode` acepte.
-2. `encode(decode(b)) == b` **no** está garantizado: la escritura es canónica.
-   Para conservar todo lo que no se toca existe la edición (§5.4).
+### 5.1 Laws
+1. `decode(encode(v)) == v` for every value `encode` accepts.
+2. `encode(decode(b)) == b` is **not** guaranteed: writing is canonical. To preserve untouched regions, use editing (§5.4).
 
-### 5.2 Campos derivados
-Al escribir, el usuario no asigna lo que se deduce de otros campos:
+### 5.2 Derived Fields
+When writing, the user does not assign fields that can be deduced from other fields:
 
-| En la declaración | Al escribir |
+| In Declaration | When Writing |
 | :--- | :--- |
-| `name: [name_len]u8` | `name_len` = longitud de `name` |
-| `[n - 2]u8`, `[n * 4]u8` | `n` se despeja (`+`, `-`, `*` por constante) |
-| `== valor` | se escribe el valor |
-| `chunk` | `len` y el tag se calculan |
-| `verify CRC32` | se calcula y se rellena después de los datos |
-| `x @off: T` | se coloca `T` y se rellena `off` |
-| `derive expr` | se calcula; al leer se comprueba |
+| `name: [name_len]u8` | `name_len` = length of `name` |
+| `[n - 2]u8`, `[n * 4]u8` | `n` is solved (`+`, `-`, `*` by a constant) |
+| `== value` | `value` is written |
+| `chunk` | `len` and tag are computed |
+| `verify CRC32` | computed and filled after the data |
+| `x @off: T` | `T` is placed and `off` is filled |
+| `derive expr` | computed on write; verified on read |
 
 ```lunitte
 uncomp_size: u32le derive len(payload),
 ```
 
-Si dos usos piden valores distintos para el mismo campo, escribir falla. Una
-expresión que no se puede despejar exige `derive`, o el `format` no compila.
+If two uses require different values for the same field, writing fails. An expression that cannot be inverted requires `derive`, or the `format` fails to compile.
 
-En `repeat … until`, al escribir se comprueba que solo el último elemento cumpla
-la condición.
+In `repeat … until`, writing verifies that only the last element satisfies the condition.
 
-### 5.3 Construcciones nuevas
+### 5.3 Additional Constructs
 
 ```lunitte
-// Variantes: al escribir, el tag sale de la variante elegida.
+// Variants: when writing, the tag comes from the chosen variant.
 body: match kind {
     b"fmt " -> WaveFormat,
     _       -> [size]u8,
 },
 
-payload: [comp_size]u8 via Deflate,      // sub-archivo transformado por un codec
-data @self + entry_offset: [size]u8,     // relativo al struct que lo contiene
-eocd @find_last(b"PK\x05\x06"): Eocd,    // búsqueda desde el final
-children: repeat Box until end,          // recursión
+payload: [comp_size]u8 via Deflate,      // sub-file transformed by a codec
+data @self + entry_offset: [size]u8,     // relative to the enclosing struct
+eocd @find_last(b"PK\x05\x06"): Eocd,    // search from end of file
+children: repeat Box until end,          // recursion
 
-format Jar extends Zip { ... }           // hereda layout; añade restricciones y
-                                         // `meta`; solo sustituye campos `open`
+format Jar extends Zip { ... }           // inherits layout; adds constraints and
+                                         // `meta`; may only override `open` fields
 ```
 
-Con `via`, `len(payload)` es el tamaño decodificado y `comp_size` el codificado.
-Los codecs son `Deflate`, `Zlib`, un `format` (que consume exactamente esos
-bytes) o un tipo del usuario que implemente `Codec<T>`.
+With `via`, `len(payload)` is the decoded size and `comp_size` is the encoded size. Supported codecs are `Deflate`, `Zlib`, another `format` (consuming those exact bytes), or a user type implementing `Codec<T>`.
 
 ```lunitte
-flags: bits lsb { encrypted: u1, options: u7 },   // suman bytes completos
-require { layout.size > 3 }                       // condiciones sobre lo leído
+flags: bits lsb { encrypted: u1, options: u7 },   // must sum to whole bytes
+require { layout.size > 3 }                       // constraints over parsed values
 ```
 
-* El nombre de otro `format` sirve como tipo de campo, también si viene de `use`.
-* `name: value expr` es un campo calculado: no lee bytes. Con `match` permite
-  que un valor salga de un sitio u otro (ZIP64).
-* `remaining` son los bytes que quedan en la región actual; `find(lista, cond)`
-  devuelve el primer elemento que cumple `cond`; `lista[i]` indexa.
-* De un `match` solo son accesibles los campos comunes a todas sus ramas.
-* `until end` llena la región actual (el archivo, o los bytes de un `via`).
+* Another `format`'s name may be used as a field type, including one imported via `use`.
+* `name: value expr` is a computed field: it reads no bytes. Combined with `match`, it lets a value come from different places (e.g., ZIP64).
+* `remaining` is the number of bytes left in the current region; `find(list, cond)` returns the first element matching `cond`; `list[i]` indexes.
+* From a `match`, only fields common to all arms are accessible.
+* `until end` consumes the rest of the current region (the file, or the bytes of a `via`).
 
-### 5.3.1 Límites
-Leer un archivo hostil está acotado: 64 niveles de anidamiento, 4 000 000 de
-valores y 256 MiB descomprimidos. Superarlos es un error estructural.
+### 5.3.1 Limits
+Reading untrusted files is bounded: 64 nesting levels, 4,000,000 values, and 256 MiB decompressed. Exceeding these is a structural error.
 
-Lo que dan `inspect` y un cursor es del programa, con todos sus bytes: un
-archivo que no cabe así en memoria se lee con `stream`, un cursor o
-`binary()[a..b]`, o deja sus campos grandes donde están con `@lazy`. Un archivo que cambia mientras se lee es
-`IoError::ConcurrentModification`: se comprueba al volver a leerlo, al terminar
-`inspect` y antes de cada lectura de un cursor.
+Values returned by `inspect` and a cursor belong to the program with all their bytes: a file too large to hold in memory is read with `stream`, a cursor, or `binary()[a..b]`, or leaves large fields in place with `@lazy`. A file that changes while being read raises `IoError::ConcurrentModification`: checked on re-read, at the end of `inspect`, and before each cursor read.
 
-### 5.3.2 Campos `@lazy`
+### 5.3.2 `@lazy` Fields
 
-`@lazy data: [size]u8` recorre el campo sin leerlo; su valor es un `Binary` que
-es ese tramo del archivo, con `len`, `[a..b]`, `cursor` y `stream`. Sus
-posiciones empiezan en 0.
+`@lazy data: [size]u8` skips reading the field; its value is a `Binary` representing that slice of the file, supporting `len`, `[a..b]`, `cursor`, and `stream`. Its positions start at 0.
 
-* `len` se conoce sin leer el archivo.
-* `verify` lo cubre como a cualquier campo, leyéndolo sin conservarlo.
-* Si el archivo cambió desde que se leyó el tramo, leerlo es
-  `IoError::ConcurrentModification`; si se cerró, `IoError::ClosedResource`.
-* Solo vale para `[n]u8`: los bytes de `via` no están en el archivo. Leer un
-  campo `@lazy` de la entrada de un codec detiene el programa.
+* `len` is known without reading the file.
+* `verify` covers it like any other field, streaming it without retaining it in memory.
+* If the file changed since the slice was captured, reading it raises `IoError::ConcurrentModification`; if closed, `IoError::ClosedResource`.
+* Only valid for `[n]u8`: bytes produced by `via` are not in the file. Reading a `@lazy` field from a codec's input traps.
 
-### 5.4 Operaciones
+### 5.4 Operations
 
-| Operación | Efecto | Capacidad |
+| Operation | Effect | Capability |
 | :--- | :--- | :--- |
-| `inspect file using Png` | Valor tipado, solo lectura (garantías de LANGUAGE_SPEC §4) | `cap::read` |
-| `Png::write(path, value)` | Archivo nuevo, forma canónica | `cap::write` |
-| `File::edit(path, Png)` … `commit()` | Cambia campos y conserva el resto, incluidos huecos y bytes finales | `cap::read`, `cap::write` |
+| `inspect file using Png` | Typed value, read-only (guarantees in LANGUAGE_SPEC §4) | `cap::read` |
+| `Png::write(path, value)` | New file, canonical form | `cap::write` |
+| `File::edit(path, Png)` … `commit()` | Updates fields and preserves the rest, including gaps and trailing bytes | `cap::read`, `cap::write` |
 
 ```lunitte
 let mut edit = try File::edit(path, Png);
-edit.ihdr.data.width = 640;      // los CRC afectados se recalculan
+edit.ihdr.data.width = 640;      // affected CRCs are recomputed
 try edit.commit();
 ```
 
-Escribir y editar usan un archivo temporal y `rename`: o queda el resultado
-completo o queda el original.
+Both writing and editing use a temporary file and `rename`: either the complete result is written or the original remains intact.

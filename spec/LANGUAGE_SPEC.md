@@ -1,45 +1,42 @@
 # Lunitte Language Specification (v0.1 Draft)
 
-> **Propósito:** Definir la gramática base, modelo léxico, expresiones, sistema de errores, capacidades y garantías de inspección de **Lunitte** (modelo híbrido: declarativo para formatos e inspecciones, imperativo para control y mutaciones).
+> **Purpose:** Define the base grammar, lexical model, expressions, error system, capabilities, and inspection guarantees of **Lunitte** (a hybrid model: declarative for formats and inspections, imperative for control and mutations).
 
 ---
 
-## 1. Filosofía y Modelo Híbrido
+## 1. Philosophy and Hybrid Model
 
-Lunitte separa el código en dos planos complementarios:
-1. **Plano Declarativo (`format`, `inspect`):** Describe *qué* es un recurso binario (identidad, estructura, metadatos, checksums) y *qué* se desea inspeccionar. El runtime decide la estrategia de lectura (perezosa, incremental, con caché).
-2. **Plano Imperativo (`fn`, `let`, `for`, `match`, `defer`):** Controla el ciclo de vida de recursos, cursores binarios, transformaciones y mutaciones acotadas por capacidades.
+Lunitte separates code into two complementary planes:
+1. **Declarative Plane (`format`, `inspect`):** Describes *what* a binary resource is (identity, structure, metadata, checksums) and *what* to inspect. The runtime decides the reading strategy (lazy, incremental, cached).
+2. **Imperative Plane (`fn`, `let`, `for`, `match`, `defer`):** Controls resource lifecycles, binary cursors, transformations, and capability-scoped mutations.
 
 ---
 
-## 2. Tokens y Palabras Reservadas
+## 2. Tokens and Reserved Words
 
 ### Keywords
-* **Declarativas:** `format`, `sig`, `layout`, `meta`, `struct`, `chunk`, `repeat`, `as`, `until`, `verify`, `covers`, `inspect`, `using`.
-* **Imperativas y control:** `fn`, `let`, `mut`, `return`, `match`, `if`, `else`, `for`, `in`, `try`, `defer`, `with`, `emit`.
-* **Tipos / literales:** `true`, `false`, `void`, `str`, `bool`, `u8`, `i8`, `u16le`, `u16be`, `i16le`, `i16be`, `u32le`, `u32be`, `i32le`, `i32be`, `u64le`, `u64be`, `i64le`, `i64be`, `f32le`, `f32be`, `f64le`, `f64be`, `Offset`, `Length`, `ByteCount`.
+* **Declarative:** `format`, `sig`, `layout`, `meta`, `struct`, `chunk`, `repeat`, `as`, `until`, `verify`, `covers`, `inspect`, `using`.
+* **Imperative & control:** `fn`, `let`, `mut`, `return`, `match`, `if`, `else`, `for`, `in`, `try`, `defer`, `with`, `emit`.
+* **Types / literals:** `true`, `false`, `void`, `str`, `bool`, `u8`, `i8`, `u16le`, `u16be`, `i16le`, `i16be`, `u32le`, `u32be`, `i32le`, `i32be`, `u64le`, `u64be`, `i64le`, `i64be`, `f32le`, `f32be`, `f64le`, `f64be`, `Offset`, `Length`, `ByteCount`.
 
-### Literales y Operadores Clave
-* **Enteros:** decimales, `0x`, `0o` y `0b`, con `_` entre dígitos (`1_000`).
-* **Cadenas:** `"..."`, siempre UTF-8; admiten los escapes de abajo y `\u{…}`.
-  Un `\xHH` que no forme UTF-8 es un error: para bytes está `b"..."`.
-* **Nombres:** letras ASCII, dígitos y `_`, sin empezar por dígito.
-* **Comentarios:** `//` hasta el fin de línea.
-* **Literales binarios:** `b"..."` (soporta escapes `\xHH`, `\r`, `\n`, `\t`, `\0`, `\\`, `\"`).
-* **Posicionamiento binario:** `@<offset>` (ej. `@0`, `@8`, `@header.e_shoff`).
-* **Resolución de miembros/namespaces:** `::` (ej. `File::open`, `cap::read`, `Encoding::Hex`).
-* **Rangos / slicing:** `a..b` (exclusivo), `a..=b` (inclusivo).
-* **Propagación de errores:** `!` en firma de función, `try` en expresiones e iteraciones.
-* **Literal de `struct` o `class`:** `Nombre { campo: valor }`. Justo antes de un
-  bloque (la condición de `if` o `while`, lo recorrido por `for`, lo comparado
-  por `match`, la cláusula `with`) una `{` abre el bloque; ahí el literal se
-  escribe entre paréntesis.
+### Literals and Key Operators
+* **Integers:** decimal, `0x`, `0o`, and `0b`, with `_` digit separators (`1_000`).
+* **Strings:** `"..."`, always UTF-8; supports the escapes below and `\u{…}`.
+  An `\xHH` that does not form valid UTF-8 is an error: use `b"..."` for raw bytes.
+* **Identifiers:** ASCII letters, digits, and `_`, not starting with a digit.
+* **Comments:** `//` to end of line.
+* **Binary literals:** `b"..."` (supports `\xHH`, `\r`, `\n`, `\t`, `\0`, `\\`, `\"` escapes).
+* **Binary positioning:** `@<offset>` (e.g., `@0`, `@8`, `@header.e_shoff`).
+* **Member/namespace resolution:** `::` (e.g., `File::open`, `cap::read`, `Encoding::Hex`).
+* **Ranges / slicing:** `a..b` (exclusive), `a..=b` (inclusive).
+* **Error propagation:** `!` in function signatures, `try` in expressions and iterations.
+* **`struct` or `class` literal:** `Name { field: value }`. Immediately before a block (the condition of `if` or `while`, the iterable of `for`, the scrutinee of `match`, the `with` clause), `{` opens the block; in those positions, a literal must be parenthesized.
 
 ---
 
-## 3. Funciones, Capacidades y Manejo de Errores
+## 3. Functions, Capabilities, and Error Handling
 
-### 3.1 Firma de Funciones
+### 3.1 Function Signatures
 ```lunitte
 fn name(param: Type, ...) -> ReturnType ! ErrorA, ErrorB
     with cap::read(path), cap::write(path)
@@ -47,37 +44,34 @@ fn name(param: Type, ...) -> ReturnType ! ErrorA, ErrorB
     ...
 }
 ```
-* **`! ErrorA, ErrorB`:** Declara el conjunto explícito de errores propagables por la función. No existen excepciones ocultas.
-* **`try expr`:** Evalúa `expr`; si produce un error contenido en la lista `!` de la función actual, retorna inmediatamente propagando ese error al llamador.
-* **`for item in try stream`:** Propaga errores producidos al avanzar el iterador incremental del stream.
-* **`with cap::...`:** Declara las capacidades requeridas en tiempo de ejecución/compilación. Una función sin `cap::write(...)` no puede abrir recursos en modo escritura ni invocar funciones que requieran `cap::write`.
+* **`! ErrorA, ErrorB`:** Declares the explicit set of errors that the function may propagate. There are no hidden exceptions.
+* **`try expr`:** Evaluates `expr`; if it produces an error listed in the current function's `!` clause, returns immediately, propagating that error to the caller.
+* **`for item in try stream`:** Propagates errors raised while advancing the stream's incremental iterator.
+* **`with cap::...`:** Declares required capabilities at compile/runtime. A function without `cap::write(...)` cannot open resources in write mode or call functions that require `cap::write`.
 
-### 3.2 `defer` y Cierre Explícito
-* `defer expr;` ejecuta `expr` al salir del scope actual en orden LIFO (tanto en retorno normal como en propagación por `try`).
-* Los argumentos de `expr` se evalúan al salir del scope, no al registrar el
-  `defer`.
-* `defer` puede ser una sentencia de un bloque o la rama completa de un `match`;
-  en una rama, se ejecuta al salir de esa rama.
-* Los `defer` pendientes también se ejecutan ante una trampa. Si uno de ellos
-  falla, se abandona y siguen los demás; se informa la primera trampa.
-* `defer file.close();` garantiza la liberación del descriptor/recurso ignorando errores de cierre.
-* Cuando el programa necesita observar y manejar un error de cierre/flush, debe usar `try file.close();` explícitamente antes de salir del scope.
+### 3.2 `defer` and Explicit Closing
+* `defer expr;` runs `expr` when exiting the current scope in LIFO order (both on normal return and on `try` propagation).
+* The arguments of `expr` are evaluated when exiting the scope, not when registering the `defer`.
+* `defer` may appear as a statement in a block or as the entire body of a `match` arm; in an arm, it runs when leaving that arm.
+* Pending `defer`s also run on a trap. If one of them fails, it is aborted and the remaining ones still run; the first trap is reported.
+* `defer file.close();` guarantees descriptor/resource release, ignoring close errors.
+* When the program needs to observe and handle a close/flush error, it must call `try file.close();` explicitly before leaving the scope.
 
 ---
 
-## 4. Garantías Formales de `inspect`
+## 4. Formal Guarantees of `inspect`
 
-La expresión `inspect <resource> { ... }` produce un reporte tipado y **debe cumplir las siguientes 6 garantías**:
-1. **Reutilización:** Consultas equivalentes dentro del mismo bloque `inspect` reutilizan resultados ya calculados.
-2. **Demanda (Lazy):** Solo se leen las regiones necesarias para resolver los campos solicitados.
-3. **Caché de regiones:** Los rangos de bytes ya leídos durante el bloque pueden mantenerse en caché mientras dura la inspección.
-4. **Independencia de capas:** La validación estructural (`structure`) nunca se asume a partir de la identidad (`identity`), ni viceversa. Una clave de `meta` que no se puede calcular queda como error de esa clave, sin invalidar `identity`, `structure` ni las demás claves.
-5. **Solo lectura:** `inspect` es estrictamente inmutable; no puede modificar el recurso inspeccionado.
-6. **Política de consistencia:** Si el recurso subyacente cambia (tamaño, mtime o generación) durante la ejecución de un `inspect`, el runtime debe abortar la inspección con `IoError::ConcurrentModification` (o operar sobre un snapshot consistente si el host lo provee), evitando mezclar identidad de una versión con estructura de otra.
+The expression `inspect <resource> { ... }` produces a typed report and **must satisfy these 6 guarantees**:
+1. **Reuse:** Equivalent queries within the same `inspect` block reuse already-computed results.
+2. **On-Demand (Lazy):** Only the regions required to resolve the requested fields are read.
+3. **Region Caching:** Byte ranges already read during the block may remain cached for the duration of the inspection.
+4. **Layer Independence:** Structural validation (`structure`) is never assumed from identity (`identity`), nor vice versa. A `meta` key that fails to compute becomes an error for that key alone, without invalidating `identity`, `structure`, or other keys.
+5. **Read-Only:** `inspect` is strictly immutable; it cannot modify the inspected resource.
+6. **Consistency Policy:** If the underlying resource changes (size, mtime, or generation) during an `inspect` execution, the runtime must abort the inspection with `IoError::ConcurrentModification` (or operate on a consistent snapshot if provided by the host), preventing identity from one version from being mixed with structure from another.
 
 ---
 
-## 5. Gramática EBNF Resumida (v0.1)
+## 5. Summary EBNF Grammar (v0.1)
 
 ```ebnf
 program        := (annotation* declaration)*
@@ -125,63 +119,44 @@ cap_spec       := "with" cap_expr ("," cap_expr)*
 
 ---
 
-## 6. Tipos y objetos
+## 6. Types and Objects
 
-| Construcción | Semántica | Uso |
+| Construct | Semantics | Use |
 | :--- | :--- | :--- |
-| `struct` | Valor, sin herencia, layout predecible | Cabeceras, registros, datos densos |
-| `class` | Referencia, herencia simple, varias interfaces | Tipos de archivo, recursos, entidades |
-| `interface` | Contrato, con métodos por defecto | Capacidades transversales |
-| `enum` | Variantes con datos, `match` exhaustivo | Resultados y alternativas |
+| `struct` | Value, no inheritance, predictable layout | Headers, records, dense data |
+| `class` | Reference, single inheritance, multiple interfaces | File types, resources, entities |
+| `interface` | Contract, with default methods | Cross-cutting capabilities |
+| `enum` | Variants with data, exhaustive `match` | Results and alternatives |
 
-* Clases y métodos son cerrados salvo que se marquen `open`. Existen `abstract`,
-  `protected`, `super` y `@override` (obligatorio).
-* Un `format` es un tipo. `inspect file using Png` devuelve `Png ! FormatError, IoError`.
-* Un `struct` no puede contenerse a sí mismo, ni a través de `T?` u otro
-  `struct`: su tamaño sería infinito. Las estructuras recursivas son `class`.
-* `impl Tipo { }` añade métodos a un `struct`; `impl Interfaz for Tipo { }` lo adapta.
-* Genéricos: `fn max<T: Ord>(a: T, b: T) -> T`. Opcionales: `T?`; no hay `null` implícito.
-* El tipo de una tupla se escribe `(A, B)`. Unos paréntesis con un solo tipo
-  agrupan: `[]u8?` es una lista de opcionales y `([]u8)?` una lista opcional.
-  * Un límite es una interfaz, con sus argumentos: `X: Show<T>` exige que `X`
-    implemente `Show<T>` y puede decidir `T`. Se comprueba donde se crea un valor,
-    donde se llama a la función y en cada tipo escrito (`Box<u8>?` incluido).
-  * El código genérico se compila una vez por conjunto de tipos. Es un error que
-    una cadena de llamadas o de valores vuelva a su origen con un tipo mayor
-    (`fn f<T>(x: T) { f([x]); }`).
-  * `Eq` es del lenguaje y no se implementa: todo valor se compara con `==`.
-  * `Ord` es `interface Ord { fn compare(&self, other: Self) -> i64; }`. Los
-    números y `str` ya lo cumplen; un tipo propio lo implementa y con ello admite
-    `<`, `<=`, `>` y `>=`, según el signo de `compare`.
-  * Un método con un parámetro `Self` no se puede llamar sobre un valor de tipo
-    interfaz, ni esa interfaz sirve de argumento de su propio límite: no se sabe
-    de qué tipo es el otro. En una jerarquía, `Self` es la clase más alta que
-    implementa la interfaz.
-  * La inferencia no depende del orden: los literales sin tipo y `None` toman el
-    que decidan los demás argumentos (`pick(1, x)` es como `pick(x, 1)`).
-* `==` compara contenido y `===` identidad. `==` no tiene límite de profundidad
-  y termina sobre datos con ciclos: dos valores son iguales si ningún camino
-  desde ellos llega a algo distinto.
-* `emit` no admite, ni dentro de otro valor, un resultado sin manejar.
-* Lo que un cursor lee de un `format` con `meta` no tiene `meta`: no puede
-  guardarse donde se guarda lo que da `inspect`.
-* Las firmas se declaran; dentro de una función los tipos se infieren.
-* No hay conversiones implícitas (`as`). El desbordamiento aritmético es un error.
-* Módulos: un archivo es un módulo. Ver §6.1.
+* Classes and methods are closed unless marked `open`. `abstract`, `protected`, `super`, and `@override` (mandatory) are supported.
+* A `format` is a type. `inspect file using Png` returns `Png ! FormatError, IoError`.
+* A `struct` cannot contain itself, not even through `T?` or another `struct`: its size would be infinite. Recursive structures must be `class`es.
+* `impl Type { }` adds methods to a `struct`; `impl Interface for Type { }` adapts it.
+* Generics: `fn max<T: Ord>(a: T, b: T) -> T`. Optionals: `T?`; there is no implicit `null`.
+* A tuple type is written `(A, B)`. Parentheses around a single type group: `[]u8?` is a list of optionals and `([]u8)?` is an optional list.
+  * A bound is an interface with its arguments: `X: Show<T>` requires `X` to implement `Show<T>` and may determine `T`. It is checked where a value is created, where the function is called, and in every written type (`Box<u8>?` included).
+  * Generic code is compiled once per set of type arguments. It is an error for a chain of calls or values to return to its origin with a larger type (`fn f<T>(x: T) { f([x]); }`).
+  * `Eq` is built into the language and cannot be implemented manually: every value supports `==`.
+  * `Ord` is `interface Ord { fn compare(&self, other: Self) -> i64; }`. Numbers and `str` implement it out of the box; a custom type can implement it to support `<`, `<=`, `>`, and `>=` according to the sign of `compare`.
+  * A method with a `Self` parameter cannot be called on a value of interface type, nor can that interface be used as an argument to its own bound: the concrete type of the other operand is unknown. In a hierarchy, `Self` is the highest class implementing the interface.
+  * Type inference is order-independent: untyped literals and `None` take the type determined by the remaining arguments (`pick(1, x)` behaves like `pick(x, 1)`).
+* `==` compares content and `===` compares identity. `==` has no depth limit and terminates on cyclic data: two values are equal if no path from either reaches a differing value.
+* `emit` does not accept an unhandled result, even nested inside another value.
+* Data read by a cursor from a `format` with `meta` has no `meta`: it cannot be stored where the result of `inspect` is stored.
+* Signatures are declared; inside a function, types are inferred.
+* There are no implicit conversions (`as`). Arithmetic overflow is a trap.
+* Modules: one file is one module. See §6.1.
 
-### 6.1 Módulos y visibilidad
-* **Raíz del proyecto:** el directorio más cercano, hacia arriba, que tenga un
-  archivo `lunitte.toml`; sin él, el directorio del archivo que se ejecuta.
-* El manifiesto puede nombrar el proyecto y su archivo de entrada; un directorio
-  con manifiesto se puede usar donde se pide un archivo (`lunitte run .`):
+### 6.1 Modules and Visibility
+* **Project root:** the nearest ancestor directory containing a `lunitte.toml` file; without one, the directory of the executed file.
+* The manifest may name the project and its entry file; a directory with a manifest can be passed wherever a file is expected (`lunitte run .`):
 
   ```toml
   [project]
-  name = "audio"          # por omisión, el nombre del directorio
-  entry = "src/main.lun"  # por omisión, main.lun
+  name = "audio"          # defaults to the directory name
+  entry = "src/main.lun"  # defaults to main.lun
   ```
-* **Dependencias:** otros proyectos con su propio `lunitte.toml`, en una carpeta o
-  en un repositorio git (a lo sumo uno de `rev`, `tag` o `branch`):
+* **Dependencies:** other projects with their own `lunitte.toml`, in a local folder or a git repository (at most one of `rev`, `tag`, or `branch`):
 
   ```toml
   [dependencies]
@@ -189,83 +164,54 @@ cap_spec       := "with" cap_expr ("," cap_expr)*
   riff = { git = "https://example.com/riff.git", tag = "v1" }
   ```
 
-  El nombre de la dependencia es el primer segmento de sus módulos y es único en
-  todo el programa: `use audio::Wave;` lee su archivo de entrada y
-  `use audio::wav::Wave;` su `wav.lun`. Dentro de un paquete, `use` es relativo a
-  él y solo ve las dependencias que declara. Un módulo y una dependencia no pueden
-  llamarse igual.
-* `lunitte fetch` descarga lo que falta y fija cada commit en `lunitte.lock`;
-  `lunitte update` los mueve. Ningún otro comando usa la red. Lo descargado queda
-  en `LUNITTE_HOME` (por omisión `~/.lunitte`), sin ejecutar hooks ni crear
-  enlaces simbólicos, y un paquete descargado no puede depender de una carpeta
-  fuera de él.
-* `use audio::wav::Wave;` carga `audio/wav.lun` desde la raíz y trae el nombre
-  `Wave`. `use audio::wav::{Wave, Riff};` trae varios.
-* `use audio::wav;` trae el módulo: se usa como `wav::parse()`, `wav::Wave` o
-  `wav::Wave { … }`, y sirve también para cargar sus `impl`. `use audio::wav as w;`
-  le da otro nombre. Sus formatos en `using`, `extends` y `via` se importan por
-  nombre. `use std::…` es la biblioteca estándar.
-  Los módulos pueden importarse entre sí.
-* Cada módulo tiene su propio espacio de nombres: dos archivos pueden declarar
-  el mismo nombre. Un nombre de otro módulo se usa solo si se importó, y
-  `use a::Header as Cabecera;` lo trae con otro nombre.
-* `fn`, `format`, `struct`, `class`, `enum`, `interface` y `annotation` se
-  exportan con `pub`; sin él son privados de su módulo.
-* Lo que una declaración `pub` muestra (parámetros, retorno, errores, campos y
-  variantes) también debe ser `pub`.
-* Los campos de un `struct` y los métodos de sus `impl` sin `pub` son visibles
-  solo en el módulo que los declara. Los métodos de `impl Interfaz for T` son tan
-  visibles como la interfaz.
-* Los miembros de una `class` son privados salvo `protected` (subclases) o `pub`.
+  The dependency name is the first segment of its modules and is unique across the program: `use audio::Wave;` loads its entry file and `use audio::wav::Wave;` loads its `wav.lun`. Inside a package, `use` is relative to that package and only sees the dependencies it declares. A module and a dependency cannot share the same name.
+* `lunitte fetch` downloads missing dependencies and pins each commit in `lunitte.lock`; `lunitte update` advances them. No other command uses the network. Downloaded packages live in `LUNITTE_HOME` (default `~/.lunitte`), without running hooks or creating symlinks, and a downloaded package cannot depend on a local path outside itself.
+* `use audio::wav::Wave;` loads `audio/wav.lun` from the root and brings `Wave` into scope. `use audio::wav::{Wave, Riff};` imports multiple items.
+* `use audio::wav;` imports the module: accessed as `wav::parse()`, `wav::Wave`, or `wav::Wave { … }`, and also loads its `impl`s. `use audio::wav as w;` aliases it. Its formats in `using`, `extends`, and `via` are imported by name. `use std::…` is the standard library. Modules may import one another.
+* Each module has its own namespace: two files may declare the same name. A name from another module is usable only if imported, and `use a::Header as AliasedHeader;` imports it under a different name.
+* `fn`, `format`, `struct`, `class`, `enum`, `interface`, and `annotation` are exported with `pub`; without it, they are private to their module.
+* Everything exposed by a `pub` declaration (parameters, return type, errors, fields, and variants) must also be `pub`.
+* `struct` fields and `impl` methods without `pub` are visible only in the module that declares them. Methods of `impl Interface for T` have the visibility of the interface.
+* `class` members are private unless marked `protected` (subclasses) or `pub`.
 
-### 6.2 Errores y opcionales
-* Una llamada a una función con `!` se consume con `try` o con `match` sobre
-  `Ok(v)` / `Err(e)`.
-* Una función falla con `return Err(valor)`, de un tipo listado en su `!`.
-* Un `T?` se construye con `Some(v)` o `None`; un `T` se admite donde se espera `T?`.
+### 6.2 Errors and Optionals
+* A call to a function with `!` is consumed with `try` or with `match` on `Ok(v)` / `Err(e)`.
+* A function fails with `return Err(value)`, of a type listed in its `!` clause.
+* A `T?` is constructed with `Some(v)` or `None`; a `T` is accepted wherever `T?` is expected.
 
-### 6.3 Operadores
+### 6.3 Operators
 
-De menor a mayor precedencia:
+From lowest to highest precedence:
 
-| Operadores | Operandos |
+| Operators | Operands |
 |---|---|
 | `\|\|` | `bool` |
 | `&&` | `bool` |
-| `==` `!=` `===` `<` `<=` `>` `>=` | según el tipo |
-| `..` `..=` | enteros |
-| `\|` | enteros del mismo tipo |
-| `^` | enteros del mismo tipo |
-| `&` | enteros del mismo tipo |
-| `<<` `>>` | entero; la cuenta, cualquier entero |
-| `+` `-` | numéricos del mismo tipo |
-| `*` `/` `%` | numéricos del mismo tipo |
-| `as`, luego prefijos `!` `-` `~` `&` `try` | |
+| `==` `!=` `===` `<` `<=` `>` `>=` | depending on type |
+| `..` `..=` | integers |
+| `\|` | integers of the same type |
+| `^` | integers of the same type |
+| `&` | integers of the same type |
+| `<<` `>>` | integer; shift count may be any integer |
+| `+` `-` | numeric of the same type |
+| `*` `/` `%` | numeric of the same type |
+| `as`, then prefixes `!` `-` `~` `&` `try` | |
 
-* Los operadores de bits actúan al ancho del tipo: `~0` de un `u8` es 255.
-* `<<` descarta los bits que salen; no es un desbordamiento.
-* `>>` conserva el signo en los tipos con signo.
-* Desplazar tantos bits como el ancho del tipo o más, o una cantidad negativa,
-  es una trampa.
-* `<<` y `>>` se escriben sin espacio entre sus dos signos.
-* Dentro de un `format` también valen; ahí las cuentas son de 128 bits y un
-  `<<` que pierda bits invalida el valor.
+* Bitwise operators act at the type's width: `~0` on a `u8` is 255.
+* `<<` discards shifted-out bits; it does not overflow.
+* `>>` preserves the sign on signed types.
+* Shifting by at least the bit width of the type, or by a negative amount, is a trap.
+* `<<` and `>>` are written with no space between the two symbols.
+* Inside a `format`, the same operators apply; arithmetic there is 128-bit and a `<<` that drops bits invalidates the value.
 
-### 6.4 Control
-* `if`/`else`, `while`, `for … in`, `break`, `continue` y `match` exhaustivo.
-* Un literal entero sin contexto es `i64` en cuanto recibe un nombre (`let`,
-  la variable de un `for` o de un patrón). En un rango, el extremo con tipo decide
-  el de ambos; `for i: u64 in 0..n` se lo da a los literales.
-* Toda expresión de un programa válido tiene un tipo. Si nada lo decide
-  (`emit None;`, `emit [];`), hay que anotarlo.
+### 6.4 Control Flow
+* `if`/`else`, `while`, `for … in`, `break`, `continue`, and exhaustive `match`.
+* An untyped integer literal defaults to `i64` once bound to a name (`let`, a `for` variable, or a pattern binding). In a range, a typed endpoint determines the type of both ends; `for i: u64 in 0..n` types the literals as `u64`.
+* Every expression in a valid program has a type. If nothing determines it (`emit None;`, `emit [];`), it must be annotated.
 
-`match` ejecuta el primer brazo cuyo patrón acepta el valor y cuya condición, si
-la tiene (`patrón if condición -> …`), se cumple. Debe cubrir todos los valores;
-un brazo con condición no cubre ninguno, y un brazo al que no puede llegar ningún
-valor produce un aviso.
+`match` executes the first arm whose pattern matches the value and whose guard, if present (`pattern if condition -> …`), holds. It must be exhaustive; an arm with a guard covers nothing for exhaustiveness, and an unreachable arm produces a warning.
 
-`match` también es una expresión. Cada brazo da entonces un valor del mismo tipo,
-o sale con `return`, `break` o `continue`.
+`match` is also an expression. Each arm then yields a value of the same type, or exits via `return`, `break`, or `continue`.
 
 ```text
 let size = match shape {
@@ -275,46 +221,34 @@ let size = match shape {
 };
 ```
 
-| Patrón | Acepta |
+| Pattern | Matches |
 |---|---|
-| `_` | cualquier valor |
-| `nombre` | cualquier valor, y lo nombra |
-| `10`, `-1`, `true`, `"a"`, `b"a"` | ese valor |
-| `0..10`, `-5..=5` | los enteros del rango |
-| `A \| 3..=5` | lo que acepte alguna alternativa; no pueden nombrar nada |
-| `Variante(p, …)`, `Enum::Variante` | esa variante, si sus datos encajan |
-| `Some(p)`, `None`, `Ok(p)`, `Err(p)` | opcionales y resultados |
-| `(p, q)` | una tupla |
+| `_` | any value |
+| `name` | any value, binding it to `name` |
+| `10`, `-1`, `true`, `"a"`, `b"a"` | that exact value |
+| `0..10`, `-5..=5` | integers in the range |
+| `A \| 3..=5` | any matching alternative; cannot bind names |
+| `Variant(p, …)`, `Enum::Variant` | that variant, if its payload matches |
+| `Some(p)`, `None`, `Ok(p)`, `Err(p)` | optionals and results |
+| `(p, q)` | a tuple |
 
-Los rangos que juntos cubren todo un entero de hasta 64 bits bastan: no hace
-falta `_`. Sobre un `enum`, un opcional o un resultado, un nombre con mayúscula
-que no sea una variante es un error, y no un patrón que lo acepta todo.
+Ranges that together cover an entire integer type of up to 64 bits are sufficient: `_` is not required. On an `enum`, optional, or result, a capitalized name that is not a variant is an error rather than a catch-all pattern.
 
-### 6.5 Capacidades a través de llamadas
-* Llamar a una función que declara `with cap::read(p)` exige que el llamador
-  declare la capacidad sobre el argumento que pasa como `p`.
-* El nombre raíz de una capacidad no se puede reasignar ni redefinir.
-* Un método que sobrescribe o implementa otro no puede exigir capacidades que
-  el original no exige.
-* `File::open` con un modo que no sea literalmente `OpenMode::ReadOnly` exige
-  también `cap::write`.
+### 6.5 Capabilities Across Calls
+* Calling a function that declares `with cap::read(p)` requires the caller to declare the capability on the argument passed as `p`.
+* The root identifier of a capability cannot be reassigned or shadowed.
+* An overriding or implementing method cannot require capabilities that the original does not require.
+* `File::open` with any mode other than literally `OpenMode::ReadOnly` also requires `cap::write`.
 
-### 6.6 Mutabilidad
-* `let` da acceso de solo lectura: asignar campos o llamar a métodos `&mut self`
-  exige `let mut`, una referencia `&mut`, o un campo `let mut`.
-* Asignar a una referencia `&mut` de un entero, float, `bool`, `str` o `[]u8`
-  escribe en lo referido: con `p: &mut u32`, `p = 7;` cambia el original.
-  Asignar `&mut x` hace que apunte a otro sitio.
-* `&mut data[i]` sobre `[]u8` refiere a ese byte.
-* `lista.push(valor)` añade al final de un `[]T` o `[]u8` mutable.
+### 6.6 Mutability
+* `let` grants read-only access: assigning fields or calling `&mut self` methods requires `let mut`, a `&mut` reference, or a `let mut` field.
+* Assigning to a `&mut` reference of an integer, float, `bool`, `str`, or `[]u8` writes through to the referent: with `p: &mut u32`, `p = 7;` updates the original. Assigning `&mut x` rebinds it to point elsewhere.
+* `&mut data[i]` on `[]u8` refers to that byte.
+* `list.push(value)` appends to a mutable `[]T` or `[]u8`.
 
-### 6.7 Orden de bytes en código
-* Los tipos del código no tienen orden de bytes (`u16`). Solo lo llevan los de
-  un `format` y los de `cursor.read::<u16be>()` / `peek`.
-* `cursor.read` y `peek` admiten un primitivo, un `format` y `[n]T` de
-  cualquiera de ellos, con `n` entero calculado al ejecutar
-  (`read::<[count]u16le>()`). Los offsets que declare un `format` leído así son
-  relativos a la posición del cursor.
+### 6.7 Byte Order in Code
+* Code types do not carry byte order (`u16`). Only `format` types and `cursor.read::<u16be>()` / `peek` carry endianness.
+* `cursor.read` and `peek` accept a primitive, a `format`, or `[n]T` of either, with `n` computed at runtime (`read::<[count]u16le>()`). Offsets declared by a `format` read this way are relative to the cursor's position.
 
 ```lunitte
 interface Auditable {
@@ -339,18 +273,14 @@ class JarFile extends ZipFile {
 }
 ```
 
-## 7. Anotaciones y `@`
+## 7. Annotations and `@`
 
-La posición decide el significado de `@`:
+Position determines the meaning of `@`:
 
-* **Antes** de una declaración, campo, variante o parámetro: anotación
-  (`@test`, `@endian(little)`).
-* **Después** de `layout`, `sig` o del nombre de un campo: offset (`layout @8`).
+* **Before** a declaration, field, variant, or parameter: annotation (`@test`, `@endian(little)`).
+* **After** `layout`, `sig`, or a field name: offset (`layout @8`).
 
-El usuario puede declarar anotaciones (`annotation`) y consultarlas por
-reflexión. Los argumentos van por posición, y después por nombre; un parámetro
-con valor por defecto puede omitirse. Una anotación se escribe una sola vez en
-cada sitio.
+Users may declare custom annotations (`annotation`) and query them via reflection. Arguments are passed positionally, then by name; parameters with default values may be omitted. Each annotation may appear at most once per site.
 
 ```text
 annotation column(title: str, width: u32 = 8);
@@ -361,35 +291,25 @@ struct Size {
 }
 ```
 
-El compilador define:
+Built-in compiler annotations:
 
-| Anotación | Dónde | Efecto |
+| Annotation | Target | Effect |
 |---|---|---|
-| `@lazy` | campo `[n]u8` de un `layout` | Sus bytes se quedan en el archivo: es un `Binary`. |
-| `@override` | método | Obligatoria al redefinir un método heredado. |
-| `@test`, `@test(args: [..])` | función | La ejecuta `lunitte test`. |
-| `@deprecated("motivo")` | declaración, campo, variante o método | Usarlo produce un aviso, salvo desde algo también obsoleto. |
-| `@endian(little\|big)` | `format` | Orden de bytes de los tipos sin sufijo de su `layout`. |
-| `@target(field, variant)` | `annotation` | Dónde puede escribirse; sin ella, en cualquier sitio. |
-| `@inherited` | `annotation` | Una subclase sin la suya tiene la de su base más cercana. |
+| `@lazy` | `[n]u8` field in a `layout` | Its bytes stay in the file: exposed as a `Binary`. |
+| `@override` | method | Mandatory when overriding an inherited method. |
+| `@test`, `@test(args: [..])` | function | Executed by `lunitte test`. |
+| `@deprecated("reason")` | declaration, field, variant, or method | Usage emits a warning, unless called from something also deprecated. |
+| `@endian(little\|big)` | `format` | Default byte order for unsuffixed types in its `layout`. |
+| `@target(field, variant)` | `annotation` | Restricts where it may be placed; without it, allowed anywhere. |
+| `@inherited` | `annotation` | A subclass without its own inherits the nearest base's annotation. |
 
-Las clases que admite `@target` son `annotation`, `class`, `enum`, `field`,
-`format`, `function`, `interface`, `method`, `param`, `struct` y `variant`.
+Valid `@target` kinds are `annotation`, `class`, `enum`, `field`, `format`, `function`, `interface`, `method`, `param`, `struct`, and `variant`.
 
-Un argumento es un literal (entero, con signo si el tipo lo admite, `bool` o
-`str`) o una lista de ellos para un parámetro `[]T`: `@tags(["a", "b"])`. Un
-parámetro `type` recibe el nombre de un tipo declarado, se comprueba que exista y
-se lee como `str`: `annotation versioned(previous: type);`. Un parámetro cuyo
-tipo es otra anotación recibe una: `@field(limit: @range(min: 1))`, también
-dentro de una lista.
+An argument is a literal (integer, signed if the type allows, `bool`, or `str`) or a list of them for a `[]T` parameter: `@tags(["a", "b"])`. A `type` parameter takes a declared type name, checks that it exists, and reads as `str`: `annotation versioned(previous: type);`. A parameter whose type is another annotation accepts an annotation: `@field(limit: @range(min: 1))`, also inside a list.
 
-`lunitte test <archivo>` compila una vez el programa enlazado y ejecuta cada
-`@test` en una máquina virtual propia; con `--native`, compila un solo ejecutable
-y ejecuta cada test en un proceso. En los dos casos el que falla no detiene a los
-demás.
+`lunitte test <file>` compiles the linked program once and runs each `@test` in its own VM; with `--native`, it compiles a single executable and runs each test in a separate process. In both modes, a failing test does not stop the others.
 
-Un test que lee o escribe archivos los nombra en la anotación y los recibe como
-`main`, con los permisos que declare:
+A test that reads or writes files lists them in the annotation and receives them like `main`, with the capabilities it declares:
 
 ```text
 @test(args: ["fixtures/tiny.png"])
@@ -398,25 +318,17 @@ fn reads_the_header(args: []Path) -> void ! IoError
 { … }
 ```
 
-Las rutas son relativas al archivo que declara el test y no pueden salir de su
-directorio: ni con `..`, ni absolutas, ni a través de un enlace simbólico, que se
-comprueba antes de ejecutar el test.
+Paths are relative to the file declaring the test and cannot escape its directory: no `..`, no absolute paths, and no symlinks escaping it (checked before running the test).
 
-### 7.1 Reflexión
+### 7.1 Reflection
 
-Los argumentos de una anotación se conocen al compilar. `on` y `members` se
-resuelven ahí; `of` pregunta al valor por su clase al ejecutar, y el programa
-compilado solo lleva las anotaciones que así se consultan. La declaración `annotation since(version: u32);` es también un tipo, con
-esos parámetros como campos públicos.
+Annotation arguments are known at compile time. `on` and `members` resolve at compile time; `of` queries a value's runtime class, and the compiled program only retains annotations queried this way. A declaration `annotation since(version: u32);` is also a type, with its parameters as public fields.
 
-| Llamada | Resultado |
+| Call | Result |
 |---|---|
-| `since::on(User)` | `since?`: la anotación de la declaración. |
-| `since::on(User, "name")` | `since?`: la de un miembro. |
-| `since::members(User)` | `[](str, since)`: los miembros anotados. |
-| `since::of(value)` | `since?`: la del tipo que el valor tenga al ejecutar. |
+| `since::on(User)` | `since?`: the annotation on the declaration. |
+| `since::on(User, "name")` | `since?`: the annotation on a member. |
+| `since::members(User)` | `[](str, since)`: all annotated members. |
+| `since::of(value)` | `since?`: the annotation on `value`'s runtime type. |
 
-`User` es un `struct`, `class`, `enum`, `interface`, `format` o función. Son
-miembros los campos, las variantes, los parámetros de una función y los métodos.
-Incluyen los heredados (primero) y los de sus `impl`; el que redeclara
-una subclase sustituye al heredado.
+`User` is a `struct`, `class`, `enum`, `interface`, `format`, or function. Members include fields, variants, function parameters, and methods, including inherited ones (first) and those from `impl`s; a subclass redeclaration replaces the inherited one.

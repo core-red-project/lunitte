@@ -60,4 +60,10 @@ const built = await lunitte(['build', 'p.lun'], { 'p.lun': text('fn main() {}') 
 assert.equal(built.code, 2);
 assert.match(built.err, /not available in WebAssembly/);
 
+const untidy = text('fn main() {\nemit 1;\n}\n');
+const formatted = await lunitte(['fmt', 'p.lun'], { 'p.lun': untidy });
+assert.equal(formatted.code, 0, `ERR ${formatted.err}`);
+assert.equal(new TextDecoder().decode(formatted.read('p.lun')), 'fn main() {\n    emit 1;\n}\n');
+assert.deepEqual(untidy, text('fn main() {\nemit 1;\n}\n'), "the caller's bytes are left alone");
+
 console.log('ok: the WASM host');

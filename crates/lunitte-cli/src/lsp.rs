@@ -3,16 +3,18 @@
 //! Diagnostics are those of `check`. Names are found in the tokens, so symbols,
 //! definitions and completion still work in a file that does not parse.
 
-use crate::{EXIT_ERROR, Source, analyse, lowers, module_file};
+use crate::{EXIT_ERROR, Source, analyse, link, lowers, module_file, project};
 use lunitte_syntax::ast::{Block, Stmt};
 use lunitte_syntax::{Item, Keyword, Program, Span, Token, TokenKind};
-use lunitte_typecheck::{Facts, PRELUDE, Type};
+use lunitte_typecheck::{Facts, Member, PRELUDE, PROBE, Type};
 use serde_json::{Value, json};
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{self, BufRead, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::rc::Rc;
 
 /// The largest message read: far above any source file.
 const MAX_MESSAGE: u64 = 64 * 1024 * 1024;
@@ -35,7 +37,17 @@ struct Server {
     open: BTreeMap<PathBuf, String>,
     /// The files each open file left diagnostics on.
     published: BTreeMap<PathBuf, BTreeSet<PathBuf>>,
+    /// The last check of the program each file starts.
+    checked: RefCell<BTreeMap<PathBuf, Rc<Checked>>>,
     shut_down: bool,
+}
+
+/// A program as it was checked, which stands while its files say the same.
+struct Checked {
+    sources: Vec<Source>,
+    analysed: crate::Analysed,
+    /// Each diagnostic and the file it is in.
+    diagnostics: Vec<(PathBuf, Value)>,
 }
 
 /// The next message, or `None` when the input ends.
@@ -107,6 +119,11 @@ impl Server {
         let Some(file) = params["textDocument"]["uri"].as_str().and_then(path) else {
             return false;
         };
+        // Opening, saving or closing a file can make a module or a manifest
+        // appear that no check has read: all of them are made again.
+        if method != "textDocument/didChange" {
+            self.checked.get_mut().clear();
+        }
         let text = match method {
             "textDocument/didOpen" => params["textDocument"]["text"].as_str(),
             // Full synchronisation: the last change is the whole file.
@@ -172,17 +189,32 @@ impl Server {
         }
     }
 
-    /// The files of the program that starts at `file`, and it when it is right.
-    fn program(&self, file: &Path) -> (Vec<Source>, crate::Analysed) {
+    /// The program that starts at `file`, checked again only when one of the
+    /// files it was read from says something else.
+    fn check(&self, file: &Path) -> Rc<Checked> {
+        if let Some(checked) = self.checked.borrow().get(file)
+            && checked
+                .sources
+                .iter()
+                .all(|s| self.read(Path::new(&s.path)).is_ok_and(|t| t == s.text))
+        {
+            return Rc::clone(checked);
+        }
         let text = self.open.get(file).cloned().unwrap_or_default();
         let path = file.to_string_lossy();
-        // shortcut: checked again from the start on each request, keep the result
-        // by version when a project is large enough to feel it.
-        analyse(&path, text, &|f| self.read(f))
+        let (sources, analysed) = analyse(&path, text, &|f| self.read(f));
+        let diagnostics = diagnostics(file, &sources, &analysed);
+        let checked = Rc::new(Checked {
+            sources,
+            analysed,
+            diagnostics,
+        });
+        let mut kept = self.checked.borrow_mut();
+        kept.insert(file.to_path_buf(), Rc::clone(&checked));
+        checked
     }
 
     /// The diagnostics of every file that has or just lost some.
-    // shortcut: every open file is checked on every change.
     fn diagnose(&mut self) -> Vec<(PathBuf, Vec<Value>)> {
         let mut found: BTreeMap<PathBuf, Vec<Value>> = BTreeMap::new();
         // Those that had some are sent again, empty if nothing is left.
@@ -192,46 +224,14 @@ impl Server {
         let mut published = BTreeMap::new();
         for file in self.open.keys() {
             found.entry(file.clone()).or_default();
-            let (sources, analysed) = self.program(file);
-            // Each with the protocol's severity: 1 is an error, 2 a warning.
-            let problems: Vec<_> = match analysed {
-                Ok((program, facts)) => {
-                    let warnings = facts.warnings.iter();
-                    let warnings =
-                        warnings.map(|w| (2, w.module.clone(), w.span, w.message.clone()));
-                    let broken = lowers(&program, &facts).err().into_iter();
-                    let broken = broken.map(|p| (1, p.module, p.span, p.message));
-                    broken.chain(warnings).collect()
-                }
-                Err(problems) => problems
-                    .into_iter()
-                    .map(|p| (1, p.module, p.span, p.message))
-                    .collect(),
-            };
             let mut wrong = BTreeSet::new();
-            for (severity, module, span, message) in problems {
-                let at = if module.is_empty() {
-                    file.clone()
-                } else {
-                    module_file(&file.to_string_lossy(), &module)
-                };
-                let text = sources
-                    .iter()
-                    .find(|s| Path::new(&s.path) == at)
-                    .map_or("", |s| s.text.as_str());
-                let span = span.unwrap_or(Span { start: 0, end: 0 });
-                let diagnostic = json!({
-                    "range": range(text, span),
-                    "severity": severity,
-                    "source": "lunitte",
-                    "message": message,
-                });
+            for (at, diagnostic) in &self.check(file).diagnostics {
                 let list = found.entry(at.clone()).or_default();
                 // Two roots that import the same module say the same.
-                if !list.contains(&diagnostic) {
-                    list.push(diagnostic);
+                if !list.contains(diagnostic) {
+                    list.push(diagnostic.clone());
                 }
-                wrong.insert(at);
+                wrong.insert(at.clone());
             }
             published.insert(file.clone(), wrong);
         }
@@ -240,8 +240,9 @@ impl Server {
     }
 
     fn definition(&self, file: &Path, at: usize) -> Value {
-        let (sources, _) = self.program(file);
-        let found = lookup(&sources, at);
+        let checked = self.check(file);
+        let sources: Vec<&Source> = checked.sources.iter().collect();
+        let found = self.narrow(file, at, lookup(&sources, at));
         let locations: Vec<Value> = found
             .iter()
             .filter(|(source, _)| !source.path.is_empty())
@@ -253,9 +254,10 @@ impl Server {
     }
 
     fn hover(&self, file: &Path, at: usize) -> Value {
-        let (mut sources, analysed) = self.program(file);
-        sources.push(prelude());
-        let found = lookup(&sources, at);
+        let checked = self.check(file);
+        let prelude = prelude();
+        let sources: Vec<&Source> = checked.sources.iter().chain([&prelude]).collect();
+        let found = self.narrow(file, at, lookup(&sources, at));
         let Some((source, decl)) = found.first() else {
             return Value::Null;
         };
@@ -263,7 +265,7 @@ impl Server {
             .trim()
             .to_owned();
         // A `let` without a written type gets the one the checker found.
-        if let (Kind::Local, Ok((program, facts))) = (decl.kind, &analysed) {
+        if let (Kind::Local, Ok((program, facts))) = (decl.kind, &checked.analysed) {
             let module = if Path::new(&source.path) == file {
                 String::new()
             } else {
@@ -276,22 +278,82 @@ impl Server {
         json!({"contents": {"kind": "markdown", "value": format!("```lunitte\n{said}\n```")}})
     }
 
+    /// The members of the value before the `.` that the word at `at` follows.
+    /// The file does not parse while it is being typed, so it is checked with
+    /// a name in that place and what closes the statement.
+    fn members(&self, file: &Path, at: usize) -> Option<BTreeMap<String, Member>> {
+        let text = self.open.get(file)?;
+        let start = text[..at].trim_end_matches(word).len();
+        let end = text.len() - text[at..].trim_start_matches(word).len();
+        if !text[..start].ends_with('.') || text[..start].ends_with("..") {
+            return None;
+        }
+        let path = file.to_string_lossy();
+        let (root, name) = project(&path);
+        ["", ";", ");", ")", "));", " {}"].iter().find_map(|close| {
+            let patched = format!("{}{PROBE}{close}{}", &text[..start], &text[end..]);
+            let mut sources = vec![Source {
+                module: name.clone(),
+                path: path.clone().into_owned(),
+                text: patched,
+            }];
+            let program = link(&root, &name, &|f| self.read(f), &mut sources).ok()?;
+            lunitte_typecheck::members(&program)
+        })
+    }
+
+    /// Leaves, of the declarations of a name after a `.`, those of the type of
+    /// the value before it.
+    fn narrow<'a>(
+        &self,
+        file: &Path,
+        at: usize,
+        found: Vec<(&'a Source, Decl)>,
+    ) -> Vec<(&'a Source, Decl)> {
+        let owner = self.members(file, at).and_then(|members| {
+            let name = &found.first()?.1.name;
+            let owner = &members.get(name)?.owner;
+            Some(owner.rsplit("::").next()?.to_owned())
+        });
+        let Some(owner) = owner else {
+            return found;
+        };
+        let theirs = |d: &Decl| d.container.as_deref() == Some(owner.as_str());
+        if found.iter().any(|(_, d)| theirs(d)) {
+            found.into_iter().filter(|(_, d)| theirs(d)).collect()
+        } else {
+            found
+        }
+    }
+
     fn completion(&self, file: &Path, at: usize) -> Value {
-        let (mut sources, _) = self.program(file);
-        sources.push(prelude());
+        if let Some(members) = self.members(file, at) {
+            let items = members.into_iter().map(|(label, member)| {
+                let kind = if member.method {
+                    Kind::Method
+                } else {
+                    Kind::Field
+                };
+                json!({"label": label, "kind": kind.completion()})
+            });
+            return items.collect();
+        }
+        let checked = self.check(file);
+        let prelude = prelude();
+        let sources = checked.sources.iter().chain([&prelude]);
         let Some(text) = self.open.get(file) else {
             return Value::Null;
         };
-        let before = text[..at].trim_end_matches(|c: char| c.is_alphanumeric() || c == '_');
+        let before = text[..at].trim_end_matches(word);
         let mut items: BTreeMap<String, u8> = BTreeMap::new();
-        // shortcut: after a `.` every member of every type is offered, since a
-        // file being typed does not parse; narrow it when the parser recovers.
+        // Here only when the type before a `.` cannot be known, as in a file
+        // broken elsewhere: then every member is offered.
         let member = before.ends_with('.');
         let of = before.strip_suffix("::").map(|b| {
-            let start = b.trim_end_matches(|c: char| c.is_alphanumeric() || c == '_');
+            let start = b.trim_end_matches(word);
             &b[start.len()..]
         });
-        for (index, source) in sources.iter().enumerate() {
+        for (index, source) in sources.enumerate() {
             for decl in declarations(&source.text) {
                 let wanted = match of {
                     Some(of) => decl.container.as_deref() == Some(of),
@@ -317,6 +379,11 @@ impl Server {
             .map(|(label, kind)| json!({"label": label, "kind": kind}))
             .collect()
     }
+}
+
+/// Whether `c` can be part of a name.
+fn word(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
 }
 
 const KEYWORDS: &[&str] = &[
@@ -352,6 +419,56 @@ const KEYWORDS: &[&str] = &[
     "while",
     "with",
 ];
+
+/// What is wrong with the program that starts at `file`, and where.
+fn diagnostics(
+    file: &Path,
+    sources: &[Source],
+    analysed: &crate::Analysed,
+) -> Vec<(PathBuf, Value)> {
+    // Each with the protocol's severity: 1 is an error, 2 a warning.
+    let problems: Vec<_> = match analysed {
+        Ok((program, facts)) => {
+            let warnings = facts.warnings.iter();
+            let warnings = warnings.map(|w| (2, w.module.clone(), w.span, w.message.clone()));
+            let broken = lowers(program, facts).err().into_iter();
+            let broken = broken.map(|p| (1, p.module, p.span, p.message));
+            broken.chain(warnings).collect()
+        }
+        Err(problems) => problems
+            .iter()
+            .map(|p| (1, p.module.clone(), p.span, p.message.clone()))
+            .collect(),
+    };
+    problems
+        .into_iter()
+        .map(|(severity, module, span, message)| {
+            // The root file has no module in a diagnostic.
+            let found = if module.is_empty() {
+                None
+            } else {
+                sources.iter().find(|s| s.module.join("::") == module)
+            };
+            let (at, text) = match found {
+                Some(s) => (PathBuf::from(&s.path), s.text.as_str()),
+                None if module.is_empty() => (
+                    file.to_path_buf(),
+                    sources.first().map_or("", |s| s.text.as_str()),
+                ),
+                // A module that was named and could not be read.
+                None => (module_file(&file.to_string_lossy(), &module), ""),
+            };
+            let span = span.unwrap_or(Span { start: 0, end: 0 });
+            let diagnostic = json!({
+                "range": range(text, span),
+                "severity": severity,
+                "source": "lunitte",
+                "message": message,
+            });
+            (at, diagnostic)
+        })
+        .collect()
+}
 
 fn prelude() -> Source {
     Source {
@@ -626,8 +743,8 @@ impl Scan<'_> {
 }
 
 /// The declarations that the name at `at` in the first source may refer to.
-fn lookup(sources: &[Source], at: usize) -> Vec<(&Source, Decl)> {
-    let Some(here) = sources.first() else {
+fn lookup<'a>(sources: &[&'a Source], at: usize) -> Vec<(&'a Source, Decl)> {
+    let Some(&here) = sources.first() else {
         return Vec::new();
     };
     let Ok(tokens) = lunitte_syntax::lex(&here.text) else {
@@ -654,7 +771,7 @@ fn lookup(sources: &[Source], at: usize) -> Vec<(&Source, Decl)> {
     let all = |wanted: &dyn Fn(&Decl) -> bool| {
         sources
             .iter()
-            .flat_map(|s| declarations(&s.text).into_iter().map(move |d| (s, d)))
+            .flat_map(|&s| declarations(&s.text).into_iter().map(move |d| (s, d)))
             .filter(|(_, d)| d.name == name && wanted(d))
             .collect::<Vec<_>>()
     };
@@ -918,6 +1035,57 @@ mod tests {
                 .as_str()
                 .is_some_and(|t| t.contains("\n    let item"))
         );
+    }
+
+    #[test]
+    fn a_check_stands_until_a_file_it_read_says_something_else() {
+        let file = std::env::temp_dir().join("lunitte-lsp-kept.lun");
+        let mut server = Server::default();
+        let text = "fn main() {}\n".to_owned();
+        server.open.insert(file.clone(), text);
+        let first = server.check(&file);
+        assert!(std::rc::Rc::ptr_eq(&first, &server.check(&file)));
+        server
+            .open
+            .insert(file.clone(), "fn main() { emit x; }\n".to_owned());
+        let second = server.check(&file);
+        assert!(!std::rc::Rc::ptr_eq(&first, &second));
+        assert_eq!(second.diagnostics.len(), 1);
+    }
+
+    #[test]
+    fn after_a_dot_only_the_members_of_that_type_are_offered() {
+        let file = std::env::temp_dir().join("lunitte-lsp-members.lun");
+        let head = "struct A { wide: u8 }\nstruct B { tall: u8 }\nimpl A { fn grow(&self) {} fn new() {} }\nfn f(x: u8) {}\n";
+        let offered = |line: &str| {
+            let text = format!(
+                "{head}fn main() {{\n    let a = A {{ wide: 1 }};\n    let l: []u8 = [1];\n    {line}\n}}\n"
+            );
+            let at = text.find('|').unwrap_or_default();
+            let mut server = Server::default();
+            server.open.insert(file.clone(), text.replace('|', ""));
+            let found = server.completion(&file, at);
+            let labels = found.as_array().into_iter().flatten();
+            labels
+                .filter_map(|i| i["label"].as_str().map(str::to_owned))
+                .collect::<Vec<_>>()
+        };
+        for line in ["a.|", "a.wi|", "emit a.|", "f(a.|", "let y = a.|"] {
+            assert_eq!(offered(line), ["grow", "wide"], "{line}");
+        }
+        assert_eq!(offered("l.|"), ["count", "encode", "len", "push"]);
+    }
+
+    #[test]
+    fn a_name_after_a_dot_leads_to_the_type_of_the_value() {
+        let file = std::env::temp_dir().join("lunitte-lsp-narrow.lun");
+        let text = "struct A { side: u8 }\nstruct B { side: u16 }\nfn main() {\n    let b = B { side: 1 };\n    emit b.side;\n}\n";
+        let at = text.find("b.side").map_or(0, |n| n + 3);
+        let mut server = Server::default();
+        server.open.insert(file.clone(), text.to_owned());
+        let found = server.definition(&file, at);
+        assert_eq!(found.as_array().map(Vec::len), Some(1), "{found}");
+        assert_eq!(found[0]["range"]["start"]["line"], 1, "{found}");
     }
 
     #[test]

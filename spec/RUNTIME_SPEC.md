@@ -1,43 +1,43 @@
 # Lunitte Runtime Specification (v0.1 Draft)
 
-> **Propósito:** Definir la familia de 10 abstracciones nativas, el ciclo de vida/ownership de recursos, el modelo de errores y el contrato agnóstico `HostAdapter` para ejecutar Lunitte en Native OS, Web y Custom Hosts.
+> **Purpose:** Define the family of 10 native abstractions, resource ownership/lifecycle, the error model, and the platform-agnostic `HostAdapter` contract for running Lunitte on Native OS, Web, and Custom Hosts.
 
 ---
 
-## 1. Las 10 Abstracciones Nativas
+## 1. The 10 Native Abstractions
 
-| Tipo | Responsabilidad | Ownership / Lifecycle |
+| Type | Responsibility | Ownership / Lifecycle |
 | :--- | :--- | :--- |
-| `File` | Recurso de archivo físico o virtual | Recurso con dueño (`close()` explícito o `defer`). |
-| `Binary` | Secuencia de bytes direccionable | Prestado o ligado al `File`/`ArchiveEntry` origen. |
-| `ByteView` | Vista inmutable zero-copy de una región | Referencia gestionada. Usarla tras cerrar el recurso es un error. |
-| `Stream` | Flujo incremental de bytes | Consume chunks bajo demanda; ligado al `File` origen. |
-| `Directory` | Colección jerárquica de recursos | Recurso con dueño; `walk()` respeta `cap::read`. |
-| `Archive` | Contenedor de recursos (ZIP, TAR, etc.) | Recurso con dueño; sus `entry` no sobreviven al cierre del `Archive`. |
-| `Format` | Descripción declarativa de un formato | Inmutable, registrado en el Format Registry. |
-| `Metadata` | Información estructural/asociada extraída | Valor independiente (puede sobrevivir al recurso). |
-| `Signature` | Identidad estructural detectada | Valor independiente; soporta `.matches(...)`. |
-| `Encoding` | Representación textual (`Hex`, `Utf8`, `Base64`) | Tipo de valor / estrategia de codificación. |
+| `File` | Physical or virtual file resource | Owned resource (explicit `close()` or `defer`). |
+| `Binary` | Addressable byte sequence | Borrowed from or tied to the parent `File`/`ArchiveEntry`. |
+| `ByteView` | Zero-copy immutable region view | Managed reference. Using it after closing the resource is an error. |
+| `Stream` | Incremental byte stream | Consumes chunks on demand; tied to the parent `File`. |
+| `Directory` | Hierarchical resource collection | Owned resource; `walk()` respects `cap::read`. |
+| `Archive` | Resource container (ZIP, TAR, etc.) | Owned resource; its `entry` values do not outlive closing the `Archive`. |
+| `Format` | Declarative format description | Immutable, registered in the Format Registry. |
+| `Metadata` | Extracted structural/associated info | Independent value (may outlive the resource). |
+| `Signature` | Detected structural identity | Independent value; supports `.matches(...)`. |
+| `Encoding` | Textual representation (`Hex`, `Utf8`, `Base64`) | Value type / encoding strategy. |
 
 ---
 
-## 2. Separación de Conceptos
+## 2. Separation of Concerns
 
-El runtime prohíbe colapsar estas tres dimensiones:
-1. **File Identity:** Qué formato aparenta tener (`Signature`, extensión, MIME).
-2. **File Structure:** Si sus bytes cumplen el `layout` y checksums de un `Format`.
-3. **File Content:** Los datos y `Metadata` extraídos.
+The runtime forbids collapsing these three dimensions:
+1. **File Identity:** What format it appears to be (`Signature`, extension, MIME).
+2. **File Structure:** Whether its bytes satisfy a `Format`'s `layout` and checksums.
+3. **File Content:** The extracted data and `Metadata`.
 
-Un archivo puede tener `identity.matches(Png) == true` y `structure.ok == false`.
+A file may have `identity.matches(Png) == true` and `structure.ok == false`.
 
 ---
 
-## 3. Contrato `HostAdapter` (Agnóstico de Plataforma)
+## 3. `HostAdapter` Contract (Platform-Agnostic)
 
-La especificación de Lunitte **no conoce** `std::fs`, POSIX, Win32 ni Web File APIs. Todo acceso externo pasa por el contrato `HostAdapter`:
+The Lunitte specification **knows nothing** about `std::fs`, POSIX, Win32, or Web File APIs. All external access goes through the `HostAdapter` contract:
 
 ```rust
-// Representación conceptual del contrato que implementa cada host:
+// Conceptual representation of the contract implemented by each host:
 pub trait HostAdapter {
     fn open(&mut self, path: &Path, mode: OpenMode, caps: &CapSet) -> Result<ResourceId, IoError>;
     fn read_at(&mut self, id: ResourceId, offset: Offset, buf: &mut [u8]) -> Result<ByteCount, IoError>;
@@ -49,21 +49,28 @@ pub trait HostAdapter {
 }
 ```
 
-### Adaptadores Previstos
-1. **`lunitte-host-native`:** Implementa `HostAdapter` sobre el filesystem del sistema operativo.
-2. **Host WASM** (`wasm/lunitte.mjs`): la línea de comandos compilada para
-   `wasm32-wasip1` usa el mismo adaptador nativo; las llamadas WASI que importa
-   las atiende este módulo sobre memoria, `File` / `Blob.slice()` u OPFS
-   (`FileSystemSyncAccessHandle`), o un runtime WASI sobre el sistema de
-   archivos. Un `Blob` es de solo lectura, y en el navegador `Blob` y OPFS
-   exigen un Web Worker. `build` no existe en WASM.
-3. **`lunitte-host-memory` (Testing / Custom):** Implementa `HostAdapter` sobre un VFS en memoria para pruebas deterministas y embebido.
+### Planned Adapters
+1. **`lunitte-host-native`:** Implements `HostAdapter` over the operating system filesystem.
+2. **WASM Host** (`wasm/lunitte.mjs`): the CLI compiled for `wasm32-wasip1` uses the same native adapter; the WASI calls it imports are served by this module over memory, `File` / `Blob.slice()`, or OPFS (`FileSystemSyncAccessHandle`), or by a WASI runtime over the filesystem. A `Blob` is read-only, and in the browser `Blob` and OPFS require a Web Worker. `build` does not exist on WASM.
+3. **`lunitte-host-memory` (Testing / Custom):** Implements `HostAdapter` over an in-memory VFS for deterministic testing and embedding.
 
 ---
 
-## 4. Taxonomía de Errores Tipados
+### What a Program May Touch
+* Capabilities are enforced by the runtime on open, not only by `check`: a path not declared by `main` yields `IoError::PermissionDenied`, compared literally as written.
+* A `Path` comes from arguments, `walk`, or an archive entry—never from an arbitrary string. `walk` grants read access to what it finds inside the granted directory; `Archive` entries grant no capabilities.
+* A filename that `walk` cannot represent as text produces `IoError::Other`.
+* On Unix, opening what `walk` listed verifies it is still the same file: a symlink or replacement placed in its stead yields `IoError::ConcurrentModification`.
+* An open file is considered changed if its size, modification time, or (on Unix) status-change time (`ctime`) changed—which no program can restore.
+* `@test(args: [..])` may only name files inside the project.
+* `check`, `run`, `test`, `build`, and `lsp` never use the network; only `fetch` and `update` do, using git without hooks or submodules. A downloaded package may only depend on what it ships and on `https` or `ssh` repositories.
+* `inspect` on the CLI escapes control characters from the inspected file. `emit` writes strings verbatim.
 
-* **`IoError`:** `NotFound`, `PermissionDenied`, `UnexpectedEof`, `ConcurrentModification`, `ClosedResource`, `Corrupted` (una entrada o un archivo comprimido no coincide con su tamaño o CRC32), `Other(String)`.
+---
+
+## 4. Typed Error Taxonomy
+
+* **`IoError`:** `NotFound`, `PermissionDenied`, `UnexpectedEof`, `ConcurrentModification`, `ClosedResource`, `Corrupted` (an archive entry or compressed file does not match its size or CRC32), `Other(String)`.
 * **`BoundsError`:** `OutOfRange { offset, requested, available }`.
 * **`ParseError`:** `UnexpectedTag`, `InvalidLength`, `Truncated`, `LimitExceeded`.
 * **`IntegrityError`:** `ChecksumMismatch { expected, actual }`.
@@ -71,53 +78,43 @@ pub trait HostAdapter {
 
 ---
 
-## 5. Memoria y referencias
+## 5. Memory and References
 
-* Recolector de basura preciso, de copia: el montón es un arreglo de palabras y
-  cada objeto declara cuáles de las suyas son referencias.
-* Recolectar, copiar y comparar no usan la pila según los datos: una estructura
-  tan profunda o cíclica como quepa en memoria no desborda nada.
-* Las instancias de `class` son referencias. `&T` y `&mut T` apuntan a valores,
-  se pueden guardar y devolver, y el recolector los mantiene vivos. Un `struct`
-  es un valor: sus campos viajan en línea y `T?` no reserva memoria para
-  referencias.
-* El recolector libera memoria, **no cierra recursos**: `File`, `Directory` y
-  `Archive` se cierran con `defer` o `close()`. Usar una vista de un recurso
-  cerrado produce `IoError::ClosedResource`.
-* No hay punteros en el código en Rust del montón: se accede por índices
-  comprobados y no necesita `unsafe`.
+* Precise, copying garbage collector: the heap is an array of words and each object declares which of its fields are references.
+* Collecting, copying, and comparing do not recurse on the call stack proportional to data depth: a structure as deep or cyclic as fits in memory will not overflow the stack.
+* `class` instances are references. `&T` and `&mut T` point to values, can be stored and returned, and the collector keeps them alive. A `struct` is a value: its fields live inline, and `T?` allocates no heap memory for references.
+* The collector reclaims memory; it **does not close resources**: `File`, `Directory`, and `Archive` are closed with `defer` or `close()`. Using a view of a closed resource yields `IoError::ClosedResource`.
+* A cursor, digest, stream, `Binary`, directory, archive or file that nothing holds any more is freed. A file the program opened stays open until it is closed.
+* There are no raw pointers in the Rust heap implementation: access uses bounds-checked indices and requires no `unsafe`.
 
 ---
 
-## 6. Ejecución
+## 6. Execution
 
-* `lunitte run <archivo> [args...]` traduce el programa a una representación
-  intermedia tipada (cada genérico, una copia por tipo usado) y ejecuta `main`,
-  que no devuelve valor y recibe nada o los argumentos (`[]Path` o `[]str`).
-* Las capacidades del programa son las que declara el `with` de `main`, sobre
-  los argumentos recibidos. El host no abre nada fuera de ellas.
-* **Error:** valor de un `enum`, declarado con `!`. Si sale de `main`, el proceso
-  termina con código 1.
-* **Trampa:** desbordamiento, división por cero, índice fuera de rango o
-  profundidad de llamadas (10 000). No se puede capturar; termina con código 2 e
-  indica `archivo:línea:columna`. Antes de salir se ejecutan los `defer`
-  pendientes, de dentro hacia fuera; el host libera los recursos que queden.
-* `write_all_at` sobrescribe bytes existentes; escribir más allá del final es
-  `BoundsError`. Cambiar el tamaño de un archivo corresponde a `format`.
-* `Directory::walk()` y `list_dir` no siguen enlaces simbólicos y omiten todo lo
-  que no sea archivo o directorio.
+* `lunitte run <file> [args...]` lowers the program to a typed intermediate representation (each generic monomorphized per used type) and runs `main`, which returns no value and takes either no parameters or arguments (`[]Path` or `[]str`).
+* The program's capabilities are those declared in `main`'s `with` clause, over the arguments received. The host opens nothing outside them.
+* **Error:** a value of an `enum`, declared with `!`. If it escapes `main`, the process exits with code 1.
+* **Trap:** overflow, division by zero, out-of-bounds index, or call depth (10,000). Cannot be caught; exits with code 2 and reports `file:line:column`. Before exiting, pending `defer`s run from innermost to outermost; the host releases any remaining resources.
+* `write_all_at` overwrites existing bytes; writing past the end is `BoundsError`. Resizing a file belongs to `format`.
+* `Directory::walk()` and `list_dir` do not follow symlinks and skip anything that is not a regular file or directory.
 
-### 6.1 Ejecutables
-`lunitte build <archivo|directorio> [-o <salida>]` produce un ejecutable de la
-máquina en la que corre. Se comporta como `lunitte run`: mismos permisos,
-salida, mensajes, códigos de salida, trampas y `defer`.
+### 6.1 Limits
+Whoever runs a program may limit it; the program cannot set its own limits.
 
-* Todo el programa se compila a código de la máquina desde la misma
-  representación intermedia que ejecuta `run`: no hay intérprete dentro del
-  ejecutable.
-* El ejecutable lleva el texto de sus `format`, no el resto de las fuentes, y no
-  necesita los archivos `.lun`.
-* Enlazar usa el compilador de C del sistema (`cc`, o `CC`) y la biblioteca del
-  runtime que acompaña a `lunitte` (o `LUNITTE_RT`).
-* El programa corre en un hilo con su propia pila, de modo que la recursión
-  llega igual de hondo en cualquier sistema.
+| Limit | `run` and `test` | Executable |
+|---|---|---|
+| Memory: bytes, or with `K`, `M`, `G` | `--max-memory 64M` | `LUNITTE_MAX_MEMORY` |
+| Time: seconds, decimals allowed | `--timeout 2.5` | `LUNITTE_TIMEOUT` |
+
+* `run` and `test` also read the variables; a flag wins. In `run` the flags come before the file: what follows it belongs to the program.
+* Reaching a limit ends the program with code 2, after what it had emitted. No `defer` runs.
+* Memory counts the values of the program. A program is stopped when what it holds passes fifteen sixteenths of the limit. The process takes more than the limit: the collector copies, and the runtime has buffers of its own, bounded elsewhere.
+* In `test` each test has the limits to itself. Each codec run by `inspect` has its own memory.
+
+### 6.2 Executables
+`lunitte build <file|dir> [-o <output>]` produces a native executable for the host machine. It behaves like `lunitte run`: same permissions, output, messages, exit codes, traps, and `defer`.
+
+* The entire program is compiled to machine code from the same intermediate representation that `run` executes: there is no interpreter inside the executable.
+* The executable embeds the text of its `format` declarations, not the rest of the sources, and does not need `.lun` files at runtime.
+* Linking uses the system C compiler (`cc`, or `CC`) and the runtime library shipped alongside `lunitte` (or `LUNITTE_RT`).
+* The program runs on a thread with its own stack so recursion reaches the same depth on every platform.

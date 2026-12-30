@@ -104,8 +104,8 @@ lunitte build examples/list_zip.lun -o list_zip
 lunitte lex <file>
 lunitte parse <file>
 lunitte check <file>
-lunitte run <file> [args...]
-lunitte test <file|dir> [--native]
+lunitte run [limits] <file> [args...]
+lunitte test <file|dir> [--native] [limits]
 lunitte build <file|dir> [-o <output>]
 lunitte inspect <spec> <format> <target>
 lunitte fmt <file|dir>... [--check]
@@ -116,7 +116,9 @@ lunitte update [dir]
 
 `inspect` exits with 0 when the file is valid, 1 when it is not, and 2 on a
 usage, spec or i/o error. `run` exits with 0, 1 on an uncaught error, and 2 on a
-runtime error or when the program does not compile.
+runtime error or when the program does not compile. The limits are
+`--max-memory 64M` and `--timeout 2.5`; a built program reads them from
+`LUNITTE_MAX_MEMORY` and `LUNITTE_TIMEOUT`.
 
 ### Annotations
 

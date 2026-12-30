@@ -1883,3 +1883,161 @@ fn main(args: []Path) -> void ! IoError, FormatError with cap::read(args[0]) {
     assert_ne!(code, Some(0), "{out}{err}");
     assert!(err.contains("input of a codec"), "{out}{err}");
 }
+
+/// Handles that are dropped give their numbers away; those still held keep
+/// naming what they named. Every collection here frees something.
+#[test]
+fn dropped_handles_are_freed_and_held_ones_keep_their_own() {
+    let ((out, err, code), _) = agrees_on_file(
+        "handles-freed",
+        r"use std::{Archive, Digest};
+
+format Blob {
+    layout { size: u8, @lazy data: [size]u8 }
+}
+
+struct Kept { digest: Digest, cursor: Cursor, body: Binary }
+
+fn digest_of(data: []u8) -> Digest {
+    let mut digest = Digest::sha256();
+    digest.update(data);
+    return digest;
+}
+
+fn keep(path: Path) -> Kept ! IoError, FormatError, ParseError, BoundsError with cap::read(path) {
+    // The file is closed, and only its range and cursor are kept.
+    let file = try File::open(path, OpenMode::ReadOnly);
+    let blob = try inspect file using Blob;
+    let mut cursor = blob.data.cursor();
+    emit (try cursor.read::<u8>());
+    return Kept { digest: digest_of(try blob.data[0..2]), cursor: cursor, body: blob.data };
+}
+
+fn main(args: []Path) -> void ! IoError, FormatError, ParseError, BoundsError with cap::read(args[0]) {
+    let mut kept = try keep(args[0]);
+    let archive_of = try File::open(args[0], OpenMode::ReadOnly);
+    let mut sizes: []usize = [];
+    for i in 0..40 {
+        let file = try File::open(args[0], OpenMode::ReadOnly);
+        let blob = try inspect file using Blob;
+        let mut cursor = blob.data.cursor();
+        try cursor.skip(1 as Length);
+        for chunk in try blob.data.stream(3) { sizes.push(chunk.len()); }
+        let digest = digest_of(try blob.data[0..1]).finalize();
+        if i == 39 {
+            emit (try cursor.read::<u8>(), digest.encode(Encoding::Hex), sizes.len());
+        }
+        try file.close();
+    }
+    emit (try kept.cursor.read::<u8>(), kept.body.len(), (try kept.body[0..3]).len());
+    emit kept.digest.finalize().encode(Encoding::Hex);
+    emit archive_of.path();
+    try archive_of.close();
+}
+",
+        b"\x05hello",
+    );
+    assert_eq!(code, Some(0), "{out}{err}");
+}
+
+/// The limits end a program the same way run and built, after what it emitted.
+#[test]
+fn a_program_is_stopped_at_its_limits() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("limits");
+    std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{e}"));
+    let grows = "let mut all: []str = [];\n while true { all.push(\"0123456789012345678\"); }";
+    let spins = "let mut n: u64 = 0;\n while true { n = n ^ 1; }";
+    let cases = [
+        (
+            "grows",
+            grows,
+            "--max-memory",
+            "8M",
+            "LUNITTE_MAX_MEMORY",
+            "memory limit exceeded",
+        ),
+        (
+            "spins",
+            spins,
+            "--timeout",
+            "0.3",
+            "LUNITTE_TIMEOUT",
+            "time limit exceeded",
+        ),
+    ];
+    for (name, body, flag, value, variable, message) in cases {
+        let file = format!("{name}.lun");
+        let source = format!("fn main() -> void {{\n emit 1;\n {body}\n}}\n");
+        std::fs::write(dir.join(&file), &source).unwrap_or_else(|e| panic!("{e}"));
+        let wanted = ("1\n".to_owned(), format!("error: {message}\n"), Some(2));
+        let run = outcome(&mut lunitte(&dir, &["run", flag, value, &file]));
+        assert_eq!(run, wanted, "{name}");
+        let compile = ["build", &file, "-o", name];
+        let built = outcome(lunitte(&dir, &compile).env("LUNITTE_RT", runtime_library()));
+        assert_eq!(built.2, Some(0), "{name}: {}{}", built.0, built.1);
+        let native = outcome(Command::new(dir.join(name)).env(variable, value));
+        assert_eq!(native, wanted, "{name}: compiled");
+
+        // In `test` each test has the limits to itself: the next one runs.
+        let tests = format!("@test\nfn stopped() {{\n {body}\n}}\n@test\nfn after() {{}}\n");
+        std::fs::write(dir.join(&file), tests).unwrap_or_else(|e| panic!("{e}"));
+        for native in [false, true] {
+            let mut args = vec!["test", file.as_str(), flag, value];
+            if native {
+                args.push("--native");
+            }
+            let tested = outcome(lunitte(&dir, &args).env("LUNITTE_RT", runtime_library()));
+            assert_eq!(tested.2, Some(1), "{name}: {}{}", tested.0, tested.1);
+            assert!(tested.0.contains(message), "{name}: {}", tested.0);
+            assert!(
+                tested.0.contains("1 passed, 1 failed"),
+                "{name}: {}",
+                tested.0
+            );
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn formatting_writes_only_the_file_it_was_given() {
+    use std::os::unix::fs::symlink;
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("fmt-links");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{e}"));
+    let untidy = "fn main() {\nemit 1;\n}\n";
+    let read = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap_or_default();
+    std::fs::write(dir.join("a.lun"), untidy).unwrap_or_else(|e| panic!("{e}"));
+    std::fs::write(dir.join("victim"), "kept").unwrap_or_else(|e| panic!("{e}"));
+    // What a downloaded project could leave where a temporary file would go.
+    symlink("victim", dir.join("a.lun.tmp")).unwrap_or_else(|e| panic!("{e}"));
+    symlink("a.lun", dir.join("link.lun")).unwrap_or_else(|e| panic!("{e}"));
+    let said = outcome(&mut lunitte(&dir, &["fmt", "link.lun"]));
+    assert_eq!(said.2, Some(0), "{}", said.1);
+    assert_eq!(read("victim"), "kept");
+    assert!(read("a.lun").contains("    emit 1;"));
+    assert!(dir.join("link.lun").is_symlink());
+    assert!(!dir.join("a.lun").is_symlink());
+}
+
+#[test]
+fn a_command_of_one_file_refuses_a_second() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    for command in ["lex", "parse", "check", "fetch", "update"] {
+        let said = outcome(&mut lunitte(dir, &[command, "a.lun", "b.lun"]));
+        assert_eq!(said.2, Some(2), "{command}: {}{}", said.0, said.1);
+        assert!(said.1.contains("usage"), "{command}: {}", said.1);
+    }
+}
+
+#[test]
+fn a_reader_that_left_is_not_a_crash() {
+    let mut child = lunitte(Path::new("."), &["--help"])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap_or_else(|e| panic!("{e}"));
+    drop(child.stdout.take());
+    let done = child.wait_with_output().unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(String::from_utf8_lossy(&done.stderr), "");
+}

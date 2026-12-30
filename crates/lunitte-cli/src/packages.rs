@@ -174,6 +174,13 @@ impl Project {
                     (dir, inside)
                 }
                 Source::Git(url, wanted) => {
+                    // Otherwise a download could compile in any repository on
+                    // this machine.
+                    if inside.is_some() && !remote(url) {
+                        return Err(format!(
+                            "dependency `{name}`: a downloaded package cannot reach outside itself"
+                        ));
+                    }
                     let found = locked.iter().find(|l| {
                         l.name == name && l.url == *url && l.wanted == wanted_text(wanted.as_ref())
                     });
@@ -344,6 +351,16 @@ fn write_lock(root: &Path, mut lock: Vec<Locked>) -> Result<(), String> {
     fs::write(&file, text).map_err(|e| format!("{}: {e}", file.display()))
 }
 
+/// Whether git would fetch `url` over the network: `https`, `ssh` or the
+/// `user@host:path` form of `ssh`.
+fn remote(url: &str) -> bool {
+    if url.contains("://") {
+        return url.starts_with("https://") || url.starts_with("ssh://");
+    }
+    url.split_once(':')
+        .is_some_and(|(host, _)| host.contains('@') && !host.contains(['/', '\\']))
+}
+
 /// Runs git with no prompts, no hooks, no links and no transport that runs a
 /// command.
 fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
@@ -432,7 +449,7 @@ fn download(
 
 #[cfg(test)]
 mod tests {
-    use super::{LOCK, Mode, Project, git, manifest};
+    use super::{LOCK, Mode, Project, git, manifest, remote};
     use std::fs;
     use std::path::{Path, PathBuf};
 
@@ -543,6 +560,37 @@ mod tests {
         let new = resolve(&dir, Mode::Update).unwrap_or_else(|e| panic!("{e}"));
         assert_ne!(new.file(&path(&["r"])), first.file(&path(&["r"])));
         assert_ne!(lock(), locked);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_download_cannot_depend_on_a_local_repository() {
+        for url in ["https://h/r", "ssh://h/r", "git@h:r.git"] {
+            assert!(remote(url), "{url}");
+        }
+        for url in ["file:///r", "/r", "../r", "./a@b:c", "C:\\r", "ext::sh"] {
+            assert!(!remote(url), "{url}");
+        }
+        let dir = scratch("reach");
+        let remote = dir.join("remote");
+        write(
+            &remote.join("lunitte.toml"),
+            "[dependencies]\np = { git = \"file:///anywhere\" }\n",
+        );
+        let who = "-c user.name=t -c user.email=t@t -c commit.gpgsign=false commit -qm a";
+        let steps = ["init -q".to_owned(), "add .".to_owned(), who.to_owned()];
+        for step in steps {
+            let args: Vec<&str> = step.split(' ').collect();
+            git(&remote, &args).unwrap_or_else(|e| panic!("{e}"));
+        }
+        write(
+            &dir.join("app/lunitte.toml"),
+            &format!(
+                "[dependencies]\nr = {{ git = \"file://{}\" }}\n",
+                remote.display()
+            ),
+        );
+        assert!(said(resolve(&dir, Mode::Fetch)).contains("outside itself"));
         let _ = fs::remove_dir_all(&dir);
     }
 

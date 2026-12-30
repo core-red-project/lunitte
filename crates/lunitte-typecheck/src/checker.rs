@@ -7,6 +7,7 @@ use crate::body::Body;
 use crate::facts::Facts;
 use crate::formats;
 use crate::reflect::{self, Reflected};
+use crate::types::Member;
 use crate::types::{AnnotationParam, Bounds, Def, DefKind, FLOATS, Field, INTS, Sig, Table, Type};
 use lunitte_syntax::ast::{
     Annotation, AnnotationDecl, Expr, FieldDecl, FieldSpec, FnDecl, GenericParam, Item,
@@ -114,20 +115,51 @@ pub fn check_located(program: &Program) -> Result<(), Vec<Diagnostic>> {
 /// Like [`check_located`], returning what was inferred. The facts are keyed by
 /// node address, so they are only valid while `program` is alive and unchanged.
 pub fn analyze(program: &Program) -> Result<Facts, Vec<Diagnostic>> {
+    let mut checker = run(program).map_err(|diagnostic| vec![diagnostic])?;
+    if checker.errors.is_empty() {
+        return Ok(checker.facts);
+    }
+    let sites = std::mem::take(&mut checker.sites);
+    Err(checker
+        .errors
+        .into_iter()
+        .zip(sites)
+        .map(|(error, (item, span))| Diagnostic {
+            module: item
+                .and_then(|i| program.modules.get(i).cloned())
+                .unwrap_or_default(),
+            span,
+            error,
+        })
+        .collect())
+}
+
+/// The field or method name that stands for what is being typed after a `.`.
+pub const PROBE: &str = "lunitte_probe";
+
+/// The members of the value in front of the [`PROBE`] of `program`, each with
+/// whether it is a method. Whatever else is wrong with it does not matter.
+#[must_use]
+pub fn members(program: &Program) -> Option<std::collections::BTreeMap<String, Member>> {
+    run(program).ok()?.probed
+}
+
+/// Checks the whole program. It fails only if the standard library does.
+fn run(program: &Program) -> Result<Checker, Diagnostic> {
     let prelude = lex(PRELUDE)
         .map_err(|e| e.to_string())
         .and_then(|t| parse(&t).map_err(|e| e.to_string()));
     let prelude = match prelude {
         Ok(prelude) => prelude,
         Err(message) => {
-            return Err(vec![Diagnostic {
+            return Err(Diagnostic {
                 module: "std".to_owned(),
                 span: None,
                 error: TypeError::Invalid {
                     context: "std".to_owned(),
                     message,
                 },
-            }]);
+            });
         }
     };
 
@@ -146,22 +178,7 @@ pub fn analyze(program: &Program) -> Result<Facts, Vec<Diagnostic>> {
     checker.locate(None);
     checker.report_holes();
     checker.locate(None);
-    if checker.errors.is_empty() {
-        return Ok(checker.facts);
-    }
-    let sites = checker.sites;
-    Err(checker
-        .errors
-        .into_iter()
-        .zip(sites)
-        .map(|(error, (item, span))| Diagnostic {
-            module: item
-                .and_then(|i| program.modules.get(i).cloned())
-                .unwrap_or_default(),
-            span,
-            error,
-        })
-        .collect())
+    Ok(checker)
 }
 
 fn item_name(item: &Item) -> String {
@@ -184,6 +201,8 @@ pub(crate) struct Checker {
     pub reflected: std::collections::BTreeMap<String, Reflected>,
     pub flows: crate::flow::Flows,
     pub errors: Vec<TypeError>,
+    /// The members found in front of the [`PROBE`].
+    pub probed: Option<std::collections::BTreeMap<String, Member>>,
     /// The module of the item being checked, empty for the root file.
     pub module: String,
     /// The item and span that errors reported from now on belong to.

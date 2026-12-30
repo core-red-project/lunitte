@@ -3,7 +3,7 @@
 //! caller has made the room it asks for: nothing it read can move meanwhile.
 
 use crate::decode::{Form, Wire};
-use crate::heap::Heap;
+use crate::heap::{Heap, Kind};
 use crate::ir::Native;
 use lunitte_binary::BinarySession;
 use lunitte_core::{
@@ -57,6 +57,85 @@ pub struct Raisable {
 /// all of them.
 pub type Grant = (bool, Option<u32>);
 
+/// Things found by number. A number is given again once its thing is freed.
+struct Slab<T> {
+    items: Vec<Option<T>>,
+    free: Vec<usize>,
+}
+
+impl<T> Default for Slab<T> {
+    fn default() -> Self {
+        Self {
+            items: Vec::new(),
+            free: Vec::new(),
+        }
+    }
+}
+
+impl<T> Slab<T> {
+    fn add(&mut self, item: T) -> u64 {
+        let at = self.free.pop().unwrap_or(self.items.len());
+        if at == self.items.len() {
+            self.items.push(None);
+        }
+        self.items[at] = Some(item);
+        at as u64
+    }
+
+    fn get(&self, number: u64) -> Option<&T> {
+        self.items.get(usize::try_from(number).ok()?)?.as_ref()
+    }
+
+    fn get_mut(&mut self, number: u64) -> Option<&mut T> {
+        self.items.get_mut(usize::try_from(number).ok()?)?.as_mut()
+    }
+
+    fn remove(&mut self, number: u64) -> Option<T> {
+        let at = usize::try_from(number).ok()?;
+        let found = self.items.get_mut(at)?.take();
+        if found.is_some() {
+            self.free.push(at);
+        }
+        found
+    }
+
+    /// Frees what `live` has no mark for.
+    fn keep(&mut self, live: &[bool]) -> Vec<(u64, T)> {
+        let dead: Vec<u64> = (0..self.items.len())
+            .filter(|at| self.items[*at].is_some() && !live.get(*at).copied().unwrap_or(false))
+            .map(|at| at as u64)
+            .collect();
+        dead.into_iter()
+            .filter_map(|n| Some((n, self.remove(n)?)))
+            .collect()
+    }
+}
+
+/// The numbers that are still in use, by what they number.
+#[derive(Default)]
+struct Live([Vec<bool>; 6]);
+
+impl Live {
+    fn mark(&mut self, kind: Kind, number: u64) {
+        let marks = &mut self.0[kind as usize];
+        let Ok(at) = usize::try_from(number) else {
+            return;
+        };
+        if at >= marks.len() {
+            marks.resize(at + 1, false);
+        }
+        marks[at] = true;
+    }
+
+    fn of(&self, kind: Kind) -> &[bool] {
+        &self.0[kind as usize]
+    }
+
+    fn has(&self, kind: Kind, number: u64) -> bool {
+        usize::try_from(number).is_ok_and(|at| self.of(kind).get(at) == Some(&true))
+    }
+}
+
 struct File {
     path: String,
     source: Source,
@@ -70,7 +149,7 @@ enum Source {
     /// Found by `walk`: opened when used, one at a time.
     Lazy,
     /// The input of a codec.
-    Input(usize),
+    Input(u64),
     /// An entry of an archive, decompressed when used.
     Entry {
         archive: u64,
@@ -102,13 +181,13 @@ struct Window {
 struct Host {
     inner: Box<dyn HostAdapter>,
     entry: Vec<u8>,
-    windows: Vec<Window>,
+    windows: Slab<Window>,
 }
 
 impl Host {
     fn window(&self, id: ResourceId) -> Option<&Window> {
         let at = id.0.checked_sub(WINDOW).filter(|_| id != ENTRY)?;
-        self.windows.get(usize::try_from(at).ok()?)
+        self.windows.get(at)
     }
 }
 
@@ -198,7 +277,7 @@ fn io_name(error: &IoError) -> &'static str {
 }
 
 struct Stream {
-    file: usize,
+    file: u64,
     chunk: u64,
     position: u64,
 }
@@ -215,7 +294,7 @@ struct Frame {
     /// A codec and its input, not yet handed to the program.
     wanted: Option<(usize, Vec<u8>)>,
     /// The codec that is running, its cursor, its input and its length.
-    running: Option<(usize, usize, usize, u64)>,
+    running: Option<(usize, u64, u64, u64)>,
 }
 
 /// The codecs as the engine sees them during one pass.
@@ -284,6 +363,8 @@ const MAX_CODECS: usize = 64;
 pub enum Outcome {
     /// Words that need no room.
     Words(Vec<u64>),
+    /// These words, then a handle.
+    Handle(Vec<u64>, Kind, u64),
     /// `[0, bytes]`.
     Bytes(Vec<u8>),
     /// `[0, more, bytes]` of a stream.
@@ -310,8 +391,11 @@ impl Outcome {
         let text = |len: usize| Heap::NEW_LIST + 1 + len.div_ceil(8);
         match self {
             Self::Words(_) | Self::Trap(_) => 0,
+            Self::Handle(..) => Heap::HANDLE,
             Self::Bytes(b) | Self::Text(b) => text(b.len()),
-            Self::Handles(_, all, _) => Heap::NEW_LIST + 8 * (all.len() + 4),
+            Self::Handles(_, all, _) => {
+                Heap::NEW_LIST + 8 * (all.len() + 4) + Heap::HANDLE * all.len()
+            }
             Self::Chunk(b) => text(b.as_ref().map_or(0, Vec::len)),
             // The list and its data grow by doubling.
             Self::Arguments(_, all) => {
@@ -330,6 +414,10 @@ impl Outcome {
     pub fn write(self, heap: &mut Heap) -> Vec<u64> {
         match self {
             Self::Words(words) => words,
+            Self::Handle(mut words, kind, number) => {
+                words.push(heap.new_handle(kind, number));
+                words
+            }
             Self::Bytes(b) => vec![0, heap.new_bytes(1, &b)],
             Self::Chunk(Some(b)) => vec![0, 1, heap.new_bytes(1, &b)],
             Self::Chunk(None) => vec![0, 0, 0],
@@ -345,7 +433,8 @@ impl Outcome {
             Self::Text(b) => vec![heap.new_bytes(1, &b)],
             Self::Handles(layout, all, fails) => {
                 let list = heap.new_list(layout);
-                for (at, handle) in all.into_iter().enumerate() {
+                for (at, file) in all.into_iter().enumerate() {
+                    let handle = heap.new_handle(Kind::File, file);
                     heap.extend(list);
                     heap.set(list, at, 0, handle);
                 }
@@ -401,9 +490,9 @@ pub struct Files {
     formats: FormatRegistry,
     format_names: Vec<String>,
     /// The file of each cursor and where it is.
-    cursors: Vec<(u64, u64)>,
-    open: Vec<File>,
-    streams: Vec<Stream>,
+    cursors: Slab<(u64, u64)>,
+    open: Slab<File>,
+    streams: Slab<Stream>,
     /// The file the held entry is of.
     held: Option<u64>,
     /// Entries read before the held one, the most recent at the end.
@@ -413,15 +502,15 @@ pub struct Files {
     readers: Vec<((u64, ResourceId), BinarySession)>,
     /// The open one among the files `walk` found.
     lazy: Option<(u64, ResourceId)>,
-    /// Digests, directories, cursors and streams last until the program ends:
-    /// about 100 bytes for a digest and less for the others.
-    digests: Vec<Sha256>,
-    directories: Vec<(String, bool)>,
+    digests: Slab<Sha256>,
+    directories: Slab<(String, bool)>,
     frames: Vec<Frame>,
     /// The bytes given to each codec that is running.
-    inputs: Vec<Vec<u8>>,
+    inputs: Slab<Vec<u8>>,
     /// The file of each archive, its entries and whether it was closed.
-    archives: Vec<(u64, Vec<u64>, bool)>,
+    archives: Slab<(u64, Vec<u64>, bool)>,
+    /// The files and directories whose paths the heap has not heard of.
+    unnamed: [Vec<u64>; 2],
 }
 
 impl Files {
@@ -452,7 +541,7 @@ impl Files {
             host: Host {
                 inner: host,
                 entry: Vec::new(),
-                windows: Vec::new(),
+                windows: Slab::default(),
             },
             caps,
             arguments,
@@ -464,18 +553,19 @@ impl Files {
                     all.register(f);
                     all
                 }),
-            cursors: Vec::new(),
-            open: Vec::new(),
-            streams: Vec::new(),
+            cursors: Slab::default(),
+            open: Slab::default(),
+            streams: Slab::default(),
             readers: Vec::new(),
             held: None,
             kept: Vec::new(),
             lazy: None,
-            digests: Vec::new(),
-            directories: Vec::new(),
+            digests: Slab::default(),
+            directories: Slab::default(),
             frames: Vec::new(),
-            inputs: Vec::new(),
-            archives: Vec::new(),
+            inputs: Slab::default(),
+            archives: Slab::default(),
+            unnamed: [Vec::new(), Vec::new()],
         })
     }
 
@@ -493,7 +583,7 @@ impl Files {
     /// The host's handle of an open file, or the name of why there is none.
     fn id(&mut self, file: u64) -> Result<ResourceId, &'static str> {
         const CLOSED: &str = "IoError::ClosedResource";
-        let Some(found) = self.open.get(file as usize).filter(|f| !f.closed) else {
+        let Some(found) = self.open.get(file).filter(|f| !f.closed) else {
             return Err(CLOSED);
         };
         match found.source {
@@ -512,13 +602,16 @@ impl Files {
                 Ok(id)
             }
             Source::Range { of, window } => {
-                self.host.windows[window].of = self.id(of)?;
+                let of = self.id(of)?;
+                if let Some(window) = self.host.windows.get_mut(window as u64) {
+                    window.of = of;
+                }
                 Ok(ResourceId(WINDOW + window as u64))
             }
             Source::Input(_) | Source::Entry { .. } if self.held == Some(file) => Ok(ENTRY),
             Source::Input(at) => {
                 self.set_aside();
-                self.host.entry.clone_from(&self.inputs[at]);
+                self.host.entry = self.inputs.get(at).cloned().unwrap_or_default();
                 self.held = Some(file);
                 Ok(ENTRY)
             }
@@ -552,7 +645,7 @@ impl Files {
         };
         let entry = std::mem::take(&mut self.host.entry);
         if matches!(
-            self.open.get(file as usize).map(|f| &f.source),
+            self.open.get(file).map(|f| &f.source),
             Some(Source::Entry { .. })
         ) {
             self.kept.push((file, entry));
@@ -565,25 +658,109 @@ impl Files {
     }
 
     /// Tells `heap` the paths it does not have yet.
-    pub fn name(&self, heap: &mut Heap) {
-        let [files, directories] = &mut heap.paths;
-        files.truncate(self.open.len());
-        files.extend(self.open.iter().skip(files.len()).map(|f| f.path.clone()));
-        directories.extend(
-            self.directories
-                .iter()
-                .skip(directories.len())
-                .map(|d| d.0.clone()),
-        );
+    pub fn name(&mut self, heap: &mut Heap) {
+        let [files, directories] = &mut self.unnamed;
+        for (table, new) in [files, directories].into_iter().enumerate() {
+            for number in new.drain(..) {
+                let path = if table == 0 {
+                    self.open.get(number).map(|f| f.path.clone())
+                } else {
+                    self.directories.get(number).map(|d| d.0.clone())
+                };
+                let paths = &mut heap.paths[table];
+                let at = usize::try_from(number).unwrap_or(0);
+                if paths.len() <= at {
+                    paths.resize(at + 1, String::new());
+                }
+                paths[at] = path.unwrap_or_default();
+            }
+        }
     }
 
     fn add(&mut self, path: String, source: Source) -> u64 {
-        self.open.push(File {
+        let number = self.open.add(File {
             path,
             source,
             closed: false,
         });
-        self.open.len() as u64 - 1
+        self.unnamed[0].push(number);
+        number
+    }
+
+    /// Frees what nothing can name any more. A file that was opened and not
+    /// closed stays: only the program closes it.
+    fn sweep(&mut self, heap: &mut Heap) {
+        if !std::mem::take(&mut heap.collected) {
+            return;
+        }
+        let mut live = Live::default();
+        for (kind, number) in heap.held() {
+            live.mark(kind, number);
+        }
+        for frame in &self.frames {
+            if let Some((_, cursor, ..)) = frame.running {
+                live.mark(Kind::Cursor, cursor);
+            }
+        }
+        for (at, file) in self.open.items.iter().enumerate() {
+            if let Some(file) = file
+                && matches!(file.source, Source::Open(_))
+                && !file.closed
+            {
+                live.mark(Kind::File, at as u64);
+            }
+        }
+        self.cursors.keep(live.of(Kind::Cursor));
+        self.streams.keep(live.of(Kind::Stream));
+        self.digests.keep(live.of(Kind::Digest));
+        self.directories.keep(live.of(Kind::Directory));
+        self.archives.keep(live.of(Kind::Archive));
+        for (file, _) in self.cursors.items.iter().flatten() {
+            live.mark(Kind::File, *file);
+        }
+        for stream in self.streams.items.iter().flatten() {
+            live.mark(Kind::File, stream.file);
+        }
+        for (file, entries, _) in self.archives.items.iter().flatten() {
+            for n in entries.iter().chain([file]) {
+                live.mark(Kind::File, *n);
+            }
+        }
+        // What a live file is made of is live.
+        let mut todo: Vec<u64> = (0..self.open.items.len() as u64)
+            .filter(|n| live.has(Kind::File, *n))
+            .collect();
+        while let Some(number) = todo.pop() {
+            let part_of = match self.open.get(number).map(|f| f.source) {
+                Some(Source::Entry { archive, .. }) => archive,
+                Some(Source::Range { of, .. }) => of,
+                _ => continue,
+            };
+            if !live.has(Kind::File, part_of) {
+                live.mark(Kind::File, part_of);
+                todo.push(part_of);
+            }
+        }
+        let dead = self.open.keep(live.of(Kind::File));
+        let gone: std::collections::HashSet<u64> = dead.iter().map(|d| d.0).collect();
+        for (_, file) in dead {
+            match file.source {
+                Source::Range { window, .. } => {
+                    self.host.windows.remove(window as u64);
+                }
+                Source::Input(at) => {
+                    self.inputs.remove(at);
+                }
+                _ => {}
+            }
+        }
+        self.kept.retain(|k| !gone.contains(&k.0));
+        self.readers.retain(|r| !gone.contains(&r.0.0));
+        self.held = self.held.filter(|n| !gone.contains(n));
+        if let Some((_, id)) = self.lazy.filter(|l| gone.contains(&l.0)) {
+            let _ = self.host.close(id);
+            self.lazy = None;
+        }
     }
 
     fn open_archive(&mut self, path: String) -> Outcome {
@@ -608,12 +785,12 @@ impl Files {
             .into_iter()
             .map(|(name, at)| self.add(name, Source::Entry { archive, at }))
             .collect();
-        self.archives.push((archive, entries, false));
-        Outcome::Words(vec![0, self.archives.len() as u64 - 1])
+        let number = self.archives.add((archive, entries, false));
+        Outcome::Handle(vec![0], Kind::Archive, number)
     }
 
     fn walk(&mut self, directory: u64, layout: u32) -> Outcome {
-        let root = match self.directories.get(directory as usize) {
+        let root = match self.directories.get(directory) {
             Some((path, false)) => path.clone(),
             _ => return self.raise("IoError::ClosedResource", 1),
         };
@@ -644,7 +821,7 @@ impl Files {
 
     /// Closes a file once; only one that was opened has something to release.
     fn close(&mut self, file: u64) -> Outcome {
-        let Some(found) = self.open.get_mut(file as usize).filter(|f| !f.closed) else {
+        let Some(found) = self.open.get_mut(file).filter(|f| !f.closed) else {
             return self.raise("IoError::ClosedResource", 0);
         };
         found.closed = true;
@@ -751,15 +928,20 @@ impl Files {
 
     /// The number of a new file that is `len` bytes of `file`, from `at`.
     fn range(&mut self, file: u64, id: ResourceId, at: u64, len: u64) -> Result<u64, LunitteError> {
+        let Some(source) = self.open.get(file).map(|f| f.source) else {
+            return Err(IoError::ClosedResource.into());
+        };
         // A range of a range is one of the file itself.
-        let (of, window) = match self.open[file as usize].source {
+        let (of, window) = match source {
             Source::Input(_) => {
                 return Err(LunitteError::Spec(
                     "a `@lazy` field cannot be read from the input of a codec".to_owned(),
                 ));
             }
             Source::Range { of, window } => {
-                let outer = &self.host.windows[window];
+                let Some(outer) = self.host.windows.get(window as u64) else {
+                    return Err(IoError::ClosedResource.into());
+                };
                 let (inner, start, seen) = (outer.of, outer.at + at, outer.seen);
                 (
                     of,
@@ -784,19 +966,17 @@ impl Files {
                 )
             }
         };
-        self.host.windows.push(window);
-        let window = self.host.windows.len() - 1;
+        let window = self.host.windows.add(window) as usize;
         Ok(self.add(String::new(), Source::Range { of, window }))
     }
 
     /// How many bytes a `Binary` has. A range knows without asking the file.
     fn len(&mut self, file: u64) -> Outcome {
-        let found = self
-            .open
-            .get(usize::try_from(file).unwrap_or(usize::MAX))
-            .map(|f| f.source);
-        if let Some(Source::Range { window, .. }) = found {
-            return Outcome::Words(vec![self.host.windows[window].len]);
+        let found = self.open.get(file).map(|f| f.source);
+        if let Some(Source::Range { window, .. }) = found
+            && let Some(window) = self.host.windows.get(window as u64)
+        {
+            return Outcome::Words(vec![window.len]);
         }
         match self.id(file).map(|id| self.size(id)) {
             Ok(Ok(size)) => Outcome::Words(vec![size]),
@@ -889,15 +1069,14 @@ impl Files {
             self.frames.pop();
             return Outcome::Words(vec![0, 0]);
         };
-        let (at, length) = (self.inputs.len(), input.len() as u64);
-        self.inputs.push(input);
+        let length = input.len() as u64;
+        let at = self.inputs.add(input);
         let file = self.add("codec input".to_owned(), Source::Input(at));
-        let cursor = self.cursors.len();
-        self.cursors.push((file, 0));
+        let cursor = self.cursors.add((file, 0));
         if let Some(frame) = self.frames.last_mut() {
             frame.running = Some((codec, cursor, at, length));
         }
-        Outcome::Words(vec![codec as u64 + 1, cursor as u64])
+        Outcome::Handle(vec![codec as u64 + 1], Kind::Cursor, cursor)
     }
 
     /// Has `codec` decode `input` when the program asks what is wanted.
@@ -941,40 +1120,21 @@ impl Files {
         else {
             return Outcome::Trap("no codec is running".to_owned());
         };
-        self.inputs[input] = Vec::new();
+        if let Some(bytes) = self.inputs.get_mut(input) {
+            *bytes = Vec::new();
+        }
         let answer = if error != 0 {
             Err(ParseError::InvalidValue)
-        } else if self.cursors[cursor].1 != length {
+        } else if self.cursors.get(cursor).is_none_or(|c| c.1 != length) {
             // A codec must read all it was given.
             Err(ParseError::InvalidLength(Length(length)))
         } else {
             Ok(answered(heap, kind, &words))
         };
-        self.forget(cursor, input);
         if let Some(frame) = self.frames.last_mut() {
             frame.answer = Some(answer);
         }
         Outcome::Words(Vec::new())
-    }
-
-    /// Frees the file, cursor and input made for a codec that has returned.
-    /// They are the last ones: the codecs inside it have freed theirs.
-    fn forget(&mut self, cursor: usize, input: usize) {
-        let file = self.cursors[cursor].0;
-        if cursor + 1 != self.cursors.len()
-            || input + 1 != self.inputs.len()
-            || file + 1 != self.open.len() as u64
-        {
-            return;
-        }
-        self.cursors.pop();
-        self.inputs.pop();
-        self.open.pop();
-        // The next file takes this number: nothing read from this one stays.
-        self.readers.retain(|r| r.0.0 != file);
-        if self.held == Some(file) {
-            self.held = None;
-        }
     }
 
     fn identify(&mut self, file: u64) -> Outcome {
@@ -1032,7 +1192,7 @@ impl Files {
         let (Some(form), Some(wire), Some(&(file, position))) = (
             self.tables.forms.get(form as usize).cloned(),
             self.tables.wires.get(wire as usize),
-            self.cursors.get(cursor as usize),
+            self.cursors.get(cursor),
         ) else {
             return Outcome::Trap("no such cursor".to_owned());
         };
@@ -1071,7 +1231,7 @@ impl Files {
         if let Err(e) = self.fetch(file, id, position, &mut value) {
             return self.fault(e, DECLARED, zeros);
         }
-        if advance && let Some(cursor) = self.cursors.get_mut(cursor as usize) {
+        if advance && let Some(cursor) = self.cursors.get_mut(cursor) {
             cursor.1 += used;
         }
         Outcome::Built(form, value)
@@ -1079,7 +1239,7 @@ impl Files {
 
     /// The operations of a cursor that only move or look.
     fn cursor(&mut self, op: Native, cursor: u64, n: u64) -> Outcome {
-        let Some(&(file, position)) = self.cursors.get(cursor as usize) else {
+        let Some(&(file, position)) = self.cursors.get(cursor) else {
             return Outcome::Trap("no such cursor".to_owned());
         };
         let size = match self.id(file).map(|id| self.size(id)) {
@@ -1098,27 +1258,30 @@ impl Files {
         let Some(to) = to.filter(|to| *to <= size) else {
             return self.raise("BoundsError::OutOfRange", 0);
         };
-        self.cursors[cursor as usize].1 = to;
+        if let Some(cursor) = self.cursors.get_mut(cursor) {
+            cursor.1 = to;
+        }
         Outcome::Words(vec![0])
     }
 
-    pub fn run(&mut self, op: Native, heap: &Heap, args: &[u64]) -> Outcome {
+    pub fn run(&mut self, op: Native, heap: &mut Heap, args: &[u64]) -> Outcome {
+        self.sweep(heap);
         let arg = |n: usize| args.get(n).copied().unwrap_or_default();
+        // What the handle in argument `n` stands for.
+        let of = |n: usize| heap.number(arg(n));
         let closed = |zeros| self.raise("IoError::ClosedResource", zeros);
         match op {
             Native::Cursor => {
-                self.cursors.push((arg(0), 0));
-                Outcome::Words(vec![self.cursors.len() as u64 - 1])
+                let cursor = self.cursors.add((of(0), 0));
+                Outcome::Handle(Vec::new(), Kind::Cursor, cursor)
             }
             Native::Position | Native::Remaining | Native::Seek | Native::Skip | Native::Align => {
-                self.cursor(op, arg(0), arg(1))
+                self.cursor(op, of(0), arg(1))
             }
-            Native::Matches(format) => {
-                Outcome::Words(vec![u64::from(self.matches(arg(0), format))])
-            }
-            Native::Inspect { format, form } => self.inspect(arg(0), format, form),
-            Native::Identify => self.identify(arg(0)),
-            Native::Report { format, form } => self.report(arg(0), format, form),
+            Native::Matches(format) => Outcome::Words(vec![u64::from(self.matches(of(0), format))]),
+            Native::Inspect { format, form } => self.inspect(of(0), format, form),
+            Native::Identify => self.identify(of(0)),
+            Native::Report { format, form } => self.report(of(0), format, form),
             Native::CodecBegin if self.frames.len() >= MAX_CODECS => {
                 Outcome::Trap("codecs nested too deeply".to_owned())
             }
@@ -1140,8 +1303,8 @@ impl Files {
                 Outcome::Trap(format!("`{shown}` is not a valid position"))
             }
             Native::CodecSupply(kind) => self.codec_supply(heap, kind, arg(0), [arg(1), arg(2)]),
-            Native::Decode { wire, form } => self.decode(arg(0), wire, form, arg(1), true),
-            Native::Peek { wire, form } => self.decode(arg(0), wire, form, arg(1), false),
+            Native::Decode { wire, form } => self.decode(of(0), wire, form, arg(1), true),
+            Native::Peek { wire, form } => self.decode(of(0), wire, form, arg(1), false),
             Native::Arguments(layout) => Outcome::Arguments(layout, self.arguments.clone()),
             Native::Open => {
                 let path = String::from_utf8_lossy(&heap.bytes(arg(0))).into_owned();
@@ -1151,12 +1314,15 @@ impl Files {
                     OpenMode::ReadWrite
                 };
                 match self.host.open(&path, mode, &self.caps) {
-                    Ok(id) => Outcome::Words(vec![0, self.add(path, Source::Open(id))]),
+                    Ok(id) => {
+                        let file = self.add(path, Source::Open(id));
+                        Outcome::Handle(vec![0], Kind::File, file)
+                    }
                     Err(e) => self.io(&e, 1),
                 }
             }
-            Native::Close => self.close(arg(0)),
-            Native::Flush => match self.open.get(arg(0) as usize).filter(|f| !f.closed) {
+            Native::Close => self.close(of(0)),
+            Native::Flush => match self.open.get(of(0)).filter(|f| !f.closed) {
                 None => closed(0),
                 Some(File {
                     source: Source::Open(id),
@@ -1167,22 +1333,22 @@ impl Files {
                 },
                 Some(_) => Outcome::Words(vec![0]),
             },
-            Native::Path => match self.open.get(arg(0) as usize) {
+            Native::Path => match self.open.get(of(0)) {
                 Some(file) => Outcome::Text(file.path.clone().into_bytes()),
                 None => Outcome::Trap("no such file".to_owned()),
             },
             Native::Sha256 => {
-                self.digests.push(Sha256::new());
-                Outcome::Words(vec![self.digests.len() as u64 - 1])
+                let digest = self.digests.add(Sha256::new());
+                Outcome::Handle(Vec::new(), Kind::Digest, digest)
             }
             Native::Update => {
                 let data = heap.bytes(arg(1));
-                if let Some(digest) = self.digests.get_mut(arg(0) as usize) {
+                if let Some(digest) = self.digests.get_mut(of(0)) {
                     digest.update(&data[..]);
                 }
                 Outcome::Words(Vec::new())
             }
-            Native::Finalize => match self.digests.get(arg(0) as usize) {
+            Native::Finalize => match self.digests.get(of(0)) {
                 Some(digest) => Outcome::Text(digest.clone().finalize().to_vec()),
                 None => Outcome::Trap("no such digest".to_owned()),
             },
@@ -1199,25 +1365,26 @@ impl Files {
                 let path = String::from_utf8_lossy(&heap.bytes(arg(0))).into_owned();
                 match self.host.list_dir(&path, &self.caps) {
                     Ok(_) => {
-                        self.directories.push((path, false));
-                        Outcome::Words(vec![0, self.directories.len() as u64 - 1])
+                        let directory = self.directories.add((path, false));
+                        self.unnamed[1].push(directory);
+                        Outcome::Handle(vec![0], Kind::Directory, directory)
                     }
                     Err(e) => self.io(&e, 1),
                 }
             }
-            Native::DirClose => match self.directories.get_mut(arg(0) as usize) {
+            Native::DirClose => match self.directories.get_mut(of(0)) {
                 Some((_, done @ false)) => {
                     *done = true;
                     Outcome::Words(vec![0])
                 }
                 _ => self.raise("IoError::ClosedResource", 0),
             },
-            Native::Walk(layout) => self.walk(arg(0), layout),
+            Native::Walk(layout) => self.walk(of(0), layout),
             Native::ArchiveOpen => {
                 let path = String::from_utf8_lossy(&heap.bytes(arg(0))).into_owned();
                 self.open_archive(path)
             }
-            Native::ArchiveClose => match self.archives.get_mut(arg(0) as usize) {
+            Native::ArchiveClose => match self.archives.get_mut(of(0)) {
                 Some((file, _, done @ false)) => {
                     *done = true;
                     let file = *file;
@@ -1227,14 +1394,14 @@ impl Files {
                 }
                 _ => self.raise("IoError::ClosedResource", 0),
             },
-            Native::Entries(layout) => match self.archives.get(arg(0) as usize) {
+            Native::Entries(layout) => match self.archives.get(of(0)) {
                 Some((_, entries, false)) => Outcome::Handles(layout, entries.clone(), false),
                 _ => Outcome::Trap("IoError::ClosedResource".to_owned()),
             },
             // A patch never grows the file.
             Native::WriteAll => {
                 let data = heap.bytes(arg(2));
-                let id = match self.open.get(arg(0) as usize).filter(|f| !f.closed) {
+                let id = match self.open.get(of(0)).filter(|f| !f.closed) {
                     None => return closed(0),
                     Some(File {
                         source: Source::Open(id),
@@ -1260,7 +1427,7 @@ impl Files {
             // `[0, start..end]`; a range outside the file is an error to catch.
             Native::Read => {
                 let (start, end) = (arg(1), arg(2));
-                let id = match self.id(arg(0)) {
+                let id = match self.id(of(0)) {
                     Ok(id) => id,
                     Err(e) => return Outcome::Trap(e.to_owned()),
                 };
@@ -1279,23 +1446,23 @@ impl Files {
                     Err(e) => Outcome::Trap(format!("IoError: {e:?}")),
                 }
             }
-            Native::Len => self.len(arg(0)),
+            Native::Len => self.len(of(0)),
             Native::Stream => {
                 if arg(1) == 0 {
                     return Outcome::Trap("a stream needs a chunk size above zero".to_owned());
                 }
-                self.streams.push(Stream {
-                    file: arg(0) as usize,
+                let stream = self.streams.add(Stream {
+                    file: of(0),
                     chunk: arg(1),
                     position: 0,
                 });
-                Outcome::Words(vec![self.streams.len() as u64 - 1])
+                Outcome::Handle(Vec::new(), Kind::Stream, stream)
             }
             Native::Next => {
-                let Some(stream) = self.streams.get(arg(0) as usize) else {
+                let Some(stream) = self.streams.get(of(0)) else {
                     return closed(2);
                 };
-                let (file, chunk, position) = (stream.file as u64, stream.chunk, stream.position);
+                let (file, chunk, position) = (stream.file, stream.chunk, stream.position);
                 let id = match self.id(file) {
                     Ok(id) => id,
                     Err(e) => return self.raise(e, 2),
@@ -1309,7 +1476,9 @@ impl Files {
                 }
                 match self.read(id, position, len) {
                     Ok(b) => {
-                        self.streams[arg(0) as usize].position += len;
+                        if let Some(stream) = self.streams.get_mut(of(0)) {
+                            stream.position += len;
+                        }
                         Outcome::Chunk(Some(b))
                     }
                     Err(e) => self.io(&e, 2),

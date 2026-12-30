@@ -837,7 +837,7 @@ impl<'p> Lower<'p> {
         let again = self.block_new();
         self.jump_to(again);
         self.emit(native(dsts, op, args));
-        let (which, cursor) = (self.reg(false), self.reg(false));
+        let (which, cursor) = (self.reg(false), self.reg(true));
         self.emit(native(vec![which, cursor], Native::CodecWanted, Vec::new()));
         for (number, codec) in self.codecs.clone().into_iter().enumerate() {
             let (call, next) = (self.block_new(), self.block_new());

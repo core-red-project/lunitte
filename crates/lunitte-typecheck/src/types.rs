@@ -256,6 +256,14 @@ impl Def {
     }
 }
 
+/// Something a value has, as an editor shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Member {
+    pub method: bool,
+    /// The type that declares it, empty for what the language has built in.
+    pub owner: String,
+}
+
 #[derive(Debug, Default)]
 pub struct Table {
     pub defs: BTreeMap<String, Def>,
@@ -415,6 +423,56 @@ impl Table {
             }
         }
         None
+    }
+
+    /// The names a value of `ty` answers to after a `.`.
+    pub fn members(&self, ty: &Type) -> BTreeMap<String, Member> {
+        let member = |method, owner: &str| Member {
+            method,
+            owner: owner.to_owned(),
+        };
+        let mut out = BTreeMap::new();
+        match ty {
+            Type::Record(fields) => {
+                out.extend(fields.iter().map(|(n, _)| (n.clone(), member(false, ""))));
+            }
+            Type::Slice(_) | Type::Array(_) | Type::Str => {
+                let mut names = vec!["len", "count"];
+                if matches!(ty, Type::Slice(_)) {
+                    names.push("push");
+                }
+                names.push(if *ty == Type::Str {
+                    "compare"
+                } else {
+                    "encode"
+                });
+                out.extend(names.into_iter().map(|n| (n.to_owned(), member(true, ""))));
+            }
+            Type::Int(_) | Type::Float(_) => {
+                out.insert("compare".to_owned(), member(true, ""));
+            }
+            _ => {}
+        }
+        // What an `impl` or a class adds, whatever the kind of type.
+        for parent in self.supertypes_ordered(ty) {
+            let Type::Named(owner, _) = parent else {
+                continue;
+            };
+            let Some(def) = self.defs.get(&owner) else {
+                continue;
+            };
+            let fields = def.fields.iter().map(|f| &f.name);
+            let methods = def.methods.iter().filter(|m| m.1.receiver.is_some());
+            // The nearest declaration is the one a name means.
+            let found = fields
+                .map(|n| (n, false))
+                .chain(methods.map(|(n, _)| (n, true)));
+            for (name, method) in found {
+                out.entry(name.clone())
+                    .or_insert_with(|| member(method, &owner));
+            }
+        }
+        out
     }
 
     /// Own and inherited methods first, then interface defaults.

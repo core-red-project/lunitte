@@ -83,18 +83,13 @@ Every part is reviewed again, one round each, and its decisions are recorded in
 | 3 | IR, virtual machine and collector | Done: [ADR 0003](adr/0003-ir-virtual-machine-and-collector.md) |
 | 4 | Native backend and runtime, measured against Rust | Done: [ADR 0004](adr/0004-native-backend-and-runtime.md) |
 | 5 | Binary engine and formats | Done: [ADR 0005](adr/0005-binary-engine-and-formats.md) |
-| 6 | Hosts, capabilities and security | Pending |
-| 7 | Formatter, language server, packages, WASM and CLI | Pending |
+| 6 | Hosts, capabilities and security | Done: [ADR 0006](adr/0006-hosts-capabilities-and-security.md) |
+| 7 | Formatter, language server, packages, WASM and CLI | Done: [ADR 0007](adr/0007-tooling.md) |
 | 8 | Specification, examples and documentation | Pending |
 
 No shortcut marked in the code (`shortcut:`) outlives Foundation. Each is closed
-in its round, or reviewed there and replaced by a recorded decision:
-
-| Round | Shortcut | Where |
-|---|---|---|
-| 7 | The language server checks again on every request | `lunitte-cli/src/lsp.rs` |
-| 7 | The language server checks every open file on every change | `lunitte-cli/src/lsp.rs` |
-| 7 | Completion after `.` offers every member of every type | `lunitte-cli/src/lsp.rs` |
+in its round, or reviewed there and replaced by a recorded decision. None is
+left.
 
 ## MVP acceptance
 
@@ -112,8 +107,6 @@ in its round, or reviewed there and replaced by a recorded decision:
 - Refused with an error: holding in one variable or list both what a cursor reads
   from a `format` with `meta` and what `inspect` gives. `check` reports it for
   what `main` reaches.
-- `File`, `Cursor`, `Directory`, `Digest`, stream and ZIP handles are freed only
-  when the program ends.
 - The collector copies the whole live heap; it is not generational.
 - `build` needs the system's C compiler, and `liblunitte_rt.a` next to the
   `lunitte` binary (or `LUNITTE_RT`). It builds for the machine it runs on;
@@ -123,14 +116,16 @@ in its round, or reviewed there and replaced by a recorded decision:
 - What a `format` reads owns its bytes, however many, unless the field is
   `@lazy`. In a program with `defer`, each
   `try` inside a `defer` repeats the ones left.
-- A user codec has no time or memory limit of its own, and `inspect` runs the
-  codecs of the spec it is given. They cannot touch files.
+- `lunitte inspect` runs the codecs of the spec it is given without limits of
+  time or memory. They cannot touch files.
+- What differs between the arms of a `match` in a `format` cannot be read from a
+  program: the bundled WAV gives no access to its samples.
 - `Codec::encode` is checked but not called until format serialization.
 - Packages have no registry and no versions: a dependency is a directory or a git
   repository, and two under one name must be the same.
-- The language server finds names, not types: after a `.` it offers the members
-  of every type, and hover gives a type only for a `let`. It checks every open
-  file again on each change.
+- The language server finds declarations by name and hover gives a type only for
+  a `let`. After a `.`, when the file is broken elsewhere and the type cannot be
+  known, it offers the members of every type. It runs on Unix paths only.
 - `fmt` keeps line breaks as written; it does not wrap long lines.
 - WASM runs `check`, `run` and `inspect`, not `build`.
 - `inspect` memory grows with the number of parsed items (every value is retained): a

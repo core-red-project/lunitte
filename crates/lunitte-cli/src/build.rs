@@ -154,7 +154,7 @@ pub fn run_build(path: &str, output: Option<&str>) -> ExitCode {
     });
     match built {
         Ok(()) => {
-            println!("built {}", output.display());
+            say!("built {}", output.display());
             ExitCode::SUCCESS
         }
         Err(message) => {

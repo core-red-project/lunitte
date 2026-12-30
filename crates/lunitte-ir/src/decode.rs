@@ -1,7 +1,7 @@
 //! What a cursor and `inspect` read: the format engine decodes a tree of
 //! values, and the static type says how to hold it in the heap.
 
-use crate::heap::Heap;
+use crate::heap::{Heap, Kind};
 use lunitte_formats::Value;
 use lunitte_syntax::ast::{Expr, TypeExpr};
 
@@ -18,6 +18,8 @@ pub enum Form {
     List(u32, Box<Form>),
     /// The fields, one after another.
     Record(Vec<(String, Form)>),
+    /// A handle of a file, for the number of one.
+    Handle,
 }
 
 impl Form {
@@ -38,6 +40,7 @@ impl Form {
             (Self::Str, Value::Str(s)) => text(s.len()),
             (Self::Bytes, Value::Bytes(b)) => text(b.len()),
             (Self::Bytes, Value::List(items)) => text(items.len()),
+            (Self::Handle, _) => Heap::HANDLE,
             (Self::List(_, item), Value::List(items)) => {
                 // The data grows by doubling.
                 Heap::NEW_LIST
@@ -65,6 +68,7 @@ impl Form {
                 out.extend([*v as u64, (*v >> 64) as u64]);
             }
             (Self::Str, Value::Str(s)) => out.push(heap.new_bytes(1, s.as_bytes())),
+            (Self::Handle, Value::Int(v)) => out.push(heap.new_handle(Kind::File, *v as u64)),
             (Self::Bytes, Value::Bytes(b)) => out.push(heap.new_bytes(1, &std::mem::take(b))),
             (Self::Bytes, Value::List(items)) => {
                 let bytes: Vec<u8> = items

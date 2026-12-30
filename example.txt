@@ -2,7 +2,7 @@
 // Lunitte — Syntax Baseline v0.1
 // ============================================================================
 
-// 1. DECLARATIVO: Format Registry (identity, structure, meta, checksums)
+// 1. DECLARATIVE: Format Registry (identity, structure, meta, checksums)
 format Png {
     mime: "image/png",
     ext:  ["png"],
@@ -11,9 +11,9 @@ format Png {
         b"\x89PNG\r\n\x1a\n"
     }
 
-    // `chunk` es construcción intrínseca:
+    // `chunk` is an intrinsic construct:
     //   { len: u32be, kind: [4]u8, data: [len]u8, crc: u32be }
-    // `crc verify` distingue leer un checksum de verificarlo.
+    // `crc verify` distinguishes reading a checksum from verifying it.
     layout @8 {
         ihdr: chunk b"IHDR" {
             data: struct {
@@ -28,7 +28,7 @@ format Png {
             crc: u32be verify CRC32 { covers: kind..data },
         },
 
-        // `as current` da scope al elemento actual; `until` es inclusivo (incluye IEND)
+        // `as current` scopes each repeated element; `until` is inclusive (includes IEND)
         chunks: repeat chunk as current {
             data: [len]u8,
             crc:  u32be verify CRC32 { covers: kind..data },
@@ -43,14 +43,14 @@ format Png {
 }
 
 
-// 2. INSPECCIÓN COMPUESTA + CAPABILITIES + ERRORES EXPLÍCITOS
+// 2. COMPOSITE INSPECTION + CAPABILITIES + EXPLICIT ERRORS
 fn audit_image(path: Path) -> AuditReport ! IoError, BoundsError, IntegrityError
     with cap::read(path)
 {
     let file = try File::open(path, OpenMode::ReadOnly);
     defer file.close();
 
-    // `inspect` garantiza: lazy, caché de regiones, solo lectura y consistencia
+    // `inspect` guarantees: lazy evaluation, region caching, read-only, and consistency
     let report = inspect file {
         identity,
         structure using Png,
@@ -65,7 +65,7 @@ fn audit_image(path: Path) -> AuditReport ! IoError, BoundsError, IntegrityError
 }
 
 
-// 3. BYTEVIEW, BINARY CURSOR Y STREAM CON PROPAGACIÓN DE ERRORES
+// 3. BYTEVIEW, BINARY CURSOR, AND STREAM WITH ERROR PROPAGATION
 fn inspect_header(file: &File) -> str ! IoError, BoundsError {
     let bin: Binary = file.binary();
     let header: ByteView = try bin[0..16];
@@ -87,7 +87,7 @@ fn hash_large_file(file: &File) -> [32]u8 ! IoError {
     let stream: Stream = file.stream(64 * 1024);
     let mut hasher = Digest::sha256();
 
-    // `try stream` propaga errores de lectura ocurridos durante la iteración
+    // `try stream` propagates read errors encountered during iteration
     for chunk: ByteView in try stream {
         hasher.update(chunk);
     }
@@ -96,7 +96,7 @@ fn hash_large_file(file: &File) -> [32]u8 ! IoError {
 }
 
 
-// 4. DIRECTORY & ARCHIVE (identificación de formato sin asumir solo firma)
+// 4. DIRECTORY & ARCHIVE (format identification without assuming signature alone)
 fn scan_package(pkg_path: Path) -> void ! IoError
     with cap::read(pkg_path)
 {
@@ -126,7 +126,7 @@ fn find_pngs(dir_path: Path) -> void ! IoError
 }
 
 
-// 5. MUTACIÓN SEPARADA (cierre explícito cuando importa observar el error de flush/close)
+// 5. SEPARATED MUTATION (explicit close when observing flush/close errors matters)
 fn patch_header(path: Path, magic: ByteView) -> void ! IoError, BoundsError
     with cap::read(path), cap::write(path)
 {
@@ -138,7 +138,7 @@ fn patch_header(path: Path, magic: ByteView) -> void ! IoError, BoundsError
 }
 
 
-// 6. TIPOS PROPIOS
+// 6. USER-DEFINED TYPES
 enum AuditReport {
     valid(Metadata),
     corrupt(FormatError),

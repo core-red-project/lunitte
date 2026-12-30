@@ -22,6 +22,17 @@ pub enum Layout {
     Bytes,
 }
 
+/// What a handle numbers, in the runtime.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    File,
+    Cursor,
+    Stream,
+    Digest,
+    Directory,
+    Archive,
+}
+
 /// How `emit` writes a value, and how many words it spans.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Shape {
@@ -181,13 +192,30 @@ pub struct Heap {
     /// The paths of the files and of the directories, by their numbers: what a
     /// value that holds one is shown as.
     pub paths: [Vec<String>; 2],
+    /// The layout of a handle: one word, its number in the runtime.
+    boxed: u32,
+    /// The handles that the last collection kept, and those made since.
+    handles: Vec<(u64, Kind)>,
+    /// Words the program may hold.
+    limit: usize,
+    /// Set by a collection: what no handle refers to any more can be freed.
+    pub collected: bool,
 }
 
 impl Heap {
     #[must_use]
-    pub fn new(layouts: Vec<Layout>) -> Self {
+    pub fn new(mut layouts: Vec<Layout>) -> Self {
+        let boxed = layouts.len() as u32;
+        layouts.push(Layout::Fixed {
+            refs: vec![false],
+            shape: 0,
+        });
         Self {
-            words: vec![0; SMALLEST],
+            boxed,
+            handles: Vec::new(),
+            collected: false,
+            words: vec![0; SMALLEST.min(crate::limits::words()).max(1)],
+            limit: crate::limits::words(),
             next: 1,
             layouts,
             stress: false,
@@ -235,6 +263,32 @@ impl Heap {
         };
         let words = refs.len();
         self.take(layout, 0, words)
+    }
+
+    /// Words a new handle takes.
+    pub const HANDLE: usize = 2;
+
+    /// A reference that stands for `number`, for as long as one is held.
+    pub fn new_handle(&mut self, kind: Kind, number: u64) -> u64 {
+        let object = self.take(self.boxed, 0, 1);
+        self.words[index(object) + 1] = number;
+        self.handles.push((object, kind));
+        object
+    }
+
+    /// The number a handle stands for; one that no table has for no handle.
+    #[must_use]
+    pub fn number(&self, handle: u64) -> u64 {
+        if handle == 0 {
+            u64::MAX
+        } else {
+            self.words[index(handle) + 1]
+        }
+    }
+
+    /// What every handle that may still be held stands for.
+    pub fn held(&self) -> impl Iterator<Item = (Kind, u64)> + '_ {
+        self.handles.iter().map(|h| (h.1, self.number(h.0)))
     }
 
     /// Words a new, empty list takes.
@@ -451,12 +505,13 @@ impl Heap {
     ) -> bool {
         match shape {
             // A layer no clause asked for holds zeros.
-            Shape::Int(_)
-            | Shape::Bool
-            | Shape::Absent(_)
-            | Shape::File
-            | Shape::Directory
-            | Shape::Handle(_) => a[..shape.words()] == b[..shape.words()],
+            Shape::Int(_) | Shape::Bool | Shape::Absent(_) => {
+                a[..shape.words()] == b[..shape.words()]
+            }
+            // Two handles can stand for the same number.
+            Shape::File | Shape::Directory | Shape::Handle(_) => {
+                self.number(a[0]) == self.number(b[0])
+            }
             Shape::Quad => f64_of(a) == f64_of(b),
             Shape::Float => f64::from_bits(a[0]) == f64::from_bits(b[0]),
             Shape::Str | Shape::Bytes | Shape::Identity => self.same_bytes(a[0], b[0]),
@@ -653,12 +708,21 @@ impl Heap {
     }
 
     /// Keeps what `roots` reach, moving it and updating every reference, and
-    /// leaves room for `need` words.
-    pub fn collect<'a>(&mut self, need: usize, roots: impl Iterator<Item = &'a mut u64>) {
+    /// leaves room for `need` words. False when what is live and `need` do not
+    /// fit in the limit.
+    #[must_use]
+    pub fn collect<'a>(&mut self, need: usize, roots: impl Iterator<Item = &'a mut u64>) -> bool {
+        if need >= self.limit {
+            return false;
+        }
         // Everything may survive; the space is trimmed afterwards. Room for the
         // largest it can end up, so that trimming never copies again: pages
-        // nothing writes are not given by the system.
-        let mut to = vec![0; ((self.next + need) * 2).max(SMALLEST)];
+        // nothing writes are not given by the system. Under a limit, only what
+        // the copy itself can fill.
+        let room = ((self.next + need) * 2)
+            .max(SMALLEST)
+            .min(self.limit.max(self.next + need));
+        let mut to = vec![0; room];
         let mut free = 1;
         for root in roots.filter(|r| **r != 0) {
             *root = forward(&mut self.words, &self.layouts, &mut to, &mut free, *root);
@@ -674,15 +738,26 @@ impl Heap {
             }
             scan += size_of(&self.layouts, header);
         }
+        // A handle that was not moved is one nothing refers to.
+        self.handles.retain_mut(|(object, _)| {
+            let header = self.words[index(*object)];
+            *object = header & !MOVED;
+            header & MOVED != 0
+        });
+        self.collected = true;
+        // A heap that is all but full would be copied at nearly every
+        // allocation: the last sixteenth is not given out.
+        let fits = free + need <= self.limit - self.limit / 16;
         // Under stress, no slack: a stale reference lands outside.
         let size = if self.stress {
             free + need
         } else {
-            ((free + need) * 2).max(SMALLEST)
+            ((free + need) * 2).max(SMALLEST).min(self.limit).max(free)
         };
         to.resize(size, 0);
         self.words = to;
         self.next = free;
+        fits
     }
 
     /// What `emit` prints for the value in `words`.
@@ -725,7 +800,7 @@ impl Heap {
             Shape::Absent(_) => out.push_str("void"),
             Shape::File | Shape::Directory => {
                 let paths = &self.paths[usize::from(matches!(shape, Shape::Directory))];
-                if let Some(path) = paths.get(words[0] as usize) {
+                if let Some(path) = paths.get(index(self.number(words[0]))) {
                     out.push_str(path);
                 }
             }
@@ -880,7 +955,7 @@ mod tests {
         let mut list = heap.new_list(1);
         heap.extend(list);
         heap.set(list, 0, 0, leaf);
-        heap.collect(0, std::iter::once(&mut list));
+        assert!(heap.collect(0, std::iter::once(&mut list)));
         // The list, its data and the leaf: 3 + 9 + 3 words after word 0.
         assert_eq!(heap.next, 16);
         let leaf = heap.get(list, 0, 0);

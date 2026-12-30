@@ -37,6 +37,7 @@ fn flags(out: &mut Vec<u8>, all: &[bool]) {
 fn form(out: &mut Vec<u8>, f: &Form) {
     match f {
         Form::Word => out.push(0),
+        Form::Handle => out.push(6),
         Form::Wide => out.push(5),
         Form::Str => out.push(1),
         Form::Bytes => out.push(2),
@@ -304,6 +305,7 @@ impl Reader<'_> {
     fn form(&mut self) -> Option<Form> {
         Some(match self.byte()? {
             0 => Form::Word,
+            6 => Form::Handle,
             5 => Form::Wide,
             1 => Form::Str,
             2 => Form::Bytes,

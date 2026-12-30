@@ -3,9 +3,11 @@
 use crate::files::{Files, Outcome};
 use crate::heap::Heap;
 use crate::ir::{BinOp, CmpOp, Convert, FloatOp, Function, Inst, IntTy, Program, Term};
+use crate::limits;
 use crate::tidy::{Code, prepare};
 use std::io::Write;
 use std::rc::Rc;
+use std::time::Instant;
 
 /// How deep calls may nest.
 pub const MAX_FRAMES: usize = 10_000;
@@ -140,6 +142,15 @@ struct Frame {
     base: usize,
 }
 
+/// A limit ends the program where it is: nothing more of it runs.
+fn exceeded(message: &str) -> Trap {
+    Trap {
+        message: message.to_owned(),
+        site: 0,
+        uncaught: true,
+    }
+}
+
 pub struct Vm<'a> {
     program: &'a Program,
     code: Rc<[Code]>,
@@ -150,6 +161,10 @@ pub struct Vm<'a> {
     trapped: Option<Trap>,
     files: Option<Files>,
     out: &'a mut dyn Write,
+    /// When the program has to have ended.
+    deadline: Option<Instant>,
+    /// Blocks run, to look at the clock now and then.
+    ticks: u16,
 }
 
 impl<'a> Vm<'a> {
@@ -163,6 +178,8 @@ impl<'a> Vm<'a> {
             trapped: None,
             files: None,
             out,
+            deadline: limits::deadline(),
+            ticks: 0,
         }
     }
 
@@ -182,9 +199,9 @@ impl<'a> Vm<'a> {
 
     /// Makes room for `need` words. The roots are the references of every
     /// register of every call in progress.
-    fn reserve(&mut self, need: usize) {
+    fn reserve(&mut self, need: usize) -> Result<(), Trap> {
         if self.heap.fits(need) {
-            return;
+            return Ok(());
         }
         let program = self.program;
         let mut kinds: Vec<bool> = Vec::with_capacity(self.stack.len());
@@ -196,7 +213,11 @@ impl<'a> Vm<'a> {
             .iter_mut()
             .zip(kinds)
             .filter_map(|(word, is_ref)| is_ref.then_some(word));
-        self.heap.collect(need, roots);
+        if self.heap.collect(need, roots) {
+            Ok(())
+        } else {
+            Err(exceeded(limits::MEMORY_EXCEEDED))
+        }
     }
 
     fn enter(&mut self, function: u32, site: u32) -> Result<(), Trap> {
@@ -280,6 +301,10 @@ impl<'a> Vm<'a> {
                         self.unwind(trap)?;
                         continue 'frames;
                     }
+                }
+                self.ticks = self.ticks.wrapping_add(1);
+                if self.ticks == 0 && self.deadline.is_some_and(|d| Instant::now() >= d) {
+                    return Err(exceeded(limits::TIME_EXCEEDED));
                 }
                 match &function.blocks[block].end {
                     Term::Jump(to) => (block, at) = (*to as usize, 0),
@@ -410,7 +435,7 @@ impl<'a> Vm<'a> {
                     crate::heap::Layout::Fixed { refs, .. } => refs.len(),
                     _ => 0,
                 };
-                self.reserve(1 + words);
+                self.reserve(1 + words)?;
                 reg!(dst) = self.heap.new_fixed(*layout);
             }
             Inst::Load(dst, object, word) => {
@@ -453,11 +478,11 @@ impl<'a> Vm<'a> {
             }
             Inst::Bytes(dst, id) => {
                 let content = &self.program.bytes[*id as usize];
-                self.reserve(Heap::NEW_LIST + 1 + content.len().div_ceil(8));
+                self.reserve(Heap::NEW_LIST + 1 + content.len().div_ceil(8))?;
                 reg!(dst) = self.heap.new_bytes(1, content);
             }
             Inst::NewList(dst, layout) => {
-                self.reserve(Heap::NEW_LIST);
+                self.reserve(Heap::NEW_LIST)?;
                 reg!(dst) = self.heap.new_list(*layout);
             }
             Inst::Len(dst, list) => reg!(dst) = self.heap.len(reg!(list)) as u64,
@@ -505,7 +530,7 @@ impl<'a> Vm<'a> {
                 }
             }
             Inst::Push(list, srcs) => {
-                self.reserve(self.heap.push_needs(reg!(list)));
+                self.reserve(self.heap.push_needs(reg!(list)))?;
                 let list = reg!(list);
                 let at = self.heap.len(list);
                 self.heap.extend(list);
@@ -514,7 +539,7 @@ impl<'a> Vm<'a> {
                 }
             }
             Inst::Clone(dst, src) => {
-                self.reserve(self.heap.clone_needs(reg!(src)));
+                self.reserve(self.heap.clone_needs(reg!(src)))?;
                 reg!(dst) = self.heap.deep_clone(reg!(src));
             }
             Inst::BytesEq(dst, a, b) => {
@@ -545,12 +570,12 @@ impl<'a> Vm<'a> {
                 let Some(files) = &mut self.files else {
                     return Err(trap("there are no files here", site));
                 };
-                let outcome = files.run(*op, &self.heap, &words);
+                let outcome = files.run(*op, &mut self.heap, &words);
                 if let Outcome::Trap(message) = &outcome {
                     return Err(trap(message, site));
                 }
                 files.name(&mut self.heap);
-                self.reserve(outcome.need());
+                self.reserve(outcome.need())?;
                 for (dst, word) in dsts.iter().zip(outcome.write(&mut self.heap)) {
                     reg!(dst) = word;
                 }

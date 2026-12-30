@@ -21,6 +21,7 @@ pub mod decode;
 pub mod files;
 pub mod heap;
 pub mod ir;
+pub mod limits;
 mod lower;
 mod tidy;
 pub mod vm;

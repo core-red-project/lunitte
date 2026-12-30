@@ -74,3 +74,6 @@ yet is listed in [the roadmap](docs/ROADMAP.md).
 - Hostile input is bounded: limits on parsed values, nesting and decompressed
   size, and checked arithmetic and indexes.
 - A patch never grows a file, and a directory walk does not follow links.
+- `lunitte fmt` never writes through a link or over an existing temporary file.
+- Limits of time and memory for whoever runs a program: `--timeout` and
+  `--max-memory`, or `LUNITTE_TIMEOUT` and `LUNITTE_MAX_MEMORY`.

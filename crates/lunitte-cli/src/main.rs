@@ -1,5 +1,13 @@
 //! Command-line entry point for the Lunitte language toolchain.
 
+/// `println!` that keeps quiet when nothing reads any more, as under `head`.
+macro_rules! say {
+    ($($text:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stdout(), $($text)*);
+    }};
+}
+
 #[cfg_attr(target_arch = "wasm32", path = "build_wasm.rs")]
 mod build;
 mod lsp;
@@ -10,6 +18,7 @@ use lunitte_core::{CapSet, HostAdapter, OpenMode};
 use lunitte_formats::{FormatRegistry, Value, inspect_with, quad_to_f64};
 use lunitte_host_native::NativeHost;
 use lunitte_ir::codecs::UserCodecs;
+use lunitte_ir::limits::{Limits, MEMORY_EXCEEDED, MEMORY_VARIABLE, TIME_EXCEEDED, TIME_VARIABLE};
 use lunitte_syntax::{Item, Program, Span};
 use lunitte_typecheck::Facts;
 use packages::{MANIFEST, Manifest, Mode, Project};
@@ -31,30 +40,18 @@ fn main() -> ExitCode {
 
     match cmd.as_str() {
         "--version" | "-V" => {
-            println!("lunitte {}", env!("CARGO_PKG_VERSION"));
+            say!("lunitte {}", env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS
         }
         "--help" | "-h" => {
             print_usage();
             ExitCode::SUCCESS
         }
-        "lex" => {
-            let Some(path) = args.next() else {
-                eprintln!("error: missing <file> argument");
-                return ExitCode::from(EXIT_ERROR);
-            };
-            run_lex(&path)
-        }
-        "parse" => {
-            let Some(path) = args.next() else {
-                eprintln!("error: missing <file> argument");
-                return ExitCode::from(EXIT_ERROR);
-            };
-            run_parse(&path)
-        }
+        "lex" => one_file("lex", args, run_lex),
+        "parse" => one_file("parse", args, run_parse),
         "lsp" => lsp::run(),
-        "fetch" => run_fetch(args.next(), Mode::Fetch),
-        "update" => run_fetch(args.next(), Mode::Update),
+        "fetch" => fetch_command("fetch", args.collect(), Mode::Fetch),
+        "update" => fetch_command("update", args.collect(), Mode::Update),
         "fmt" => {
             let (flags, paths): (Vec<_>, Vec<_>) = args.partition(|a| a.starts_with('-'));
             if paths.is_empty() || flags.iter().any(|f| f != "--check") {
@@ -63,24 +60,8 @@ fn main() -> ExitCode {
             }
             run_fmt(&paths, !flags.is_empty())
         }
-        "test" => {
-            let mut rest: Vec<String> = args.collect();
-            let before = rest.len();
-            rest.retain(|a| a != "--native");
-            let native = rest.len() != before;
-            let [path] = rest.as_slice() else {
-                eprintln!("error: usage: lunitte test <file|directory> [--native]");
-                return ExitCode::from(EXIT_ERROR);
-            };
-            run_tests(path, native)
-        }
-        "check" => {
-            let Some(path) = args.next() else {
-                eprintln!("error: missing <file> argument");
-                return ExitCode::from(EXIT_ERROR);
-            };
-            run_check(&path)
-        }
+        "test" => test_command(args.collect()),
+        "check" => one_file("check", args, run_check),
         "build" => {
             let rest: Vec<String> = args.collect();
             match rest
@@ -97,28 +78,90 @@ fn main() -> ExitCode {
                 }
             }
         }
-        "run" => {
-            let Some(path) = args.next() else {
-                eprintln!("error: usage: lunitte run <file> [args...]");
-                return ExitCode::from(EXIT_ERROR);
-            };
-            run_program(&path, args.collect())
-        }
-        "inspect" => {
-            let (Some(spec_path), Some(format_name), Some(target_path)) =
-                (args.next(), args.next(), args.next())
-            else {
-                eprintln!("error: usage: lunitte inspect <spec-file> <format> <target-file>");
-                return ExitCode::from(EXIT_ERROR);
-            };
-            run_inspect(&spec_path, &format_name, &target_path)
-        }
+        "run" => run_command(args.collect()),
+        "inspect" => inspect_command(&args.collect::<Vec<_>>()),
         other => {
             eprintln!("error: unknown command `{other}`");
             print_usage();
             ExitCode::from(EXIT_ERROR)
         }
     }
+}
+
+/// A command that takes one file and nothing else.
+fn one_file(
+    command: &str,
+    mut args: impl Iterator<Item = String>,
+    run: fn(&str) -> ExitCode,
+) -> ExitCode {
+    if let (Some(path), None) = (args.next(), args.next()) {
+        run(&path)
+    } else {
+        eprintln!("error: usage: lunitte {command} <file>");
+        ExitCode::from(EXIT_ERROR)
+    }
+}
+
+fn fetch_command(command: &str, mut args: Vec<String>, mode: Mode) -> ExitCode {
+    if args.len() > 1 {
+        eprintln!("error: usage: lunitte {command} [dir]");
+        return ExitCode::from(EXIT_ERROR);
+    }
+    run_fetch(args.pop(), mode)
+}
+
+fn inspect_command(args: &[String]) -> ExitCode {
+    let [spec, format, target] = args else {
+        eprintln!("error: usage: lunitte inspect <spec-file> <format> <target-file>");
+        return ExitCode::from(EXIT_ERROR);
+    };
+    run_inspect(spec, format, target)
+}
+
+fn test_command(mut rest: Vec<String>) -> ExitCode {
+    let limits = match limits(&mut rest) {
+        Ok(limits) => limits,
+        Err(message) => {
+            eprintln!("error: {message}");
+            return ExitCode::from(EXIT_ERROR);
+        }
+    };
+    let before = rest.len();
+    rest.retain(|a| a != "--native");
+    let native = rest.len() != before;
+    let [path] = rest.as_slice() else {
+        eprintln!(
+            "error: usage: lunitte test <file|directory> [--native] [--max-memory <size>] [--timeout <seconds>]"
+        );
+        return ExitCode::from(EXIT_ERROR);
+    };
+    run_tests(path, native, limits)
+}
+
+fn run_command(mut rest: Vec<String>) -> ExitCode {
+    // Only those before the file: what follows it belongs to the program.
+    let file = rest
+        .chunks(2)
+        .take_while(|c| c[0].starts_with("--"))
+        .map(<[String]>::len)
+        .sum::<usize>();
+    let mut flags: Vec<String> = rest.drain(..file).collect();
+    let limits = match limits(&mut flags) {
+        Ok(limits) if flags.is_empty() && !rest.is_empty() => limits,
+        Ok(_) => {
+            eprintln!(
+                "error: usage: lunitte run [--max-memory <size>] [--timeout <seconds>] <file> [args...]"
+            );
+            return ExitCode::from(EXIT_ERROR);
+        }
+        Err(message) => {
+            eprintln!("error: {message}");
+            return ExitCode::from(EXIT_ERROR);
+        }
+    };
+    limits.apply();
+    let path = rest.remove(0);
+    run_program(&path, rest)
 }
 
 fn run_lex(path: &str) -> ExitCode {
@@ -129,7 +172,7 @@ fn run_lex(path: &str) -> ExitCode {
 
     match lunitte_syntax::lex(&source) {
         Ok(tokens) => {
-            println!("ok: {path} ({} tokens)", tokens.len());
+            say!("ok: {path} ({} tokens)", tokens.len());
             ExitCode::SUCCESS
         }
         Err(err) => {
@@ -160,6 +203,36 @@ fn sources(path: &Path, found: &mut Vec<PathBuf>) -> io::Result<()> {
     Ok(())
 }
 
+/// Gives `path` new text through a second file, so it is never half written.
+/// A link stays one: the file it leads to is the one replaced.
+fn replace(path: &Path, text: &str) -> io::Result<()> {
+    // Only a link needs following, which WASI cannot do.
+    let path = if fs::symlink_metadata(path)?.is_symlink() {
+        path.canonicalize()?
+    } else {
+        path.to_path_buf()
+    };
+    let unique = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let temporary = path.with_extension(format!("lun.{unique}.tmp"));
+    // Never one that is already there, which could be a link to anything.
+    let mut file = fs::File::create_new(&temporary)?;
+    // WASI has no permissions to keep.
+    let kept = if cfg!(target_family = "wasm") {
+        Ok(())
+    } else {
+        fs::metadata(&path).and_then(|m| file.set_permissions(m.permissions()))
+    };
+    let written = kept
+        .and_then(|()| file.write_all(text.as_bytes()))
+        .and_then(|()| fs::rename(&temporary, &path));
+    if written.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    written
+}
+
 /// Formats one file in place, and says whether it was not formatted already.
 /// `check` leaves it as it is.
 fn format_file(path: &Path, check: bool) -> Result<bool, String> {
@@ -172,12 +245,7 @@ fn format_file(path: &Path, check: bool) -> Result<bool, String> {
         return Ok(false);
     }
     if !check {
-        // Through a second file, so the source is never half written.
-        let temporary = path.with_extension("lun.tmp");
-        let written = fs::copy(path, &temporary)
-            .and_then(|_| fs::write(&temporary, formatted))
-            .and_then(|()| fs::rename(&temporary, path));
-        written.map_err(|e| e.to_string())?;
+        replace(path, &formatted).map_err(|e| e.to_string())?;
     }
     Ok(true)
 }
@@ -195,7 +263,7 @@ fn run_fmt(paths: &[String], check: bool) -> ExitCode {
         match format_file(&file, check) {
             Ok(changed) => {
                 if changed {
-                    println!("{}", file.display());
+                    say!("{}", file.display());
                     unformatted = true;
                 }
             }
@@ -224,7 +292,7 @@ fn run_fetch(path: Option<String>, mode: Mode) -> ExitCode {
         });
     match fetched {
         Ok(_) => {
-            println!("ok: dependencies are ready");
+            say!("ok: dependencies are ready");
             ExitCode::SUCCESS
         }
         Err(message) => {
@@ -250,7 +318,7 @@ fn run_parse(path: &str) -> ExitCode {
 
     match lunitte_syntax::parse(&tokens) {
         Ok(program) => {
-            println!("ok: {path} ({} top-level items)", program.items.len());
+            say!("ok: {path} ({} top-level items)", program.items.len());
             ExitCode::SUCCESS
         }
         Err(err) => {
@@ -270,7 +338,7 @@ fn run_check(path: &str) -> ExitCode {
         eprintln!("{place} {}: {}", p.label, p.message);
         return ExitCode::from(EXIT_ERROR);
     }
-    println!("ok: {path} passed type, capability, and format checks");
+    say!("ok: {path} passed type, capability, and format checks");
     ExitCode::SUCCESS
 }
 
@@ -284,6 +352,23 @@ fn position(source: &str, offset: usize) -> String {
         .map_or(0, |i| i + 1);
     let column = String::from_utf8_lossy(&before[start..]).chars().count() + 1;
     format!("{line}:{column}")
+}
+
+/// Takes the limits out of `args`, over those of the environment.
+fn limits(args: &mut Vec<String>) -> Result<Limits, String> {
+    let take = |args: &mut Vec<String>, flag: &str, variable: &str| {
+        let Some(at) = args.iter().position(|a| a == flag) else {
+            return Ok(env::var(variable).ok());
+        };
+        args.remove(at);
+        if at == args.len() {
+            return Err(format!("`{flag}` needs a value"));
+        }
+        Ok(Some(args.remove(at)))
+    };
+    let memory = take(args, "--max-memory", MEMORY_VARIABLE)?;
+    let time = take(args, "--timeout", TIME_VARIABLE)?;
+    Limits::parse(memory.as_deref(), time.as_deref())
 }
 
 fn run_program(path: &str, args: Vec<String>) -> ExitCode {
@@ -346,6 +431,9 @@ fn execute(path: &str, program: &lunitte_ir::ir::Program, args: Vec<String>) -> 
     match result {
         Ok(()) if flushed.is_ok() => Ok(()),
         Ok(()) => Err(Failed::Stopped),
+        Err(trap) if [MEMORY_EXCEEDED, TIME_EXCEEDED].contains(&trap.message.as_str()) => {
+            Err(Failed::At(format!("error: {}", trap.message)))
+        }
         Err(trap) if trap.uncaught => Err(Failed::Uncaught(trap.message)),
         Err(trap) => {
             let site = &program.sites[trap.site as usize];
@@ -360,7 +448,7 @@ fn execute(path: &str, program: &lunitte_ir::ir::Program, args: Vec<String>) -> 
 
 /// Runs every `@test` function on its own, in a machine or a process: one that
 /// stops does not stop the others.
-fn run_tests(path: &str, native: bool) -> ExitCode {
+fn run_tests(path: &str, native: bool, limits: Limits) -> ExitCode {
     let loaded = match load(path) {
         Ok(loaded) => loaded,
         Err(code) => return code,
@@ -407,8 +495,13 @@ fn run_tests(path: &str, native: bool) -> ExitCode {
             (Some((written, _)), _) => Err(Some(format!(
                 "`{written}` leads outside the directory of the test"
             ))),
-            (None, Some(executable)) => run_native_test(executable, number, &args),
-            (None, None) => execute(path, &program, args).map_err(|failure| match failure {
+            (None, Some(executable)) => run_native_test(executable, number, &args, limits),
+            // Each test has the limits to itself.
+            (None, None) => {
+                limits.apply();
+                execute(path, &program, args)
+            }
+            .map_err(|failure| match failure {
                 Failed::Stopped => None,
                 Failed::Uncaught(message) | Failed::At(message) => Some(message),
             }),
@@ -417,19 +510,24 @@ fn run_tests(path: &str, native: bool) -> ExitCode {
         match done {
             Ok(()) => {
                 passed += 1;
-                println!("ok      {name}");
+                say!("ok      {name}");
             }
-            Err(None) => return ExitCode::from(EXIT_ERROR),
+            Err(None) => {
+                if let Some(executable) = built {
+                    let _ = fs::remove_file(executable);
+                }
+                return ExitCode::from(EXIT_ERROR);
+            }
             Err(Some(message)) => {
                 failed += 1;
-                println!("FAILED  {name}: {message}");
+                say!("FAILED  {name}: {message}");
             }
         }
     }
     if let Some(executable) = built {
         let _ = fs::remove_file(executable);
     }
-    println!("{passed} passed, {failed} failed");
+    say!("{passed} passed, {failed} failed");
     if failed == 0 {
         ExitCode::SUCCESS
     } else {
@@ -493,8 +591,16 @@ fn run_native_test(
     executable: &Path,
     number: usize,
     args: &[String],
+    limits: Limits,
 ) -> Result<(), Option<String>> {
-    let done = std::process::Command::new(executable)
+    let mut command = std::process::Command::new(executable);
+    if let Some(memory) = limits.memory {
+        command.env(MEMORY_VARIABLE, memory.to_string());
+    }
+    if let Some(time) = limits.time {
+        command.env(TIME_VARIABLE, time.as_secs_f64().to_string());
+    }
+    let done = command
         .args(args)
         .env("LUNITTE_TEST", number.to_string())
         .stdout(std::process::Stdio::inherit())
@@ -710,6 +816,28 @@ fn analyse_into(
     read: &dyn Fn(&Path) -> io::Result<String>,
     sources: &mut Vec<Source>,
 ) -> Analysed {
+    let program = link(root, name, read, sources)?;
+    let facts = lunitte_typecheck::analyze(&program).map_err(|diagnostics| {
+        diagnostics
+            .into_iter()
+            .map(|d| Problem {
+                label: "type error",
+                message: d.error.to_string(),
+                module: d.module,
+                span: d.span,
+            })
+            .collect::<Vec<_>>()
+    })?;
+    Ok((program, facts))
+}
+
+/// The program whose root module is `name`, with what it imports, unchecked.
+fn link(
+    root: &Path,
+    name: &[String],
+    read: &dyn Fn(&Path) -> io::Result<String>,
+    sources: &mut Vec<Source>,
+) -> Result<Program, Vec<Problem>> {
     let one = |label, span, message| {
         vec![Problem {
             module: String::new(),
@@ -739,7 +867,7 @@ fn analyse_into(
             Err(err) => Err(format!("{}: {err}", file.display())),
         }
     };
-    let program = lunitte_syntax::link_packages(program, name, &mut find, &|from, path| {
+    lunitte_syntax::link_packages(program, name, &mut find, &|from, path| {
         packages.qualify(from, path)
     })
     .map_err(|e| {
@@ -749,19 +877,7 @@ fn analyse_into(
             label: "error",
             message: e.message,
         }]
-    })?;
-    let facts = lunitte_typecheck::analyze(&program).map_err(|diagnostics| {
-        diagnostics
-            .into_iter()
-            .map(|d| Problem {
-                label: "type error",
-                message: d.error.to_string(),
-                module: d.module,
-                span: d.span,
-            })
-            .collect::<Vec<_>>()
-    })?;
-    Ok((program, facts))
+    })
 }
 
 /// What cannot be compiled, which is found now and not by `run`.
@@ -843,20 +959,21 @@ fn run_inspect(spec_path: &str, format_name: &str, target_path: &str) -> ExitCod
         }
     };
 
-    println!("file: {target_path} ({} bytes)", report.size.0);
-    println!(
+    say!("file: {target_path} ({} bytes)", report.size.0);
+    say!(
         "identity: format={} matched={}",
-        report.identity.format_name, report.identity.matched
+        report.identity.format_name,
+        report.identity.matched
     );
-    println!("structure: ok={}", report.structure.ok);
+    say!("structure: ok={}", report.structure.ok);
     if let (Some(err), Some(at)) = (&report.structure.error, &report.structure.failed_at) {
-        println!("structure_error: at `{at}`: {err:?}");
+        say!("structure_error: at `{at}`: {err:?}");
     }
     for (key, value) in &report.meta {
-        println!("meta.{key}: {}", format_value(value));
+        say!("meta.{key}: {}", format_value(value));
     }
     for (key, error) in &report.meta_errors {
-        println!("meta.{key}: error: {error:?}");
+        say!("meta.{key}: error: {error:?}");
     }
 
     let identity_ok = format_decl.sig.is_none() || report.identity.matched;
@@ -873,7 +990,7 @@ fn format_value(val: &Value) -> String {
         Value::Wide(n) => n.to_string(),
         Value::Float(bits) => f64::from_bits(*bits).to_string(),
         Value::Quad(bits) => quad_to_f64(*bits).to_string(),
-        Value::Str(s) => s.to_string(),
+        Value::Str(s) => printable(s),
         Value::Bool(b) => b.to_string(),
         Value::Bytes(b) if b.iter().all(|c| c.is_ascii_graphic() || *c == b' ') => {
             format!("\"{}\"", String::from_utf8_lossy(b))
@@ -885,34 +1002,45 @@ fn format_value(val: &Value) -> String {
     }
 }
 
+/// Text from a file being inspected, which must not command the terminal.
+fn printable(text: &str) -> String {
+    text.chars()
+        .map(|c| match c {
+            c if c.is_control() => c.escape_default().to_string(),
+            c => c.to_string(),
+        })
+        .collect()
+}
+
 fn print_usage() {
-    println!("lunitte - File-Oriented Programming Language");
-    println!();
-    println!("Usage:");
-    println!("  lunitte lex <file>                         Tokenize a Lunitte source file");
-    println!("  lunitte parse <file>                       Parse a source file into an AST");
-    println!("  lunitte fmt <file|dir>... [--check]        Format source files");
-    println!("  lunitte lsp                                Language server, on stdin and stdout");
-    println!("  lunitte fetch [dir]                        Download a project's dependencies");
-    println!(
-        "  lunitte update [dir]                       Move dependencies to their newest commit"
-    );
-    println!("  lunitte check <file>                       Run static checks");
-    println!("  lunitte run <file> [args...]               Run `main`");
-    println!("  lunitte test <file|dir>                    Run the `@test` functions");
-    println!("  lunitte build <file|dir> [-o <out>]        Compile to an executable");
-    println!("  lunitte inspect <spec> <format> <target>   Inspect a file using a format");
-    println!("  lunitte --version                          Print version information");
-    println!();
-    println!(
+    say!("lunitte - File-Oriented Programming Language");
+    say!("");
+    say!("Usage:");
+    say!("  lunitte lex <file>                         Tokenize a Lunitte source file");
+    say!("  lunitte parse <file>                       Parse a source file into an AST");
+    say!("  lunitte fmt <file|dir>... [--check]        Format source files");
+    say!("  lunitte lsp                                Language server, on stdin and stdout");
+    say!("  lunitte fetch [dir]                        Download a project's dependencies");
+    say!("  lunitte update [dir]                       Move dependencies to their newest commit");
+    say!("  lunitte check <file>                       Run static checks");
+    say!("  lunitte run <file> [args...]               Run `main`");
+    say!("  lunitte test <file|dir>                    Run the `@test` functions");
+    say!("  lunitte build <file|dir> [-o <out>]        Compile to an executable");
+    say!("  lunitte inspect <spec> <format> <target>   Inspect a file using a format");
+    say!("  lunitte --version                          Print version information");
+    say!("");
+    say!("Limits of `run` and `test`: --max-memory <size> (as in 64M) and --timeout <seconds>,");
+    say!("before the file in `run`. A built program reads {MEMORY_VARIABLE} and {TIME_VARIABLE}.");
+    say!("");
+    say!(
         "Exit codes: 0 ok, 1 invalid file or uncaught error, 2 usage, spec, i/o, or runtime error"
     );
 }
 
 #[cfg(test)]
 mod tests {
-    use super::position;
     use super::{MANIFEST, project, target};
+    use super::{position, printable};
     use std::fs;
 
     #[test]
@@ -952,6 +1080,11 @@ mod tests {
         assert_eq!(alone, (root.join("lib/deep"), vec!["leaf".to_owned()]));
         let name = ["lib", "deep", "leaf"].map(str::to_owned).to_vec();
         assert_eq!(inside, (root, name));
+    }
+
+    #[test]
+    fn inspected_text_cannot_command_the_terminal() {
+        assert_eq!(printable("ñ\u{1b}[31m\n"), "ñ\\u{1b}[31m\\n");
     }
 
     #[test]

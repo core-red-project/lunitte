@@ -10,6 +10,10 @@ const CREAT = 1, ONLY_DIRECTORY = 2, EXCL = 4, TRUNC = 8;
 
 function bytes(initial) {
   let data = initial, size = initial.length;
+  // The bytes are the caller's until the first change.
+  const own = () => {
+    if (data === initial) data = initial.slice();
+  };
   const room = (end) => {
     if (end <= data.length) return;
     const wider = new Uint8Array(Math.max(end, data.length * 2));
@@ -24,13 +28,13 @@ function bytes(initial) {
       return part.length;
     },
     write(at, from) {
-      // The bytes are the caller's until the first write.
-      if (data === initial) data = initial.slice();
+      own();
       room(at + from.length);
       data.set(from, at);
       size = Math.max(size, at + from.length);
     },
     truncate(to) {
+      own();
       room(to);
       data.fill(0, to);
       size = to;

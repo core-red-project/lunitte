@@ -616,7 +616,7 @@ impl<'p> Lower<'p> {
             });
             let answer = self.kinds(&codec.ret)?;
             // What is wanted, the cursor over it, and the codec.
-            let mut refs = vec![false, false, true];
+            let mut refs = vec![false, true, true];
             let first = refs.len() as u32;
             // The error of a codec that cannot fail is a word nobody writes.
             let fails = matches!(codec.ret, Ty::Fallible(..));
@@ -757,8 +757,9 @@ impl<'p> Lower<'p> {
     fn form(&mut self, ty: &Ty) -> Result<Form> {
         Ok(match ty {
             Ty::Quad | Ty::Int(128, _) => Form::Wide,
-            // A `Binary` is the number of its file.
-            Ty::Bool | Ty::Int(..) | Ty::Float(_) | Ty::Binary => Form::Word,
+            Ty::Bool | Ty::Int(..) | Ty::Float(_) => Form::Word,
+            // A `Binary` is a handle of its file.
+            Ty::Binary => Form::Handle,
             Ty::Str => Form::Str,
             Ty::Bytes => Form::Bytes,
             Ty::List(item) => {
@@ -1039,24 +1040,25 @@ impl<'p> Lower<'p> {
         match ty {
             Ty::Void => {}
             Ty::Quad | Ty::Int(128, _) => out.extend([false, false]),
-            Ty::Bool
-            | Ty::Int(..)
-            | Ty::Float(_)
-            | Ty::File
-            | Ty::Binary
-            | Ty::Stream
-            | Ty::Cursor
-            | Ty::Digest
-            | Ty::Directory
-            | Ty::Archive => out.push(false),
-            Ty::Ref(_) | Ty::Identity => out.extend([true, false]),
+            Ty::Bool | Ty::Int(..) | Ty::Float(_) => out.push(false),
+            Ty::Ref(_) => out.extend([true, false]),
+            Ty::Identity => out.extend([true, true]),
             Ty::Absent(inner) | Ty::Maybe(inner) => self.words(inner, out, depth + 1)?,
             Ty::Record(fields) => {
                 for (_, t) in fields {
                     self.words(t, out, depth + 1)?;
                 }
             }
-            Ty::Str
+            // A handle of the runtime is an object too, so the collector sees
+            // when nothing holds it.
+            Ty::File
+            | Ty::Binary
+            | Ty::Stream
+            | Ty::Cursor
+            | Ty::Digest
+            | Ty::Directory
+            | Ty::Archive
+            | Ty::Str
             | Ty::Bytes
             | Ty::List(_)
             | Ty::Class(..)

@@ -9,6 +9,7 @@ use lunitte_ir::blob::Data;
 use lunitte_ir::files::{Files, Outcome};
 use lunitte_ir::heap::Heap;
 use lunitte_ir::ir::{CmpOp, Native};
+use lunitte_ir::limits::{Limits, MEMORY_EXCEEDED, MEMORY_VARIABLE, TIME_EXCEEDED, TIME_VARIABLE};
 use lunitte_ir::wide::WideOp;
 use lunitte_syntax::Item;
 use std::cell::RefCell;
@@ -107,6 +108,10 @@ fn stop(message: &str, status: i32) -> ! {
     std::process::exit(status)
 }
 
+fn exceeded(message: &str) -> ! {
+    stop(&format!("error: {message}"), 2)
+}
+
 fn describe(site: i64, trap: i64, index: i64) -> String {
     let place = with(|s| s.data.places.get(at(site)).cloned().unwrap_or_default());
     let message = if trap == OUT_OF_BOUNDS {
@@ -139,6 +144,27 @@ export! {
             .skip(1)
             .map(|a| a.to_string_lossy().into_owned())
             .collect();
+        let variable = |name| std::env::var(name).ok();
+        let limits = Limits::parse(
+            variable(MEMORY_VARIABLE).as_deref(),
+            variable(TIME_VARIABLE).as_deref(),
+        );
+        let limits = match limits {
+            Ok(limits) => limits,
+            Err(message) => stop(&format!("error: {message}"), 2),
+        };
+        limits.apply();
+        if let Some(time) = limits.time {
+            // Built code does not look at the clock: another thread does.
+            std::thread::spawn(move || {
+                std::thread::sleep(time);
+                eprintln!("error: {TIME_EXCEEDED}");
+                std::process::exit(2);
+            });
+        }
+        // Nothing may be left to write when a limit ends the program from
+        // another thread.
+        let buffer = if limits.time.is_some() { 0 } else { 8 << 10 };
         let host = Box::new(NativeHost::new());
         let formats = lunitte_syntax::lex(&data.formats)
             .ok()
@@ -173,7 +199,7 @@ export! {
             cells: Box::new([0; CELLS]),
             roots: vec![0; 1 << 12],
             words: Vec::new(),
-            out: std::io::BufWriter::new(std::io::stdout()),
+            out: std::io::BufWriter::with_capacity(buffer, std::io::stdout()),
             trap: None,
             files,
             pending: None,
@@ -200,10 +226,13 @@ export! {
     }
 
     fn lir_collect(need: i64) {
-        with(|s| {
+        let fits = with(|s| {
             let top = at(s.cells[TOP] as i64);
-            s.heap.collect(at(need), s.roots[..top].iter_mut());
+            s.heap.collect(at(need), s.roots[..top].iter_mut())
         });
+        if !fits {
+            exceeded(MEMORY_EXCEEDED);
+        }
     }
 
     /// A new object of `words` words, or 0 when it takes a collection first.
@@ -313,7 +342,9 @@ export! {
     fn lir_io(op: i64, a: i64, b: i64, c: i64) -> i64 {
         with(|s| {
             let args = [a, b, c].map(i64::cast_unsigned);
-            let outcome = s.files.run(Native::numbered(op.cast_unsigned()), &s.heap, &args);
+            let outcome = s
+                .files
+                .run(Native::numbered(op.cast_unsigned()), &mut s.heap, &args);
             if let Outcome::Trap(message) = outcome {
                 s.stopped = message;
                 return -1;

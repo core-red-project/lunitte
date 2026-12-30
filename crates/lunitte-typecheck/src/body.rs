@@ -3,6 +3,7 @@
 // Each grammar rule or language construct reads best as one `match`.
 #![allow(clippy::too_many_lines)]
 
+use crate::checker::PROBE;
 use crate::checker::{Checker, TypeError};
 use crate::exhaustive::{Pat, Shape, useful};
 use crate::reflect::Reflect;
@@ -555,8 +556,23 @@ impl<'c> Body<'c> {
         }
     }
 
+    /// Keeps what a value of `ty` offers, for the editor.
+    fn probe(&mut self, ty: &Type) {
+        let mut members = self.checker.table.members(ty);
+        if let Type::Param(name) = ty {
+            for bound in self.generics.get(name).into_iter().flatten() {
+                members.extend(self.checker.table.members(bound));
+            }
+        }
+        self.checker.probed = Some(members);
+    }
+
     fn field_type(&mut self, target: &Type, field: &str) -> Type {
         let target = target.peeled();
+        if field == PROBE {
+            self.probe(target);
+            return Type::Unknown;
+        }
         match target {
             Type::Unknown => return Type::Unknown,
             Type::Record(fields) => {
@@ -1493,6 +1509,10 @@ impl<'c> Body<'c> {
             self.expr(target, None)
         };
         let plain = owner.peeled().clone();
+        if method == PROBE {
+            self.probe(&plain);
+            return Type::Unknown;
+        }
 
         if method == "push"
             && let Type::Slice(item) = &plain
