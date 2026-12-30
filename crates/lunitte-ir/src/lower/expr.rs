@@ -501,6 +501,12 @@ impl<'p> Lower<'p> {
                 let form = self.form_id(value)?;
                 self.native(Native::Inspect { format, form }, file.regs, &ty)
             }
+            Expr::Match { scrutinee, arms } => {
+                let ty = self.type_of(expr)?;
+                let out = self.regs(&ty)?;
+                self.match_arms(scrutinee, arms, Some(&out))?;
+                Ok(out)
+            }
             Expr::Try(inner) => {
                 let val = self.expr(inner)?;
                 let Ty::Fallible(ok, _) = val.ty else {
@@ -519,7 +525,7 @@ impl<'p> Lower<'p> {
                     regs: val.regs[1..].to_vec(),
                 })
             }
-            Expr::Binary { op, left, right } => self.binary(*op, left, right),
+            Expr::Binary { op, left, right } => self.binary(expr, *op, left, right),
             Expr::Unary { op, expr: inner } => self.unary(expr, *op, inner),
             Expr::Tuple(items) => {
                 let mut types = Vec::new();
@@ -653,7 +659,13 @@ impl<'p> Lower<'p> {
         Ok(out)
     }
 
-    fn binary(&mut self, op: BinaryOp, left: &'p Expr, right: &'p Expr) -> Result<Val> {
+    fn binary(
+        &mut self,
+        whole: &'p Expr,
+        op: BinaryOp,
+        left: &'p Expr,
+        right: &'p Expr,
+    ) -> Result<Val> {
         if matches!(op, BinaryOp::And | BinaryOp::Or) {
             let out = self.result(Ty::Bool, false);
             let l = self.value_of(left)?.regs[0];
@@ -670,8 +682,60 @@ impl<'p> Lower<'p> {
             self.jump_to(after);
             return Ok(out);
         }
+        if matches!(
+            op,
+            BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge
+        ) && let Some(cmp) = cmp_op(op)
+        {
+            let mut ty = self.type_of(left)?;
+            if let Ty::Ref(inner) = ty {
+                ty = *inner;
+            }
+            if matches!(ty, Ty::Struct(..) | Ty::Enum(..) | Ty::Class(..)) {
+                return self.ordered(whole, cmp, left, right);
+            }
+        }
         let l = self.value_of(left)?;
         let r = self.value_of(right)?;
+        self.apply(op, &l, &r)
+    }
+
+    /// `-1`, `0` or `1` as `left` comes before, with or after `right`: the
+    /// `compare` of the types the language orders.
+    fn sign(&mut self, left: &Val, right: &Val) -> Result<Val> {
+        let above = self.apply(BinaryOp::Gt, left, right)?.regs[0];
+        let below = self.apply(BinaryOp::Lt, left, right)?.regs[0];
+        let out = self.result(Ty::Int(64, true), false);
+        let site = self.frame.site;
+        self.emit(Inst::Bin(
+            out.regs[0],
+            BinOp::Sub,
+            int_of(&out.ty),
+            above,
+            below,
+            site,
+        ));
+        Ok(out)
+    }
+
+    /// A type's own order, from its `compare`.
+    fn ordered(
+        &mut self,
+        whole: &'p Expr,
+        op: CmpOp,
+        left: &'p Expr,
+        right: &'p Expr,
+    ) -> Result<Val> {
+        let args = std::slice::from_ref(right);
+        let sign = self.method_call(whole, left, "compare", &[], args)?.regs[0];
+        let zero = self.constant(0);
+        let out = self.result(Ty::Bool, false);
+        let int = int_of(&Ty::Int(64, true));
+        self.emit(Inst::Cmp(out.regs[0], op, int, sign, zero));
+        Ok(out)
+    }
+
+    fn apply(&mut self, op: BinaryOp, l: &Val, r: &Val) -> Result<Val> {
         let site = self.frame.site;
         if let Ty::Float(single) = l.ty {
             return self.float(op, single, l.regs[0], r.regs[0]);
@@ -1081,10 +1145,20 @@ impl<'p> Lower<'p> {
         }
         let names: BTreeSet<&str> = decl.generics.iter().map(|g| g.name.as_str()).collect();
         for (param, arg) in decl.params.iter().zip(args) {
-            Self::unify(&param.ty, &self.final_type(arg)?, &names, &mut subst);
+            let found = self.final_type(arg)?;
+            Self::unify(&param.ty, &found, &names, &mut subst);
+            self.unify_parent(&param.ty, &found, &names, &mut subst)?;
         }
         if let Ok(ret) = self.type_of(whole) {
             Self::unify(&decl.ret, &ret, &names, &mut subst);
+        }
+        // A bound may be what decides another generic: `X: Show<T>`.
+        for g in &decl.generics {
+            if let Some(found) = subst.get(&g.name).cloned() {
+                for bound in &g.bounds {
+                    self.unify_parent(bound, &found, &names, &mut subst)?;
+                }
+            }
         }
         if decl.generics.iter().any(|g| !subst.contains_key(&g.name)) {
             return Err(self.unsupported("a generic call whose types it cannot tell"));
@@ -1114,6 +1188,9 @@ impl<'p> Lower<'p> {
         args: &'p [Expr],
     ) -> Result<Val> {
         if let Some(found) = args.first().and_then(|a| self.facts.reflection(a)) {
+            if let (Reflect::Of(_), [subject]) = (found, args) {
+                return self.reflection_of(whole, subject, found);
+            }
             return self.reflection(whole, found);
         }
         // A call that yields an `enum` may name one of its variants.
@@ -1244,6 +1321,14 @@ impl<'p> Lower<'p> {
         if let Ty::Ref(inner) = ty {
             ty = *inner;
         }
+        if name == "compare"
+            && matches!(ty, Ty::Int(..) | Ty::Float(_) | Ty::Str)
+            && let [other] = args
+        {
+            let left = self.value_of(target)?;
+            let right = self.value_of(other)?;
+            return self.sign(&left, &right);
+        }
         if matches!(ty, Ty::Bytes | Ty::Str | Ty::List(_)) {
             let list = self.value_of(target)?;
             return match (name, args) {
@@ -1323,7 +1408,8 @@ impl<'p> Lower<'p> {
         let own = found.as_ref().map(|f| f.subst.clone());
         let subst = self.bindings_of(decl, own.unwrap_or_default(), whole, turbofish, args)?;
         self.arguments(args, &mut regs)?;
-        let ret = if through_table {
+        // For `a < b` the whole is the `bool`, not what `compare` returns.
+        let ret = if through_table && !matches!(whole, Expr::Binary { .. }) {
             self.type_of(whole)?
         } else {
             let mut with_self = subst.clone();
@@ -1411,7 +1497,7 @@ impl<'p> Lower<'p> {
         match (found, &ty) {
             (Reflect::On(args), Ty::Option(inner)) => {
                 let value = match args {
-                    Some(args) => Some(self.annotation(inner, args)?),
+                    Some(args) => Some(self.annotation(inner, args.iter().map(|a| &a.0))?),
                     None => None,
                 };
                 self.option(inner, value)
@@ -1425,7 +1511,7 @@ impl<'p> Lower<'p> {
                 self.emit(Inst::NewList(out.regs[0], layout));
                 for (name, args) in members {
                     let mut words = self.literal_bytes(name.as_bytes(), Ty::Str).regs;
-                    words.extend(self.annotation(&pair[1], args)?.regs);
+                    words.extend(self.annotation(&pair[1], args.iter().map(|a| &a.0))?.regs);
                     self.emit(Inst::Push(out.regs[0], words));
                 }
                 Ok(out)
@@ -1434,20 +1520,118 @@ impl<'p> Lower<'p> {
         }
     }
 
-    fn annotation(&mut self, ty: &Ty, args: &'p [(Expr, Type)]) -> Result<Val> {
+    /// `ann::of(value)`: known here for a `struct` or an `enum`, and asked of
+    /// the object's own class through its method table otherwise.
+    pub(super) fn reflection_of(
+        &mut self,
+        whole: &Expr,
+        subject: &'p Expr,
+        found: &'p Reflect,
+    ) -> Result<Val> {
+        let value = self.value_of(subject)?;
+        let ty = self.type_of(whole)?;
+        let (Reflect::Of(all), Ty::Option(inner)) = (found, &ty) else {
+            return Err(self.unsupported("this reflection"));
+        };
+        match &value.ty {
+            Ty::Struct(name, _) | Ty::Enum(name, _) => self.annotation_on(name, inner, all),
+            Ty::Class(of, _) | Ty::Interface(of, _) => {
+                let slot = (format!("@{inner:?}"), false, Vec::new());
+                let method = self
+                    .methods
+                    .iter()
+                    .position(|m| *m == slot)
+                    .unwrap_or_else(|| {
+                        self.methods.push(slot);
+                        self.methods.len() - 1
+                    });
+                self.reflections
+                    .insert(method, (inner.as_ref().clone(), all));
+                self.virtuals.insert((of.clone(), method));
+                let out = self.regs(&ty)?;
+                let site = self.frame.site;
+                self.emit(Inst::Virtual {
+                    dsts: out.regs.clone(),
+                    method: method as u32,
+                    args: value.regs,
+                    site,
+                });
+                Ok(out)
+            }
+            _ => Err(self.unsupported("this reflection")),
+        }
+    }
+
+    /// The annotation of the declaration `name`, or `None`.
+    pub(super) fn annotation_on(
+        &mut self,
+        name: &str,
+        inner: &Ty,
+        all: &'p [(String, Vec<(Expr, Type)>)],
+    ) -> Result<Val> {
+        let value = match all.iter().find(|d| d.0 == name) {
+            Some((_, args)) => Some(self.annotation(inner, args.iter().map(|a| &a.0))?),
+            None => None,
+        };
+        self.option(inner, value)
+    }
+
+    /// The value of an annotation: its arguments, one field each.
+    fn annotation<'e>(
+        &mut self,
+        ty: &Ty,
+        args: impl ExactSizeIterator<Item = &'e Expr>,
+    ) -> Result<Val> {
+        let fields = self.fields(ty)?;
+        if fields.len() != args.len() {
+            return Err(self.unsupported("this annotation argument"));
+        }
         let mut regs = Vec::new();
-        for (arg, _) in args {
-            let val = match arg {
-                Expr::Int(v) => self.one(U64, *v),
-                Expr::Bool(b) => self.one(Ty::Bool, u64::from(*b)),
-                Expr::Str(s) => self.literal_bytes(s.as_bytes(), Ty::Str),
-                _ => return Err(self.unsupported("this annotation argument")),
-            };
-            regs.extend(val.regs);
+        for (arg, (_, wanted)) in args.zip(&fields) {
+            regs.extend(self.literal(arg, wanted)?.regs);
         }
         Ok(Val {
             ty: ty.clone(),
             regs,
+        })
+    }
+
+    /// An argument of an annotation: a literal, a list or another annotation.
+    fn literal(&mut self, value: &Expr, wanted: &Ty) -> Result<Val> {
+        Ok(match (value, wanted) {
+            (Expr::Int(v), _) => self.number(wanted.clone(), *v, false),
+            (Expr::Bool(b), _) => self.one(Ty::Bool, u64::from(*b)),
+            (Expr::Unary { expr, .. }, _) => match **expr {
+                // The checker lets only a negated integer through.
+                Expr::Int(v) => self.number(wanted.clone(), v, true),
+                _ => return Err(self.unsupported("this annotation argument")),
+            },
+            (Expr::Str(s), _) => self.literal_bytes(s.as_bytes(), Ty::Str),
+            (Expr::Array(items), Ty::Bytes) => {
+                let bytes: Option<Vec<u8>> = items
+                    .iter()
+                    .map(|item| match item {
+                        Expr::Int(v) => u8::try_from(*v).ok(),
+                        _ => None,
+                    })
+                    .collect();
+                let Some(bytes) = bytes else {
+                    return Err(self.unsupported("this annotation argument"));
+                };
+                self.literal_bytes(&bytes, Ty::Bytes)
+            }
+            (Expr::Array(items), Ty::List(item)) => {
+                let layout = self.list_layout(item)?;
+                let out = self.result(wanted.clone(), true);
+                self.emit(Inst::NewList(out.regs[0], layout));
+                for value in items {
+                    let words = self.literal(value, item)?.regs;
+                    self.emit(Inst::Push(out.regs[0], words));
+                }
+                out
+            }
+            (Expr::Annotation(a), _) => self.annotation(wanted, a.args.iter())?,
+            _ => return Err(self.unsupported("this annotation argument")),
         })
     }
 

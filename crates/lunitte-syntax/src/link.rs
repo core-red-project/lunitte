@@ -437,6 +437,7 @@ fn resolve(
     let mut merged = resolve(base, formats, seen)?;
 
     merged.name.clone_from(&format.name);
+    merged.annotations.clone_from(&format.annotations);
     merged.extends = None;
     merged.span = format.span;
     merged.mime = format.mime.clone().or(merged.mime);

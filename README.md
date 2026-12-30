@@ -105,6 +105,7 @@ lunitte lex <file>
 lunitte parse <file>
 lunitte check <file>
 lunitte run <file> [args...]
+lunitte test <file|dir> [--native]
 lunitte build <file|dir> [-o <output>]
 lunitte inspect <spec> <format> <target>
 lunitte fmt <file|dir>... [--check]
@@ -116,6 +117,23 @@ lunitte update [dir]
 `inspect` exits with 0 when the file is valid, 1 when it is not, and 2 on a
 usage, spec or i/o error. `run` exits with 0, 1 on an uncaught error, and 2 on a
 runtime error or when the program does not compile.
+
+### Annotations
+
+```text
+annotation column(title: str, width: u32 = 8);
+
+struct Size {
+    @column("Width") width: u32,
+    @column("Height", width: 10) height: u32,
+}
+
+@test
+fn counts_pixels() { ... }
+```
+
+Programs declare their own, read them back while compiling, and `lunitte test`
+runs the `@test` functions, on the files they name. See [examples/audit.lun](examples/audit.lun).
 
 More programs: [audit PNGs](examples/audit_pngs.lun) and
 [patch a header](examples/patch_header.lun). The language is specified in

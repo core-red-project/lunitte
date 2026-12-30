@@ -26,4 +26,4 @@ mod tidy;
 pub mod vm;
 pub mod wide;
 
-pub use lower::{LowerError, lower, lower_codecs};
+pub use lower::{LowerError, Test, lower, lower_codecs, lower_tests};

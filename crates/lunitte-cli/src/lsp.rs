@@ -193,27 +193,38 @@ impl Server {
         for file in self.open.keys() {
             found.entry(file.clone()).or_default();
             let (sources, analysed) = self.program(file);
-            let problems = match analysed {
-                Ok((program, facts)) => lowers(&program, &facts).err().into_iter().collect(),
-                Err(problems) => problems,
+            // Each with the protocol's severity: 1 is an error, 2 a warning.
+            let problems: Vec<_> = match analysed {
+                Ok((program, facts)) => {
+                    let warnings = facts.warnings.iter();
+                    let warnings =
+                        warnings.map(|w| (2, w.module.clone(), w.span, w.message.clone()));
+                    let broken = lowers(&program, &facts).err().into_iter();
+                    let broken = broken.map(|p| (1, p.module, p.span, p.message));
+                    broken.chain(warnings).collect()
+                }
+                Err(problems) => problems
+                    .into_iter()
+                    .map(|p| (1, p.module, p.span, p.message))
+                    .collect(),
             };
             let mut wrong = BTreeSet::new();
-            for problem in problems {
-                let at = if problem.module.is_empty() {
+            for (severity, module, span, message) in problems {
+                let at = if module.is_empty() {
                     file.clone()
                 } else {
-                    module_file(&file.to_string_lossy(), &problem.module)
+                    module_file(&file.to_string_lossy(), &module)
                 };
                 let text = sources
                     .iter()
                     .find(|s| Path::new(&s.path) == at)
                     .map_or("", |s| s.text.as_str());
-                let span = problem.span.unwrap_or(Span { start: 0, end: 0 });
+                let span = span.unwrap_or(Span { start: 0, end: 0 });
                 let diagnostic = json!({
                     "range": range(text, span),
-                    "severity": 1,
+                    "severity": severity,
                     "source": "lunitte",
-                    "message": problem.message,
+                    "message": message,
                 });
                 let list = found.entry(at.clone()).or_default();
                 // Two roots that import the same module say the same.
@@ -702,7 +713,14 @@ fn let_type(program: &Program, facts: &Facts, module: &str, start: usize) -> Opt
                 ..
             } => find(then_branch, start)
                 .or_else(|| else_branch.as_ref().and_then(|b| find(b, start))),
-            Stmt::Match { arms, .. } => arms.iter().find_map(|a| nested(&a.body, start)),
+            Stmt::Match { arms, .. }
+            | Stmt::Let {
+                value: lunitte_syntax::ast::Expr::Match { arms, .. },
+                ..
+            }
+            | Stmt::Return(Some(lunitte_syntax::ast::Expr::Match { arms, .. })) => {
+                arms.iter().find_map(|a| nested(&a.body, start))
+            }
             _ => None,
         }
     }

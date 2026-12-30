@@ -558,6 +558,9 @@ pub struct Program {
     pub unwinds: bool,
     pub functions: Vec<Function>,
     pub main: u32,
+    /// From `lower_tests`: each test and what it may touch. When there are any,
+    /// they are entered instead of `main`.
+    pub tests: Vec<(u32, Vec<crate::files::Grant>)>,
     /// From `lower_codecs`: a function that runs each of `codecs`.
     pub codec_entries: Vec<u32>,
     pub layouts: Vec<Layout>,

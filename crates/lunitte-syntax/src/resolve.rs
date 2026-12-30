@@ -3,14 +3,21 @@
 
 use crate::ast::{
     Annotation, Block, Expr, FieldDecl, FieldSpec, FnDecl, FormatDecl, GenericParam, Item,
-    LayoutField, Stmt, TypeExpr,
+    LayoutField, MatchArm, Stmt, TypeExpr,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Names every module has without declaring or importing them.
 const BUILTIN: [&str; 4] = ["Some", "None", "Ok", "Err"];
 /// Annotations of the language itself.
-const BUILTIN_ANNOTATIONS: [&str; 4] = ["override", "test", "deprecated", "endian"];
+const BUILTIN_ANNOTATIONS: [&str; 6] = [
+    "override",
+    "test",
+    "deprecated",
+    "endian",
+    "target",
+    "inherited",
+];
 
 pub(crate) fn declared_name(item: &mut Item) -> Option<&mut String> {
     Some(match item {
@@ -130,6 +137,9 @@ impl<'a> Resolver<'a> {
             Item::Enum(d) => {
                 self.annotations(&mut d.annotations);
                 let outer = self.generics(&mut d.generics);
+                for list in &mut d.variant_annotations {
+                    self.annotations(list);
+                }
                 for ty in d.variants.iter_mut().flat_map(|v| &mut v.1) {
                     self.ty(ty);
                 }
@@ -156,7 +166,10 @@ impl<'a> Resolver<'a> {
                 }
                 self.locals.truncate(outer);
             }
-            Item::Annotation(d) => d.params.iter_mut().for_each(|p| self.ty(&mut p.ty)),
+            Item::Annotation(d) => {
+                self.annotations(&mut d.annotations);
+                d.params.iter_mut().for_each(|p| self.ty(&mut p.ty));
+            }
             Item::Use(..) => {}
         }
     }
@@ -175,6 +188,8 @@ impl<'a> Resolver<'a> {
         for a in list {
             if !BUILTIN_ANNOTATIONS.contains(&a.name.as_str()) {
                 self.name(&mut a.name);
+                // An argument may name a type.
+                a.args.iter_mut().for_each(|arg| self.expr(arg));
             }
         }
     }
@@ -190,6 +205,7 @@ impl<'a> Resolver<'a> {
         self.annotations(&mut d.annotations);
         let outer = self.generics(&mut d.generics);
         for param in &mut d.params {
+            self.annotations(&mut param.annotations);
             self.ty(&mut param.ty);
         }
         self.ty(&mut d.ret);
@@ -210,6 +226,7 @@ impl<'a> Resolver<'a> {
     /// Expressions in a `format` name its fields; only types and codecs can
     /// name another declaration.
     fn format(&mut self, d: &mut FormatDecl) {
+        self.annotations(&mut d.annotations);
         if let Some(base) = &mut d.extends {
             self.name(base);
         }
@@ -316,15 +333,7 @@ impl<'a> Resolver<'a> {
                     self.block(other);
                 }
             }
-            Stmt::Match { scrutinee, arms } => {
-                self.expr(scrutinee);
-                for arm in arms {
-                    let outer = self.locals.len();
-                    self.pattern(&mut arm.pattern);
-                    self.stmt(&mut arm.body);
-                    self.locals.truncate(outer);
-                }
-            }
+            Stmt::Match { scrutinee, arms } => self.arms(scrutinee, arms),
             Stmt::Assign { target, value } => {
                 self.expr(target);
                 self.expr(value);
@@ -335,6 +344,19 @@ impl<'a> Resolver<'a> {
             }
             Stmt::Block(block) => self.block(block),
             Stmt::Break | Stmt::Continue => {}
+        }
+    }
+
+    fn arms(&mut self, scrutinee: &mut Expr, arms: &mut [MatchArm]) {
+        self.expr(scrutinee);
+        for arm in arms {
+            let outer = self.locals.len();
+            self.pattern(&mut arm.pattern);
+            if let Some(guard) = &mut arm.guard {
+                self.expr(guard);
+            }
+            self.stmt(&mut arm.body);
+            self.locals.truncate(outer);
         }
     }
 
@@ -352,6 +374,10 @@ impl<'a> Resolver<'a> {
                 }
             }
             Expr::Tuple(items) => items.iter_mut().for_each(|a| self.pattern(a)),
+            Expr::Binary { left, right, .. } => {
+                self.pattern(left);
+                self.pattern(right);
+            }
             other => self.expr(other),
         }
     }
@@ -418,6 +444,8 @@ impl<'a> Resolver<'a> {
                     }
                 }
             }
+            Expr::Match { scrutinee, arms } => self.arms(scrutinee, arms),
+            Expr::Annotation(a) => self.annotations(std::slice::from_mut(&mut **a)),
             Expr::InspectAs { target, format } => {
                 self.expr(target);
                 self.name(format);

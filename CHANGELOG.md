@@ -29,8 +29,17 @@ yet is listed in [the roadmap](docs/ROADMAP.md).
 
 - Static types with structs, enums, classes with inheritance, interfaces,
   generics, references and exhaustive `match`.
+- `match` as a statement or a value, over integer ranges, negative literals and
+  `|`, with `if` guards and a warning for an arm that can never run.
+- `Ord`, to order your own types.
+- Annotations that nest, name types, are `@inherited` and can be asked of a value.
 - Errors as values, propagated with `try`, and cleanup with `defer`.
-- Annotations, which a program can read back.
+- Annotations, which a program can read back: on declarations, fields, enum
+  variants, parameters and `format`s, with named arguments, defaults, lists and
+  `@target`.
+- `@deprecated`, which warns where the declaration is used.
+- `lunitte test`, which runs each `@test` function on its own, in the virtual
+  machine or built (`--native`), with the files it names.
 - Projects of several files with `use` and `pub`, rooted at `lunitte.toml`.
 
 #### Files

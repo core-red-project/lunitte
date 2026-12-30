@@ -1,7 +1,7 @@
 //! Checks `format` declarations and derives the record type a layout produces.
 
 use crate::checker::TypeError;
-use crate::types::Type;
+use crate::types::{Record, Type};
 use lunitte_core::PrimitiveType;
 use lunitte_syntax::ast::{BinaryOp, Expr, FieldSpec, FormatDecl, LayoutField, TypeExpr};
 use std::collections::BTreeMap;
@@ -244,33 +244,44 @@ impl<'a> FormatCheck<'a> {
 
 /// The type `inspect file using Format` yields.
 pub(crate) fn record(decl: &FormatDecl, formats: &Formats, memo: &mut Memo) -> Type {
-    let mut fields = decl
+    let mut root = decl
         .layout
         .as_ref()
         .map(|l| record_fields(&l.fields, formats, memo))
         .unwrap_or_default();
-    let layout = Type::Record(Rc::new(fields.clone()));
+    let layout = Type::Record(Rc::new(root.clone()));
     let meta = decl
         .meta
         .iter()
         .map(|(name, expr)| (name.clone(), meta_type(expr, &layout)))
         .collect();
-    fields.push(("meta".to_owned(), Type::Record(Rc::new(meta))));
-    Type::Record(Rc::new(fields))
+    root.fields.push(("meta".to_owned(), untracked(meta)));
+    Type::Record(Rc::new(root))
 }
 
-fn record_fields(
-    fields: &[LayoutField],
-    formats: &Formats,
-    memo: &mut Memo,
-) -> Vec<(String, Type)> {
-    let mut out: Vec<(String, Type)> = Vec::new();
+/// A record no annotation can reach.
+fn untracked(fields: Vec<(String, Type)>) -> Type {
+    Type::Record(Rc::new(Record {
+        fields,
+        deprecated: BTreeMap::new(),
+    }))
+}
+
+fn record_fields(fields: &[LayoutField], formats: &Formats, memo: &mut Memo) -> Record {
+    let mut out = Record::default();
     for field in fields {
         let ty = match &field.spec {
             FieldSpec::Value(expr) => value_type(expr, &out),
             spec => spec_type(spec, formats, memo),
         };
-        out.push((field.name.clone(), ty));
+        if let Some(mark) = field.annotations.iter().find(|a| a.name == "deprecated") {
+            let why = match mark.args.first() {
+                Some(Expr::Str(why)) => Some(why.clone()),
+                _ => None,
+            };
+            out.deprecated.insert(field.name.clone(), why);
+        }
+        out.fields.push((field.name.clone(), ty));
     }
     out
 }
@@ -291,7 +302,7 @@ fn nested(name: &str, formats: &Formats, memo: &mut Memo) -> Type {
     if let Some(known) = memo.0.get(name) {
         return known.clone();
     }
-    let empty = Type::Record(Rc::new(Vec::new()));
+    let empty = untracked(Vec::new());
     memo.0.insert(name.to_owned(), empty.clone());
     let layout = formats.get(name).and_then(|f| f.layout.as_ref());
     let ty = layout.map_or(empty, |l| {
@@ -326,7 +337,7 @@ fn spec_type(spec: &FieldSpec, formats: &Formats, memo: &mut Memo) -> Type {
         },
         FieldSpec::Repeat { inner, .. } => Type::Slice(Box::new(spec_type(inner, formats, memo))),
         FieldSpec::Value(expr) => value_type(expr, &[]),
-        FieldSpec::Bits { fields, .. } => Type::Record(Rc::new(
+        FieldSpec::Bits { fields, .. } => untracked(
             fields
                 .iter()
                 .map(|(name, width)| {
@@ -339,7 +350,7 @@ fn spec_type(spec: &FieldSpec, formats: &Formats, memo: &mut Memo) -> Type {
                     (name.clone(), Type::Int(Some(ty)))
                 })
                 .collect(),
-        )),
+        ),
         FieldSpec::Match { arms, .. } => {
             let types: Vec<Type> = arms
                 .iter()
@@ -374,16 +385,20 @@ fn unite(a: Type, b: Type) -> Type {
             let rank = |n| crate::types::INTS.iter().position(|i| *i == n);
             Type::Int(Some(if rank(a) > rank(b) { a } else { b }))
         }
-        (Type::Record(a), Type::Record(b)) => Type::Record(Rc::new(
-            a.iter()
+        (Type::Record(a), Type::Record(b)) => {
+            let fields = a
+                .iter()
                 .filter_map(|(name, ty)| {
                     let other = b.iter().find(|f| &f.0 == name)?;
                     let ty = unite(ty.clone(), other.1.clone());
                     Some((name.clone(), ty))
                 })
-                .collect(),
-        )),
-        _ => Type::Record(Rc::new(Vec::new())),
+                .collect();
+            let mut deprecated = b.deprecated.clone();
+            deprecated.extend(a.deprecated.clone());
+            Type::Record(Rc::new(Record { fields, deprecated }))
+        }
+        _ => untracked(Vec::new()),
     }
 }
 

@@ -34,6 +34,8 @@ pub enum Item {
 pub struct Annotation {
     pub name: String,
     pub args: Vec<Expr>,
+    /// The `name:` of each argument written by name, parallel to `args`.
+    pub names: Vec<Option<String>>,
 }
 
 /// Generic parameter with its interface bounds (`T: Ord + Eq`).
@@ -86,6 +88,8 @@ pub struct EnumDecl {
     pub name: String,
     pub generics: Vec<GenericParam>,
     pub variants: Vec<(String, Vec<TypeExpr>)>,
+    /// What annotates each variant, parallel to `variants`.
+    pub variant_annotations: Vec<Vec<Annotation>>,
     pub annotations: Vec<Annotation>,
 }
 
@@ -111,6 +115,9 @@ pub struct ImplDecl {
 pub struct AnnotationDecl {
     pub name: String,
     pub params: Vec<Param>,
+    /// `name: Type = value`, parallel to `params`.
+    pub defaults: Vec<Option<Expr>>,
+    pub annotations: Vec<Annotation>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -134,6 +141,8 @@ pub struct FormatDecl {
     /// Conditions over `layout` that must hold.
     pub require: Vec<Expr>,
     pub span: Span,
+    /// Its own annotations; `@endian` is already applied to the layout.
+    pub annotations: Vec<Annotation>,
 }
 
 /// Signature block (`sig @0 { ... }`).
@@ -241,6 +250,7 @@ pub struct FnDecl {
 pub struct Param {
     pub name: String,
     pub ty: TypeExpr,
+    pub annotations: Vec<Annotation>,
 }
 
 /// Type expression.
@@ -308,6 +318,8 @@ pub enum Stmt {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MatchArm {
     pub pattern: Expr,
+    /// `pattern if guard`: the arm is taken only if this holds.
+    pub guard: Option<Expr>,
     pub body: Stmt,
 }
 
@@ -367,6 +379,13 @@ pub enum Expr {
     Unary {
         op: UnaryOp,
         expr: Box<Self>,
+    },
+    /// `@name(..)` given as an argument of another annotation.
+    Annotation(Box<Annotation>),
+    /// A `match` whose arms give a value.
+    Match {
+        scrutinee: Box<Self>,
+        arms: Vec<MatchArm>,
     },
     /// `inspect file using Format`, which yields a typed value.
     InspectAs {

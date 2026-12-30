@@ -8,7 +8,7 @@ enum OpenMode { ReadOnly, ReadWrite }
 enum Encoding { Hex, Utf8, Base64 }
 
 interface Eq {}
-interface Ord {}
+interface Ord { fn compare(&self, other: Self) -> i64; }
 
 class Path {}
 

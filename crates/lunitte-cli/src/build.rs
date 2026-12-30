@@ -69,11 +69,29 @@ fn link_executable(object: &Path, output: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// A new file in the temporary directory that runs the tests of `program`, one
+/// per run, as `LUNITTE_TEST` says.
+pub fn build_tests(loaded: &Loaded, program: &lunitte_ir::ir::Program) -> Result<PathBuf, String> {
+    let object = write_object(&object_of(loaded, program)?.bytes)?;
+    let output = object.with_extension("test");
+    let linked = link_executable(&object, &output);
+    let _ = fs::remove_file(&object);
+    linked.map(|()| output)
+}
+
 /// The object of a program, which carries no source and no interpreter.
 fn compile_object(loaded: &Loaded) -> Result<lunitte_native::Object, String> {
     let entry = &loaded.target.entry;
     let program = lunitte_ir::lower(&loaded.program, &loaded.facts)
         .map_err(|e| format!("{} error: {}", locate(entry, &e.module, e.span), e.message))?;
+    object_of(loaded, &program)
+}
+
+fn object_of(
+    loaded: &Loaded,
+    program: &lunitte_ir::ir::Program,
+) -> Result<lunitte_native::Object, String> {
+    let entry = &loaded.target.entry;
     let data = lunitte_ir::blob::Data {
         layouts: program.layouts.clone(),
         shapes: program.shapes.clone(),
@@ -85,8 +103,9 @@ fn compile_object(loaded: &Loaded) -> Result<lunitte_native::Object, String> {
             .iter()
             .map(|s| locate(entry, &s.module, s.span))
             .collect(),
+        tests: program.tests.iter().map(|t| t.1.clone()).collect(),
     };
-    lunitte_native::object(&program, &data.encode())
+    lunitte_native::object(program, &data.encode())
 }
 
 /// Writes the object to a new file: one that is already there, or a link put in

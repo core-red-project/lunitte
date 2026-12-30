@@ -41,42 +41,49 @@ pub enum Keyword {
     Void,
 }
 
+const KEYWORDS: [(&str, Keyword); 29] = [
+    ("format", Keyword::Format),
+    ("sig", Keyword::Sig),
+    ("layout", Keyword::Layout),
+    ("meta", Keyword::Meta),
+    ("struct", Keyword::Struct),
+    ("chunk", Keyword::Chunk),
+    ("repeat", Keyword::Repeat),
+    ("as", Keyword::As),
+    ("until", Keyword::Until),
+    ("verify", Keyword::Verify),
+    ("covers", Keyword::Covers),
+    ("inspect", Keyword::Inspect),
+    ("using", Keyword::Using),
+    ("fn", Keyword::Fn),
+    ("let", Keyword::Let),
+    ("mut", Keyword::Mut),
+    ("return", Keyword::Return),
+    ("match", Keyword::Match),
+    ("if", Keyword::If),
+    ("else", Keyword::Else),
+    ("for", Keyword::For),
+    ("in", Keyword::In),
+    ("try", Keyword::Try),
+    ("defer", Keyword::Defer),
+    ("with", Keyword::With),
+    ("emit", Keyword::Emit),
+    ("true", Keyword::True),
+    ("false", Keyword::False),
+    ("void", Keyword::Void),
+];
+
 impl Keyword {
     /// Parses a keyword from an identifier slice if it is reserved.
     #[must_use]
     pub fn from_ident(ident: &str) -> Option<Self> {
-        match ident {
-            "format" => Some(Self::Format),
-            "sig" => Some(Self::Sig),
-            "layout" => Some(Self::Layout),
-            "meta" => Some(Self::Meta),
-            "struct" => Some(Self::Struct),
-            "chunk" => Some(Self::Chunk),
-            "repeat" => Some(Self::Repeat),
-            "as" => Some(Self::As),
-            "until" => Some(Self::Until),
-            "verify" => Some(Self::Verify),
-            "covers" => Some(Self::Covers),
-            "inspect" => Some(Self::Inspect),
-            "using" => Some(Self::Using),
-            "fn" => Some(Self::Fn),
-            "let" => Some(Self::Let),
-            "mut" => Some(Self::Mut),
-            "return" => Some(Self::Return),
-            "match" => Some(Self::Match),
-            "if" => Some(Self::If),
-            "else" => Some(Self::Else),
-            "for" => Some(Self::For),
-            "in" => Some(Self::In),
-            "try" => Some(Self::Try),
-            "defer" => Some(Self::Defer),
-            "with" => Some(Self::With),
-            "emit" => Some(Self::Emit),
-            "true" => Some(Self::True),
-            "false" => Some(Self::False),
-            "void" => Some(Self::Void),
-            _ => None,
-        }
+        KEYWORDS.iter().find(|k| k.0 == ident).map(|k| k.1)
+    }
+
+    /// The word as written.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        KEYWORDS.iter().find(|k| k.1 == self).map_or("", |k| k.0)
     }
 }
 
@@ -135,4 +142,56 @@ pub enum TokenKind {
 pub struct Token {
     pub kind: TokenKind,
     pub span: Span,
+}
+
+/// How an error names a token.
+impl std::fmt::Display for TokenKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let symbol = match self {
+            Self::Keyword(k) => return write!(f, "keyword `{}`", k.as_str()),
+            Self::Ident(name) => return write!(f, "`{name}`"),
+            Self::Int(n) => return write!(f, "`{n}`"),
+            Self::Float(n) => return write!(f, "`{n}`"),
+            Self::Str(_) => return f.write_str("a string"),
+            Self::Bytes(_) => return f.write_str("a byte string"),
+            Self::Eof => return f.write_str("the end of the file"),
+            Self::ColonColon => "::",
+            Self::DotDotEq => "..=",
+            Self::DotDot => "..",
+            Self::Arrow => "->",
+            Self::EqEq => "==",
+            Self::BangEq => "!=",
+            Self::EqEqEq => "===",
+            Self::LtEq => "<=",
+            Self::GtEq => ">=",
+            Self::AndAnd => "&&",
+            Self::OrOr => "||",
+            Self::Slash => "/",
+            Self::Percent => "%",
+            Self::At => "@",
+            Self::Bang => "!",
+            Self::Amp => "&",
+            Self::Pipe => "|",
+            Self::Caret => "^",
+            Self::Tilde => "~",
+            Self::Star => "*",
+            Self::Plus => "+",
+            Self::Minus => "-",
+            Self::Lt => "<",
+            Self::Gt => ">",
+            Self::Eq => "=",
+            Self::Question => "?",
+            Self::Dot => ".",
+            Self::Comma => ",",
+            Self::Colon => ":",
+            Self::Semi => ";",
+            Self::LParen => "(",
+            Self::RParen => ")",
+            Self::LBrace => "{",
+            Self::RBrace => "}",
+            Self::LBracket => "[",
+            Self::RBracket => "]",
+        };
+        write!(f, "`{symbol}`")
+    }
 }

@@ -184,7 +184,7 @@ fn formats_are_types() {
 fn annotations() {
     accepts("annotation since(v: str); @since(\"1\") struct S {} @test fn t() -> void {}");
     rejects("@nope struct S {}", "unknown annotation");
-    rejects("@test fn t(x: u8) -> void {}", "not valid here");
+    rejects("@test fn t(x: u8) -> void {}", "exactly when");
 }
 
 #[test]
@@ -382,5 +382,332 @@ fn no_expression_is_left_without_a_type() {
     accepts(
         "fn f(x: i64?) { emit x == None; emit None == x; emit [1] == []; \
          let a: []u8 = []; emit a; }",
+    );
+}
+
+#[test]
+fn annotation_arguments_go_by_position_name_or_default() {
+    accepts("annotation v(a: u8, b: u8 = 7); @v(1) struct S {} @v(b: 2, a: 1) struct T {}");
+    accepts("annotation v; enum E { @v A } fn f(@v x: u8) {} @v format F { layout { a: u8 } }");
+    rejects(
+        "annotation v(a: u8); @v(b: 1) struct S {}",
+        "wrong arguments",
+    );
+    rejects(
+        "annotation v(a: u8, b: u8 = 7); @v(b: 1) struct S {}",
+        "wrong arguments",
+    );
+    rejects(
+        "annotation v(a: u8); @v(1, a: 1) struct S {}",
+        "wrong arguments",
+    );
+    rejects("annotation v(a: str = 1);", "wrong default");
+    rejects("annotation v; @v @v struct S {}", "written twice");
+    rejects("fn f(@test x: u8) {}", "not valid here");
+}
+
+#[test]
+fn using_what_is_deprecated_warns() {
+    let warnings = |src: &str| {
+        let tokens = lunitte_syntax::lex(src).unwrap_or_else(|e| panic!("{e}"));
+        let program = lunitte_syntax::parse(&tokens).unwrap_or_else(|e| panic!("{e}"));
+        let facts = crate::analyze(&program).unwrap_or_else(|e| panic!("{e:?}"));
+        facts
+            .warnings
+            .into_iter()
+            .map(|w| w.message)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        warnings("@deprecated(\"why\") fn old() {} fn f() { old(); }"),
+        ["`old` is deprecated: why"]
+    );
+    assert_eq!(
+        warnings("struct S { @deprecated a: u8 } fn f(s: S) -> u8 { return s.a; }"),
+        ["`S::a` is deprecated"]
+    );
+    assert_eq!(
+        warnings("enum E { @deprecated A } fn f() { let e = E::A; }"),
+        ["`E::A` is deprecated"]
+    );
+    assert!(warnings("@deprecated fn a() {} @deprecated fn b() { a(); }").is_empty());
+}
+
+#[test]
+fn a_target_limits_where_an_annotation_goes() {
+    accepts("@target(field, variant) annotation c; struct S { @c a: u8 } enum E { @c A }");
+    accepts("@target(struct, format, param) annotation c; @c struct S {} fn f(@c x: u8) {}");
+    rejects(
+        "@target(field) annotation c; @c struct S {}",
+        "cannot annotate a struct",
+    );
+    rejects(
+        "@target(method) annotation c; @c fn f() {}",
+        "cannot annotate a function",
+    );
+    rejects("@target(nothing) annotation c;", "takes some of");
+    rejects("@target annotation c;", "takes some of");
+    rejects("@target(field) struct S {}", "not valid here");
+}
+
+#[test]
+fn annotation_arguments_can_be_lists() {
+    accepts("annotation t(names: []str, at: []u8 = [1]); @t([\"a\", \"b\"]) struct S {}");
+    accepts("annotation n(v: i8); @n(-128) struct S {}");
+    rejects(
+        "annotation t(v: []u8); @t([1, 300]) struct S {}",
+        "wrong arguments",
+    );
+    rejects(
+        "annotation t(v: []u8); @t(1) struct S {}",
+        "wrong arguments",
+    );
+    rejects("annotation n(v: u8); @n(-1) struct S {}", "wrong arguments");
+}
+
+#[test]
+fn deprecated_layout_fields_and_formats_warn() {
+    let warnings = |src: &str| {
+        let tokens = lunitte_syntax::lex(src).unwrap_or_else(|e| panic!("{e}"));
+        let program = lunitte_syntax::parse(&tokens).unwrap_or_else(|e| panic!("{e}"));
+        let facts = crate::analyze(&program).unwrap_or_else(|e| panic!("{e:?}"));
+        facts
+            .warnings
+            .into_iter()
+            .map(|w| w.message)
+            .collect::<Vec<_>>()
+    };
+    let format =
+        "format F { layout { @deprecated(\"gone\") a: u8, s: struct { @deprecated b: u8 } } }";
+    let read = "fn f(x: F) -> u64 { return x.a as u64 + x.s.b as u64; }";
+    assert_eq!(
+        warnings(&format!("{format} {read}")),
+        ["`a` is deprecated: gone", "`b` is deprecated"]
+    );
+    assert_eq!(
+        warnings("@deprecated format F { layout { a: u8 } } fn f(x: F) {}"),
+        ["`F` is deprecated"]
+    );
+    assert_eq!(
+        warnings("@deprecated annotation old; @old struct S {}"),
+        ["`old` is deprecated"]
+    );
+}
+
+#[test]
+fn a_bound_is_checked_with_its_type_arguments() {
+    let s = "interface Show<T> { fn show(&self) -> T; } struct S {} \
+             impl Show<u8> for S { fn show(&self) -> u8 { return 4; } }";
+    accepts(&format!(
+        "{s} fn a<T, X: Show<T>>(x: X) -> T {{ return x.show(); }} fn f() -> u8 {{ return a(S {{}}); }}"
+    ));
+    rejects(
+        &format!("{s} fn a<X: Show<str>>(x: X) {{}} fn f() {{ a(S {{}}); }}"),
+        "does not implement",
+    );
+    rejects(
+        "interface N {} struct B<T: N> { v: T } fn f() { let b = B { v: 1 }; }",
+        "does not implement",
+    );
+    rejects("struct S {} fn f<T: S>(x: T) {}", "is not an interface");
+    rejects("struct S {} impl Eq for S {}", "is built in");
+    rejects("struct S {} impl Ord for S {}", "missing `Ord::compare`");
+}
+
+#[test]
+fn inference_does_not_depend_on_the_order_of_literals() {
+    accepts(
+        "fn pick<T>(a: T, b: T) -> T { return b; } \
+         fn f(x: u8) -> u8 { let a = [1, x]; return pick(1, x) + pick(x, 1) + a[0]; }",
+    );
+}
+
+#[test]
+fn names_and_structs_that_cannot_be() {
+    rejects("fn f<T, T>() {}", "declared twice");
+    rejects("fn f(a: u8, a: str) {}", "declared twice");
+    rejects(
+        "enum P { Two(u8, u8) } fn f(p: P) { match p { Two(a, a) -> emit a, } }",
+        "bound twice",
+    );
+    rejects("struct N { next: N? }", "cannot contain itself");
+    rejects(
+        "struct A { b: B } struct B { a: A }",
+        "cannot contain itself",
+    );
+    rejects(
+        "struct W<T> { v: T } struct N { n: W<N> }",
+        "cannot contain itself",
+    );
+    accepts("struct W<T> { v: T } struct N { n: W<W<u8>>, rest: []N }");
+}
+
+#[test]
+fn match_knows_what_is_left_out_and_what_never_runs() {
+    accepts("fn f(n: u8) { match n { 0..=127 -> emit 0, 128..=255 -> emit 1, } }");
+    accepts("fn f(n: i8) { match n { -128..0 | 0 -> emit 0, 1..=127 -> emit 1, } }");
+    rejects(
+        "fn f(n: u8) { match n { 0..=100 -> emit 1, 102..=255 -> emit 2, } }",
+        "does not cover",
+    );
+    rejects(
+        "enum E { A, B } fn f(e: E) { match e { Aa -> emit 1, } }",
+        "has no variant",
+    );
+    rejects(
+        "fn f(o: u8?) { match o { 1 -> emit 1, _ -> emit 2, } }",
+        "does not match",
+    );
+    rejects(
+        "fn f(n: u8) { match n { x | 1 -> emit 1, _ -> emit 2, } }",
+        "cannot bind",
+    );
+    let tokens = lunitte_syntax::lex(
+        "fn f(n: u8, s: str) { match n { 0..=10 -> emit 1, 3 | 5 -> emit 2, _ -> emit 3, } \
+         match s { \"a\" -> emit 1, \"a\" -> emit 2, _ -> emit 3, } }",
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    let program = lunitte_syntax::parse(&tokens).unwrap_or_else(|e| panic!("{e}"));
+    let facts = crate::analyze(&program).unwrap_or_else(|e| panic!("{e:?}"));
+    let said: Vec<&str> = facts.warnings.iter().map(|w| w.message.as_str()).collect();
+    assert_eq!(said, ["arm 2 of this `match` can never run"; 2]);
+}
+
+#[test]
+fn guards_and_values_of_match() {
+    accepts("fn f(n: u8) -> u8 { return match n { x if x > 3 -> x, _ -> 0, }; }");
+    accepts(
+        "fn f(o: u8?) -> u8 { let v = match o { Some(x) -> x, None -> return 0, }; return v; }",
+    );
+    rejects(
+        "fn f(b: bool) { match b { true -> emit 1, false if b -> emit 2, } }",
+        "does not cover",
+    );
+    rejects(
+        "fn f() { match 1 { _ if 3 -> emit 1, _ -> emit 2, } }",
+        "expected `bool`",
+    );
+    rejects(
+        "fn f() { let x = match 1 { 1 -> 2, _ -> \"a\", }; }",
+        "expected `str`",
+    );
+    accepts("fn f() { while true { let x = match 1 { 1 -> 2, _ -> break, }; } }");
+    // A loop left that way may end, so the function may not have returned.
+    rejects(
+        "fn f() -> u8 { while true { let x = match 1 { 1 -> 2, _ -> break, }; } }",
+        "not every path",
+    );
+    rejects(
+        "fn f() { let x = match 1 { 1 -> 2, _ -> emit 3, }; }",
+        "gives one",
+    );
+}
+
+#[test]
+fn self_is_only_taken_from_a_known_type() {
+    let k = "interface K { fn same(&self, o: Self) -> u8; } \
+             class A implements K { pub fn same(&self, o: A) -> u8 { return 1; } }";
+    accepts(&format!(
+        "{k} fn f<T: K>(x: T, y: T) -> u8 {{ return x.same(y); }}"
+    ));
+    rejects(
+        &format!("{k} fn f(x: K, y: K) -> u8 {{ return x.same(y); }}"),
+        "cannot be called",
+    );
+    rejects(
+        &format!("{k} fn g<T: K>(x: T) {{}} fn f(x: K) {{ g(x); }}"),
+        "does not implement",
+    );
+    rejects(
+        "interface K { fn d(&self, o: Self) {} } open class A implements K {} \
+         class B extends A { pub fn d(&self, o: B) {} }",
+        "does not match",
+    );
+}
+
+#[test]
+fn annotations_name_types_and_answer_for_values() {
+    accepts(
+        "annotation v(p: type); struct Old {} @v(Old) struct New {} \
+         fn f(n: New) -> str { return match v::of(n) { Some(a) -> a.p, None -> \"\", }; }",
+    );
+    rejects(
+        "annotation v(p: type); @v(Nope) struct S {}",
+        "is not a type",
+    );
+    rejects(
+        "annotation v(); fn f() { let x = v::of(1); }",
+        "takes a `struct`",
+    );
+}
+
+#[test]
+fn a_test_names_only_files_beside_it() {
+    accepts("@test(args: [\"fx/a\"]) fn t(args: []Path) {}");
+    rejects(
+        "@test(args: [\"../a\"]) fn t(args: []Path) {}",
+        "without `..`",
+    );
+    rejects(
+        "@test(args: [\"/etc/hosts\"]) fn t(args: []Path) {}",
+        "relative",
+    );
+    rejects("@test fn t(args: []Path) {}", "exactly when");
+}
+
+#[test]
+fn a_bound_is_asked_of_every_type_written() {
+    let b = "interface N {} struct B<T: N> { v: T }";
+    rejects(
+        &format!("{b} struct H {{ a: B<u8>? }}"),
+        "does not implement",
+    );
+    rejects(&format!("{b} fn f(x: []B<str>) {{}}"), "does not implement");
+    rejects(
+        &format!("{b} fn f() {{ let y: B<bool>? = None; }}"),
+        "does not implement",
+    );
+}
+
+#[test]
+fn generic_code_cannot_grow_without_end() {
+    let w = "struct W<T> { v: T }";
+    rejects(
+        &format!("{w} fn f<T>(x: T) {{ f(W {{ v: x }}); }}"),
+        "without end",
+    );
+    rejects(
+        "fn a<T>(x: T) { b([x]); } fn b<U>(x: U) { a(x); }",
+        "without end",
+    );
+    rejects(
+        &format!("{w} struct R<T> {{ kids: []R<W<T>> }}"),
+        "without end",
+    );
+    rejects(
+        &format!(
+            "{w} interface Go {{ fn go(&self); }} class C<T> implements Go {{ pub let v: T; \
+             pub fn go(&self) {{ let n: Go = C {{ v: W {{ v: self.v }} }}; n.go(); }} }}"
+        ),
+        "without end",
+    );
+    accepts(&format!(
+        "{w} fn f<T>(x: T, n: u8) {{ if n > 0 {{ f(x, n - 1); }} f(W {{ v: 1 }}, 0); }} \
+         fn s<A, B>(a: A, b: B) {{ s(b, a); }} struct L<T> {{ head: T, tail: []L<T> }}"
+    ));
+}
+
+#[test]
+fn an_annotation_as_an_argument() {
+    let a = "annotation r(min: u8 = 0); annotation f(x: r, all: []r = []);";
+    accepts(&format!("{a} @f(@r(1), all: [@r()]) struct S {{}}"));
+    rejects(&format!("{a} @f(@r(300)) struct S {{}}"), "wrong arguments");
+    rejects(
+        &format!("{a} annotation o(); @f(@o()) struct S {{}}"),
+        "wrong arguments",
+    );
+    rejects(
+        "annotation a(x: a = @a()); fn f() {}",
+        "cannot contain itself",
     );
 }

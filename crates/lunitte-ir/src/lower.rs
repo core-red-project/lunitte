@@ -170,6 +170,18 @@ fn path_of(ty: &TypeExpr) -> Option<String> {
 
 type Subst = BTreeMap<String, Ty>;
 
+/// Each declaration that carries an annotation, with its arguments.
+type Carriers<'p> = &'p [(String, Vec<(Expr, Type)>)];
+
+/// An annotation parameter that takes a type is read as its name.
+fn read_as(written: &TypeExpr) -> TypeExpr {
+    match written {
+        TypeExpr::Path(p) if p == &["type"] => TypeExpr::Path(vec!["str".to_owned()]),
+        TypeExpr::Slice(item) => TypeExpr::Slice(Box::new(read_as(item))),
+        other => other.clone(),
+    }
+}
+
 /// The names of the `enum`s after a `!`.
 fn error_names(errors: &[TypeExpr]) -> Vec<String> {
     errors.iter().filter_map(path_of).collect()
@@ -316,20 +328,47 @@ struct Lower<'p> {
     /// `(static type, method)` pairs called through the table.
     /// The `bool` says whether the call can fail.
     virtuals: BTreeSet<(String, usize)>,
+    /// The methods of `ann::of`: the annotation's type and who carries it.
+    reflections: BTreeMap<usize, (Ty, Carriers<'p>)>,
     frame: Frame<'p>,
 }
 
 /// Lowers `program`, which must be the one `facts` was computed from.
 pub fn lower(program: &ast::Program, facts: &Facts) -> Result<Program> {
-    lower_as(program, facts, false)
+    lower_as(program, facts, Roots::Main).map(|(out, _)| out)
 }
 
 /// Lowers only the codecs the formats of `program` name, which needs no `main`.
 pub fn lower_codecs(program: &ast::Program, facts: &Facts) -> Result<Program> {
-    lower_as(program, facts, true)
+    lower_as(program, facts, Roots::Codecs).map(|(out, _)| out)
 }
 
-fn lower_as(program: &ast::Program, facts: &Facts, only_codecs: bool) -> Result<Program> {
+/// Lowers every `@test` function at once, which needs no `main`. Each comes with
+/// the function to set as [`Program::main`] to run it.
+pub fn lower_tests(program: &ast::Program, facts: &Facts) -> Result<(Program, Vec<Test>)> {
+    lower_as(program, facts, Roots::Tests)
+}
+
+pub struct Test {
+    pub name: String,
+    pub function: u32,
+    /// The module that declares it, empty for the root file.
+    pub module: String,
+    /// `@test(args: [..])`, as written.
+    pub args: Vec<String>,
+    /// What it declares it may touch, as `main` does.
+    pub grants: Vec<crate::files::Grant>,
+}
+
+/// What a lowered program is entered through.
+#[derive(Clone, Copy)]
+enum Roots {
+    Main,
+    Codecs,
+    Tests,
+}
+
+fn lower_as(program: &ast::Program, facts: &Facts, roots: Roots) -> Result<(Program, Vec<Test>)> {
     // The `enum`s every program can name.
     let prelude = lunitte_syntax::lex(lunitte_typecheck::PRELUDE)
         .ok()
@@ -353,7 +392,7 @@ fn lower_as(program: &ast::Program, facts: &Facts, only_codecs: bool) -> Result<
                     .iter()
                     .map(|p| ast::FieldDecl {
                         name: p.name.clone(),
-                        ty: p.ty.clone(),
+                        ty: read_as(&p.ty),
                         visibility: ast::Visibility::Public,
                         mutable: false,
                         annotations: Vec::new(),
@@ -369,7 +408,7 @@ fn lower_as(program: &ast::Program, facts: &Facts, only_codecs: bool) -> Result<
     let lent = RefCell::new(BTreeSet::new());
     loop {
         let known = lent.borrow().len();
-        let out = lower_with(&prelude, &annotations, program, facts, &lent, only_codecs);
+        let out = lower_with(&prelude, &annotations, program, facts, &lent, roots);
         if lent.borrow().len() == known {
             return out;
         }
@@ -382,8 +421,8 @@ fn lower_with<'p>(
     program: &'p ast::Program,
     facts: &'p Facts,
     lent: &'p RefCell<BTreeSet<usize>>,
-    only_codecs: bool,
-) -> Result<Program> {
+    roots: Roots,
+) -> Result<(Program, Vec<Test>)> {
     let mut l = Lower {
         facts,
         lent,
@@ -401,6 +440,7 @@ fn lower_with<'p>(
         boxes: HashMap::new(),
         methods: Vec::new(),
         virtuals: BTreeSet::new(),
+        reflections: BTreeMap::new(),
         frame: Frame::default(),
     };
     for item in &prelude.items {
@@ -483,18 +523,49 @@ fn lower_with<'p>(
     l.out.methods = vec![Vec::new(), Vec::new()];
 
     l.raisable()?;
-    if only_codecs {
-        l.codecs(&used)?;
-        l.codec_entries()?;
-    } else {
-        let Some((main, module)) = l.functions.get("main").cloned() else {
-            return Err(l.fail("there is no `fn main`"));
-        };
-        l.grants(main)?;
-        l.codecs(&used)?;
-        l.out.main = l.instance(main, module, Subst::new(), None)?;
-        if !main.errors.is_empty() || !main.params.is_empty() {
-            l.out.main = l.guard_main(main)?;
+    let mut tests = Vec::new();
+    match roots {
+        Roots::Codecs => {
+            l.codecs(&used)?;
+            l.codec_entries()?;
+        }
+        Roots::Main => {
+            let Some((main, module)) = l.functions.get("main").cloned() else {
+                return Err(l.fail("there is no `fn main`"));
+            };
+            l.grants(main)?;
+            l.codecs(&used)?;
+            l.out.main = l.entry(main, module)?;
+        }
+        Roots::Tests => {
+            l.codecs(&used)?;
+            for item in &program.items {
+                let Item::Fn(d) = item else { continue };
+                if let Some(test) = d.annotations.iter().find(|a| a.name == "test") {
+                    let (decl, module) = l.functions[&d.name].clone();
+                    l.grants(decl)?;
+                    let grants = std::mem::take(&mut l.out.grants);
+                    let args = match test.args.first() {
+                        Some(Expr::Array(items)) => items
+                            .iter()
+                            .filter_map(|item| match item {
+                                Expr::Str(s) => Some(s.clone()),
+                                _ => None,
+                            })
+                            .collect(),
+                        _ => Vec::new(),
+                    };
+                    let function = l.entry(decl, module.clone())?;
+                    l.out.tests.push((function, grants.clone()));
+                    tests.push(Test {
+                        name: d.name.clone(),
+                        function,
+                        module,
+                        args,
+                        grants,
+                    });
+                }
+            }
         }
     }
     loop {
@@ -509,10 +580,19 @@ fn lower_with<'p>(
     for row in &mut l.out.methods {
         row.resize(count, u32::MAX);
     }
-    Ok(l.out)
+    Ok((l.out, tests))
 }
 
 impl<'p> Lower<'p> {
+    /// What the runtime calls to run `decl`, with nothing to hand it.
+    fn entry(&mut self, decl: &'p FnDecl, module: String) -> Result<u32> {
+        let function = self.instance(decl, module, Subst::new(), None)?;
+        if decl.errors.is_empty() && decl.params.is_empty() {
+            return Ok(function);
+        }
+        self.guard(decl, function)
+    }
+
     fn fail(&self, message: impl Into<String>) -> LowerError {
         LowerError {
             module: self.frame.module.clone(),
@@ -579,7 +659,7 @@ impl<'p> Lower<'p> {
     }
 
     /// A `main` that stops with the error the written one returns.
-    fn guard_main(&mut self, main: &FnDecl) -> Result<u32> {
+    fn guard(&mut self, main: &FnDecl, function: u32) -> Result<u32> {
         let mut ret = self.written(&main.ret, &Subst::new())?;
         if !main.errors.is_empty() {
             ret = Ty::Fallible(Box::new(ret), error_names(&main.errors));
@@ -607,11 +687,11 @@ impl<'p> Lower<'p> {
                     site,
                 });
             }
-            _ => return Err(self.fail("`main` takes nothing or `args: []Path`")),
+            _ => return Err(self.fail("`main` and tests take nothing or `args: []Path`")),
         }
         code.push(Inst::Call {
             dsts,
-            function: self.out.main,
+            function,
             args,
             site,
         });
@@ -655,7 +735,11 @@ impl<'p> Lower<'p> {
                     let Expr::Int(at) = **index else { continue };
                     Some(at as u32)
                 }
-                _ => return Err(self.fail("`main` capabilities name `args` or `args[n]`")),
+                _ => {
+                    return Err(
+                        self.fail("capabilities of `main` and tests name `args` or `args[n]`")
+                    );
+                }
             };
             self.out.grants.push((write, which));
         }
@@ -934,7 +1018,7 @@ impl<'p> Lower<'p> {
     fn words(&self, ty: &Ty, out: &mut Vec<bool>, depth: usize) -> Result {
         if depth > 32 {
             return Err(self.fail(
-                "a `struct` cannot contain itself: its size would be infinite; use a `class`",
+                "a type nests too deeply: does a generic function call itself with a larger type?",
             ));
         }
         match ty {
@@ -1376,6 +1460,11 @@ impl<'p> Lower<'p> {
 
     /// Whether `ty` can be where `name` is expected.
     fn is_a(&self, ty: &Ty, name: &str) -> Result<bool> {
+        Ok(self.named_parent(ty, name)?.is_some())
+    }
+
+    /// `name` as `ty` is, extends or implements it, with its type arguments.
+    fn named_parent(&self, ty: &Ty, name: &str) -> Result<Option<Ty>> {
         let mut all = self.chain(ty)?;
         let mut at = 0;
         while at < all.len() {
@@ -1387,7 +1476,7 @@ impl<'p> Lower<'p> {
                 break;
             };
             if o == name {
-                return Ok(true);
+                return Ok(Some(all[at].clone()));
             }
             let decl = self.types[o.as_str()];
             let own = Self::bindings(Self::generics_of(decl), &args);
@@ -1412,7 +1501,29 @@ impl<'p> Lower<'p> {
             }
             at += 1;
         }
-        Ok(false)
+        Ok(None)
+    }
+
+    /// Binds the generics of `pattern`, a `Show<T>`, from the one `found`
+    /// implements or extends.
+    fn unify_parent(
+        &self,
+        pattern: &TypeExpr,
+        found: &Ty,
+        generics: &BTreeSet<&str>,
+        subst: &mut Subst,
+    ) -> Result {
+        let pattern = match pattern {
+            TypeExpr::Ref { inner, .. } => inner,
+            other => other,
+        };
+        if let TypeExpr::Generic { .. } = pattern
+            && let Some(name) = path_of(pattern)
+            && let Some(parent) = self.named_parent(behind(found), &name)?
+        {
+            Self::unify(pattern, &parent, generics, subst);
+        }
+        Ok(())
     }
 
     /// Whether a subclass of `class` declares `method`.
@@ -1451,6 +1562,16 @@ impl<'p> Lower<'p> {
                 {
                     continue;
                 }
+                if let Some((inner, all)) = self.reflections.get(&method).cloned() {
+                    let id = self.annotated(class, &inner, all)?;
+                    let row = &mut self.out.methods[row];
+                    if row.len() <= method {
+                        row.resize(method + 1, u32::MAX);
+                    }
+                    row[method] = id;
+                    added = true;
+                    continue;
+                }
                 let Some(found) = self.method(class, &name)? else {
                     continue;
                 };
@@ -1477,6 +1598,44 @@ impl<'p> Lower<'p> {
             }
         }
         Ok(added)
+    }
+
+    /// The method of `class` that `ann::of` calls: it takes the object and
+    /// returns the annotation of its class.
+    fn annotated(
+        &mut self,
+        class: &Ty,
+        inner: &Ty,
+        all: &'p [(String, Vec<(Expr, Type)>)],
+    ) -> Result<u32> {
+        let (Ty::Class(name, _) | Ty::Struct(name, _) | Ty::Enum(name, _)) = class else {
+            return Err(self.unsupported("this reflection"));
+        };
+        self.frame = Frame {
+            refs: vec![true],
+            blocks: vec![(Vec::new(), None, None)],
+            scopes: vec![HashMap::new()],
+            ..Frame::default()
+        };
+        let out = self.annotation_on(name, inner, all)?;
+        let frame = std::mem::take(&mut self.frame);
+        let id = self.out.functions.len() as u32;
+        self.out.functions.push(Function {
+            name: "annotation".to_owned(),
+            params: 1,
+            returns: out.regs.len() as u32,
+            refs: frame.refs,
+            blocks: frame
+                .blocks
+                .into_iter()
+                .map(|(code, _, pad)| Block {
+                    code,
+                    end: Term::Return(out.regs.clone()),
+                    pad,
+                })
+                .collect(),
+        });
+        Ok(id)
     }
 
     /// Binds the generic names of `pattern` from the type `found` there.
@@ -2040,7 +2199,7 @@ impl<'p> Lower<'p> {
                     self.for_list(binding, iter, body)?;
                 }
             }
-            Stmt::Match { scrutinee, arms } => self.match_stmt(scrutinee, arms)?,
+            Stmt::Match { scrutinee, arms } => self.match_arms(scrutinee, arms, None)?,
             Stmt::Defer(expr) => self.defer(expr)?,
         }
         Ok(())
@@ -2287,7 +2446,13 @@ impl<'p> Lower<'p> {
         Ok(())
     }
 
-    fn match_stmt(&mut self, scrutinee: &'p Expr, arms: &'p [ast::MatchArm]) -> Result {
+    /// A `match`; with `out`, the registers that take the value of its arm.
+    fn match_arms(
+        &mut self,
+        scrutinee: &'p Expr,
+        arms: &'p [ast::MatchArm],
+        out: Option<&Val>,
+    ) -> Result {
         let value = self.owned(scrutinee)?;
         let value = self.follow(value)?;
         let after = self.block_new();
@@ -2295,7 +2460,17 @@ impl<'p> Lower<'p> {
             let no = self.block_new();
             self.frame.scopes.push(HashMap::new());
             self.pattern(&value, &arm.pattern, no)?;
-            self.stmt(&arm.body)?;
+            if let Some(guard) = &arm.guard {
+                let holds = self.value_of(guard)?.regs[0];
+                self.require(holds, no);
+            }
+            match (&arm.body, out) {
+                (Stmt::Expr(e), Some(out)) => {
+                    let val = self.owned(e)?;
+                    self.copy_into(&out.regs, &val.regs);
+                }
+                (body, _) => self.stmt(body)?,
+            }
             self.leave_scope()?;
             self.end(Term::Jump(after));
             self.goto(no);
@@ -2319,6 +2494,27 @@ impl<'p> Lower<'p> {
         self.goto(yes);
     }
 
+    /// Goes on if `left` comes before `right` as `op` asks, and to `no`
+    /// otherwise. Both are integers of one type.
+    fn require_order(&mut self, op: CmpOp, left: &Val, right: &Val, no: u32) {
+        let c = self.reg(false);
+        if let Ty::Int(128, signed) = left.ty {
+            let mut args = left.regs.clone();
+            args.extend(&right.regs);
+            let site = self.frame.site;
+            self.emit(Inst::Wide {
+                dsts: vec![c],
+                op: WideOp::Cmp(op, signed),
+                args,
+                site,
+            });
+        } else {
+            let int = int_of(&left.ty);
+            self.emit(Inst::Cmp(c, op, int, left.regs[0], right.regs[0]));
+        }
+        self.require(c, no);
+    }
+
     /// Goes on if `value` matches `pattern`, binding its names, and to `no`
     /// otherwise.
     fn pattern(&mut self, value: &Val, pattern: &'p Expr, no: u32) -> Result {
@@ -2327,7 +2523,40 @@ impl<'p> Lower<'p> {
             Expr::Ident(name) if self.facts.binds(pattern) => {
                 return self.bind(name, value.clone(), false);
             }
-            Expr::Int(_) | Expr::Bool(_) | Expr::Str(_) | Expr::Bytes(_) => {
+            Expr::Range {
+                start,
+                end,
+                inclusive,
+            } => {
+                let below = if *inclusive { CmpOp::Le } else { CmpOp::Lt };
+                let first = self.expr(start)?;
+                self.require_order(CmpOp::Le, &first, value, no);
+                let last = self.expr(end)?;
+                self.require_order(below, value, &last, no);
+                return Ok(());
+            }
+            Expr::Binary {
+                op: ast::BinaryOp::BitOr,
+                left,
+                right,
+            } => {
+                let (other, yes) = (self.block_new(), self.block_new());
+                self.pattern(value, left, other)?;
+                self.end(Term::Jump(yes));
+                self.goto(other);
+                self.pattern(value, right, no)?;
+                self.end(Term::Jump(yes));
+                self.goto(yes);
+                return Ok(());
+            }
+            Expr::Int(_)
+            | Expr::Bool(_)
+            | Expr::Str(_)
+            | Expr::Bytes(_)
+            | Expr::Unary {
+                op: ast::UnaryOp::Neg,
+                ..
+            } => {
                 let wanted = self.expr(pattern)?;
                 let c = self.reg(false);
                 if let Ty::Int(128, signed) = value.ty {

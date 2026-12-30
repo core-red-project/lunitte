@@ -1,7 +1,7 @@
 //! Semantic types and the declaration table they refer to.
 
 use lunitte_syntax::ast::{Expr, Receiver, Visibility};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::rc::Rc;
 
@@ -21,7 +21,7 @@ pub enum Type {
     Ref(bool, Box<Type>),
     Tuple(Vec<Type>),
     /// A struct produced by a `format` layout.
-    Record(Rc<Vec<(String, Type)>>),
+    Record(Rc<Record>),
     /// A call that can fail and has not been handled yet.
     Fallible(Box<Type>, Vec<String>),
     /// The caught error of a call that fails with more than one enum.
@@ -149,6 +149,29 @@ pub struct Field {
     pub mutable: bool,
 }
 
+/// What `inspect` or a cursor yields for a `format`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Record {
+    pub fields: Vec<(String, Type)>,
+    /// The fields marked `@deprecated`, with the reason given, if any.
+    pub deprecated: BTreeMap<String, Option<String>>,
+}
+
+impl std::ops::Deref for Record {
+    type Target = Vec<(String, Type)>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.fields
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct AnnotationParam {
+    pub name: String,
+    pub ty: Type,
+    pub default: Option<Expr>,
+}
+
 #[derive(Debug, Clone)]
 pub struct Sig {
     pub generics: Vec<(String, Vec<Type>)>,
@@ -166,6 +189,17 @@ pub struct Sig {
     pub owner: String,
     /// The module that declares it, empty for the root file.
     pub module: String,
+}
+
+/// The bounds of each generic parameter in scope.
+pub type Bounds = BTreeMap<String, Vec<Type>>;
+
+impl Sig {
+    /// Whether a parameter is of the type that implements the method.
+    pub fn takes_self(&self) -> bool {
+        let none = BTreeMap::from([("Self".to_owned(), Type::Void)]);
+        self.params.iter().any(|p| p.1.substitute(&none) != p.1)
+    }
 }
 
 impl Sig {
@@ -223,7 +257,11 @@ pub struct Table {
     pub defs: BTreeMap<String, Def>,
     pub fns: BTreeMap<String, Sig>,
     pub formats: BTreeMap<String, Type>,
-    pub annotations: BTreeMap<String, Vec<Type>>,
+    pub annotations: BTreeMap<String, Vec<AnnotationParam>>,
+    /// The kinds of declaration each annotation with a `@target` may annotate.
+    pub targets: BTreeMap<String, Vec<String>>,
+    /// The `@inherited` annotations: a subclass has those of its base.
+    pub inherited: BTreeSet<String>,
 }
 
 impl Table {
@@ -268,6 +306,101 @@ impl Table {
         out
     }
 
+    /// What `Self` of `interface` is for `ty`: the highest class that already
+    /// implements it, so that every subclass takes the same parameters.
+    pub fn self_type(&self, ty: &Type, interface: &str) -> Type {
+        self.chain(ty)
+            .into_iter()
+            .map(|(name, args)| Type::Named(name, args))
+            .filter(|class| {
+                self.supertypes(class)
+                    .iter()
+                    .any(|t| matches!(t, Type::Named(n, _) if n == interface))
+            })
+            .last()
+            .unwrap_or_else(|| ty.clone())
+    }
+
+    /// Whether `ty` is an interface that asks for another value of the very
+    /// type that implements it, which one of its values cannot promise.
+    pub fn takes_self(&self, ty: &Type) -> bool {
+        let interface = |t: &Type| {
+            let Type::Named(name, _) = t else {
+                return None;
+            };
+            self.defs.get(name).filter(|d| d.kind == DefKind::Interface)
+        };
+        interface(ty).is_some()
+            && self
+                .supertypes(ty)
+                .iter()
+                .any(|t| interface(t).is_some_and(|d| d.methods.values().any(Sig::takes_self)))
+    }
+
+    /// `ty` and every type it stands in for, `generics` giving the bounds of
+    /// the parameters in scope.
+    pub fn supertypes_of(&self, ty: &Type, generics: &Bounds) -> Vec<Type> {
+        match ty {
+            Type::Param(p) => generics
+                .get(p)
+                .into_iter()
+                .flatten()
+                .flat_map(|b| self.supertypes(b))
+                .collect(),
+            _ => self.supertypes(ty),
+        }
+    }
+
+    /// Whether `ty` satisfies `bound`, type arguments included. Every value
+    /// can be compared with `==`; numbers and `str` are also ordered.
+    pub fn satisfies(&self, ty: &Type, bound: &Type, generics: &Bounds) -> bool {
+        match bound {
+            _ if *ty == Type::Unknown => true,
+            Type::Named(name, _) if name == "Eq" => !matches!(ty, Type::Void | Type::Fallible(..)),
+            Type::Named(name, _)
+                if name == "Ord" && matches!(ty, Type::Int(_) | Type::Float(_) | Type::Str) =>
+            {
+                true
+            }
+            _ => !self.takes_self(ty) && self.supertypes_of(ty, generics).contains(bound),
+        }
+    }
+
+    /// The bounds that the type arguments written in `ty` do not meet.
+    pub fn unmet(&self, ty: &Type, generics: &Bounds) -> Vec<String> {
+        let mut out = Vec::new();
+        self.unmet_into(ty, generics, &mut out);
+        out
+    }
+
+    fn unmet_into(&self, ty: &Type, generics: &Bounds, out: &mut Vec<String>) {
+        match ty {
+            Type::Named(name, args) => {
+                if let Some(def) = self.defs.get(name) {
+                    let map = def.bindings(args);
+                    for ((_, bounds), arg) in def.generics.iter().zip(args) {
+                        for bound in bounds {
+                            let bound = bound.substitute(&map);
+                            if !self.satisfies(arg, &bound, generics) {
+                                out.push(format!("`{arg}` does not implement `{bound}`"));
+                            }
+                        }
+                    }
+                }
+                for t in args {
+                    self.unmet_into(t, generics, out);
+                }
+            }
+            Type::Tuple(all) => all.iter().for_each(|t| self.unmet_into(t, generics, out)),
+            Type::Array(t)
+            | Type::Slice(t)
+            | Type::Optional(t)
+            | Type::Ref(_, t)
+            | Type::Fallible(t, _) => self.unmet_into(t, generics, out),
+            _ => {}
+        }
+    }
+
     pub fn field(&self, ty: &Type, name: &str) -> Option<(String, Field)> {
         for (owner, args) in self.chain(ty) {
             let def = self.defs.get(&owner)?;
@@ -293,7 +426,7 @@ impl Table {
             if let Some(sig) = def.methods.get(name) {
                 let mut map = def.bindings(&args);
                 if i >= classes {
-                    map.insert("Self".to_owned(), ty.clone());
+                    map.insert("Self".to_owned(), self.self_type(ty, &owner));
                 }
                 let mut sig = sig.clone();
                 sig.ret = sig.ret.substitute(&map);

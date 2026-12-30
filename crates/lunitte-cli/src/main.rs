@@ -63,6 +63,17 @@ fn main() -> ExitCode {
             }
             run_fmt(&paths, !flags.is_empty())
         }
+        "test" => {
+            let mut rest: Vec<String> = args.collect();
+            let before = rest.len();
+            rest.retain(|a| a != "--native");
+            let native = rest.len() != before;
+            let [path] = rest.as_slice() else {
+                eprintln!("error: usage: lunitte test <file|directory> [--native]");
+                return ExitCode::from(EXIT_ERROR);
+            };
+            run_tests(path, native)
+        }
         "check" => {
             let Some(path) = args.next() else {
                 eprintln!("error: missing <file> argument");
@@ -291,6 +302,31 @@ fn run_program(path: &str, args: Vec<String>) -> ExitCode {
             return ExitCode::from(EXIT_ERROR);
         }
     };
+    match execute(path, &program, args) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(Failed::Stopped) => ExitCode::from(EXIT_ERROR),
+        Err(Failed::Uncaught(message)) => {
+            eprintln!("error: `main` failed with {message}");
+            ExitCode::from(EXIT_INVALID)
+        }
+        Err(Failed::At(message)) => {
+            eprintln!("{message}");
+            ExitCode::from(EXIT_ERROR)
+        }
+    }
+}
+
+/// Why a program did not reach its end.
+enum Failed {
+    /// `main` returned this error.
+    Uncaught(String),
+    /// A trap or a runtime that could not start, with its place.
+    At(String),
+    /// Standard output is gone; there is nothing to say.
+    Stopped,
+}
+
+fn execute(path: &str, program: &lunitte_ir::ir::Program, args: Vec<String>) -> Result<(), Failed> {
     let stdout = std::io::stdout();
     let mut out = std::io::BufWriter::new(Pipe(stdout.lock()));
     let files = lunitte_ir::files::Files::new(
@@ -298,15 +334,9 @@ fn run_program(path: &str, args: Vec<String>) -> ExitCode {
         args,
         program.tables(),
         program.formats.clone(),
-    );
-    let files = match files {
-        Ok(files) => files,
-        Err(message) => {
-            eprintln!("error: {message}");
-            return ExitCode::from(EXIT_ERROR);
-        }
-    };
-    let mut vm = lunitte_ir::vm::Vm::new(&program, &mut out);
+    )
+    .map_err(|message| Failed::At(format!("error: {message}")))?;
+    let mut vm = lunitte_ir::vm::Vm::new(program, &mut out);
     vm.files(files);
     if env::var_os("LUNITTE_GC_STRESS").is_some() {
         vm.stress();
@@ -314,17 +344,178 @@ fn run_program(path: &str, args: Vec<String>) -> ExitCode {
     let result = vm.run();
     let flushed = out.flush();
     match result {
-        Ok(()) if flushed.is_ok() => ExitCode::SUCCESS,
-        Ok(()) => ExitCode::from(EXIT_ERROR),
-        Err(trap) if trap.uncaught => {
-            eprintln!("error: `main` failed with {}", trap.message);
-            ExitCode::from(EXIT_INVALID)
-        }
+        Ok(()) if flushed.is_ok() => Ok(()),
+        Ok(()) => Err(Failed::Stopped),
+        Err(trap) if trap.uncaught => Err(Failed::Uncaught(trap.message)),
         Err(trap) => {
             let site = &program.sites[trap.site as usize];
             let place = locate(path, &site.module, site.span);
-            eprintln!("{place} runtime error: {}", trap.message);
-            ExitCode::from(EXIT_ERROR)
+            Err(Failed::At(format!(
+                "{place} runtime error: {}",
+                trap.message
+            )))
+        }
+    }
+}
+
+/// Runs every `@test` function on its own, in a machine or a process: one that
+/// stops does not stop the others.
+fn run_tests(path: &str, native: bool) -> ExitCode {
+    let loaded = match load(path) {
+        Ok(loaded) => loaded,
+        Err(code) => return code,
+    };
+    let path = loaded.target.entry.as_str();
+    let (mut program, tests) = match lunitte_ir::lower_tests(&loaded.program, &loaded.facts) {
+        Ok(lowered) => lowered,
+        Err(err) => {
+            let place = locate(path, &err.module, err.span);
+            eprintln!("{place} error: {}", err.message);
+            return ExitCode::from(EXIT_ERROR);
+        }
+    };
+    // One executable holds them all.
+    let built = match native_tests(&loaded, &program, native && !tests.is_empty()) {
+        Ok(built) => built,
+        Err(message) => {
+            eprintln!("error: {message}");
+            return ExitCode::from(EXIT_ERROR);
+        }
+    };
+    let (mut passed, mut failed) = (0, 0);
+    for (number, test) in tests.into_iter().enumerate() {
+        // Files a test names are beside the file that declares it.
+        let file = if test.module.is_empty() {
+            PathBuf::from(path)
+        } else {
+            module_file(path, &test.module)
+        };
+        let beside = file.parent().unwrap_or_else(|| Path::new(""));
+        let args: Vec<String> = test
+            .args
+            .iter()
+            .map(|a| beside.join(a).to_string_lossy().into_owned())
+            .collect();
+        program.main = test.function;
+        program.grants = test.grants;
+        let outside = test
+            .args
+            .iter()
+            .zip(&args)
+            .find(|(_, at)| !stays_inside(beside, Path::new(at)));
+        let done = match (outside, &built) {
+            (Some((written, _)), _) => Err(Some(format!(
+                "`{written}` leads outside the directory of the test"
+            ))),
+            (None, Some(executable)) => run_native_test(executable, number, &args),
+            (None, None) => execute(path, &program, args).map_err(|failure| match failure {
+                Failed::Stopped => None,
+                Failed::Uncaught(message) | Failed::At(message) => Some(message),
+            }),
+        };
+        let name = test.name;
+        match done {
+            Ok(()) => {
+                passed += 1;
+                println!("ok      {name}");
+            }
+            Err(None) => return ExitCode::from(EXIT_ERROR),
+            Err(Some(message)) => {
+                failed += 1;
+                println!("FAILED  {name}: {message}");
+            }
+        }
+    }
+    if let Some(executable) = built {
+        let _ = fs::remove_file(executable);
+    }
+    println!("{passed} passed, {failed} failed");
+    if failed == 0 {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(EXIT_INVALID)
+    }
+}
+
+/// Whether `file` is really below `dir` once every link is followed. A file
+/// that is not there yet is judged by the directory it would be made in.
+fn stays_inside(dir: &Path, file: &Path) -> bool {
+    let dir = if dir.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        dir
+    };
+    let Ok(dir) = dir.canonicalize() else {
+        return false;
+    };
+    let mut at = if file.is_relative() {
+        Path::new(".").join(file)
+    } else {
+        file.to_path_buf()
+    };
+    loop {
+        if let Ok(real) = at.canonicalize() {
+            return real.starts_with(&dir);
+        }
+        // A link to nowhere would be written through.
+        if at.symlink_metadata().is_ok() || !at.pop() {
+            return false;
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn native_tests(
+    loaded: &Loaded,
+    program: &lunitte_ir::ir::Program,
+    native: bool,
+) -> Result<Option<PathBuf>, String> {
+    native
+        .then(|| build::build_tests(loaded, program))
+        .transpose()
+}
+
+#[cfg(target_arch = "wasm32")]
+fn native_tests(
+    _: &Loaded,
+    _: &lunitte_ir::ir::Program,
+    native: bool,
+) -> Result<Option<PathBuf>, String> {
+    if native {
+        Err("there are no native tests on WebAssembly".to_owned())
+    } else {
+        Ok(None)
+    }
+}
+
+/// Why the test failed, or `None` when nothing more can be run.
+fn run_native_test(
+    executable: &Path,
+    number: usize,
+    args: &[String],
+) -> Result<(), Option<String>> {
+    let done = std::process::Command::new(executable)
+        .args(args)
+        .env("LUNITTE_TEST", number.to_string())
+        .stdout(std::process::Stdio::inherit())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .and_then(std::process::Child::wait_with_output);
+    match done {
+        Ok(done) if done.status.success() => Ok(()),
+        Ok(done) if done.stderr.is_empty() => Err(Some(format!("stopped: {}", done.status))),
+        Ok(done) => {
+            // A program says it of `main`; here the test is already named.
+            let message = String::from_utf8_lossy(&done.stderr);
+            let message = message.trim_end();
+            let prefix = "error: `main` failed with ";
+            Err(Some(
+                message.strip_prefix(prefix).unwrap_or(message).to_owned(),
+            ))
+        }
+        Err(error) => {
+            eprintln!("error: {error}");
+            Err(None)
         }
     }
 }
@@ -472,6 +663,10 @@ fn load(path: &str) -> Result<Loaded, ExitCode> {
         }
         fail
     })?;
+    for warning in &facts.warnings {
+        let place = locate(path, &warning.module, warning.span);
+        eprintln!("{place} warning: {}", warning.message);
+    }
     Ok(Loaded {
         target,
         program,
@@ -580,12 +775,16 @@ fn lowers(program: &Program, facts: &Facts) -> Result<(), Problem> {
     } else {
         lunitte_ir::lower_codecs
     };
-    lower(program, facts).map(drop).map_err(|e| Problem {
-        module: e.module,
-        span: e.span,
-        label: "error",
-        message: e.message,
-    })
+    let tests = || lunitte_ir::lower_tests(program, facts).map(drop);
+    lower(program, facts)
+        .map(drop)
+        .and_then(|()| tests())
+        .map_err(|e| Problem {
+            module: e.module,
+            span: e.span,
+            label: "error",
+            message: e.message,
+        })
 }
 
 fn run_inspect(spec_path: &str, format_name: &str, target_path: &str) -> ExitCode {
@@ -700,6 +899,7 @@ fn print_usage() {
     );
     println!("  lunitte check <file>                       Run static checks");
     println!("  lunitte run <file> [args...]               Run `main`");
+    println!("  lunitte test <file|dir>                    Run the `@test` functions");
     println!("  lunitte build <file|dir> [-o <out>]        Compile to an executable");
     println!("  lunitte inspect <spec> <format> <target>   Inspect a file using a format");
     println!("  lunitte --version                          Print version information");

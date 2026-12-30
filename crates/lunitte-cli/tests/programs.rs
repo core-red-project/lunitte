@@ -1269,3 +1269,335 @@ fn packages_build_and_run() {
     let wrong = outcome(&mut lunitte(&app, &["check", "main.lun"]));
     assert!(wrong.1.contains("square.lun:1:"), "{}", wrong.1);
 }
+
+#[test]
+fn each_test_function_runs_on_its_own() {
+    let file = std::env::temp_dir().join(format!("lunitte_tests_{}.lun", std::process::id()));
+    let source = "@test fn breaks() { assert(1 == 2); }\n@test fn holds() { assert(true); }\n\
+                  fn main() { emit \"not run\"; }\n";
+    std::fs::write(&file, source).unwrap_or_else(|e| panic!("{e}"));
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_lunitte"))
+        .arg("test")
+        .arg(&file)
+        .output()
+        .unwrap_or_else(|e| panic!("{e}"));
+    let _ = std::fs::remove_file(&file);
+    let said = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(output.status.code(), Some(1), "{said}");
+    assert!(said.contains("FAILED  breaks"), "{said}");
+    assert!(
+        said.ends_with("ok      holds\n1 passed, 1 failed\n"),
+        "{said}"
+    );
+}
+
+#[test]
+fn patterns_of_ranges_and_alternatives() {
+    agrees(
+        "patterns",
+        r#"enum E { A, B, C }
+fn kind(n: i16) -> str {
+    match n {
+        -32768..=-1 -> return "negative",
+        0 -> return "zero",
+        1 | 3 | 5..=9 -> return "odd",
+        10..100 -> return "two digits",
+        _ -> return "other",
+    }
+}
+fn full(n: u8) -> u8 { match n { 0..=127 -> return 0, 128..=255 -> return 1, } }
+fn pair(a: u8?, e: E) -> u8 {
+    match (a, e) {
+        (Some(0 | 1), A | B) -> return 1,
+        (Some(_), _) -> return 2,
+        (None, C) -> return 3,
+        (None, A | B) -> return 4,
+    }
+}
+fn wide(n: u128) -> bool { match n { 5..=18446744073709551615 -> return true, _ -> return false, } }
+fn main() {
+    for n in [-5, 0, 3, 4, 7, 10, 99, 100] { emit kind(n as i16); }
+    emit full(127); emit full(128);
+    emit pair(Some(1), E::B); emit pair(Some(9), E::A); emit pair(None, E::C); emit pair(None, E::A);
+    emit wide(4); emit wide(5);
+}
+"#,
+    );
+}
+
+#[test]
+fn a_generic_taken_from_an_interface() {
+    agrees(
+        "generic-interfaces",
+        r#"interface Show<T> { fn show(&self) -> T; }
+struct S {}
+impl Show<u8> for S { fn show(&self) -> u8 { return 4; } }
+fn a<T>(x: Show<T>) -> T { return x.show(); }
+fn b<T, X: Show<T>>(x: X) -> T { return x.show(); }
+class C implements Show<str> { pub fn show(&self) -> str { return "c"; } }
+fn main() { emit a(S {}) + 1; emit b(S {}) + 2; emit a(C {}); emit b(C {}); }
+"#,
+    );
+}
+
+#[test]
+fn guards_and_match_as_a_value() {
+    agrees(
+        "match-values",
+        r#"enum Shape { Dot, Line(u32), Box(u32, u32) }
+struct P { x: u8 }
+class C { let v: u8; }
+fn area(s: Shape) -> u32 {
+    return match s {
+        Dot -> 0,
+        Line(n) if n > 10 -> 10,
+        Line(n) -> n,
+        Box(w, h) if w == h -> w * w,
+        Box(w, h) -> w * h,
+    };
+}
+fn pick(o: u8?) -> u8 {
+    let v = match o { Some(x) if x > 3 -> x, Some(_) -> 1, None -> return 99, };
+    return v + 1;
+}
+fn main() {
+    for s in [Shape::Dot, Shape::Line(4), Shape::Line(40), Shape::Box(3, 3), Shape::Box(2, 5)] { emit area(s); }
+    emit pick(Some(7)); emit pick(Some(2)); emit pick(None);
+    let name = match 2 { 1 -> "one", 2 -> "two", _ -> "many", };
+    emit name;
+    let p = match true { true -> P { x: 1 }, false -> P { x: 2 }, };
+    emit p;
+    let c: u8? = match p.x { 1 -> Some(5), _ -> None, };
+    emit c;
+    let l = match p.x { 1 -> [1, 2, 3], _ -> [], };
+    emit l;
+    emit match match 1 { 1 -> 2, _ -> 3, } { 2 -> "nested", _ -> "no", };
+    let wide = match c { Some(n) -> n as u128 * 100, None -> 0, };
+    emit wide;
+    let mut i = 0;
+    while i < 3 { match i { n if n == 1 -> emit "one", _ -> emit i, } i = i + 1; }
+}
+"#,
+    );
+}
+
+#[test]
+fn types_that_order_themselves() {
+    agrees(
+        "ordering",
+        r#"struct V { major: u8, minor: u8 }
+impl Ord for V {
+    fn compare(&self, other: V) -> i64 {
+        if self.major != other.major { return self.major.compare(other.major); }
+        return self.minor.compare(other.minor);
+    }
+}
+open class A implements Ord {
+    pub let n: u64;
+    pub fn compare(&self, o: A) -> i64 { return self.n.compare(o.n); }
+}
+class B extends A {}
+fn max<T: Ord>(a: T, b: T) -> T { if a < b { return b; } return a; }
+fn main() {
+    let a = V { major: 1, minor: 2 };
+    let b = V { major: 1, minor: 3 };
+    emit a < b; emit a > b; emit a <= a; emit a >= b;
+    emit max(a, b);
+    emit max(3, 9); emit max("b", "a"); emit max(1.5, 0.5);
+    emit max(A { n: 4 }, A { n: 2 }).n;
+    emit max(B { n: 4 }, B { n: 8 }).n;
+    emit 3.compare(4);
+}
+"#,
+    );
+}
+
+#[test]
+fn a_test_reads_the_files_it_names_and_runs_built_too() {
+    let dir = std::env::temp_dir().join(format!("lunitte-native-tests-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("fx")).unwrap_or_else(|e| panic!("{e}"));
+    std::fs::write(dir.join("fx/a.txt"), "hello").unwrap_or_else(|e| panic!("{e}"));
+    let source = dir.join("t.lun");
+    std::fs::write(
+        &source,
+        r#"use std::File;
+
+fn size(path: Path) -> u64 ! IoError
+    with cap::read(path)
+{
+    let file = try File::open(path, OpenMode::ReadOnly);
+    return file.binary().len() as u64;
+}
+
+fn main() {}
+
+@test
+fn plain() { emit "from a test"; assert(1 + 1 == 2); }
+
+@test(args: ["fx/a.txt"])
+fn reads(args: []Path) -> void ! IoError
+    with cap::read(args[0])
+{
+    assert((try size(args[0])) == 5);
+}
+
+@test(args: ["fx/missing"])
+fn absent(args: []Path) -> void ! IoError
+    with cap::read(args[0])
+{
+    let n = try size(args[0]);
+}
+
+@test
+fn fails() { assert(false); }
+"#,
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    let report = |native: bool| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_lunitte"));
+        command.env("LUNITTE_RT", runtime_library());
+        command.arg("test").arg(&source);
+        if native {
+            command.arg("--native");
+        }
+        let done = command.output().unwrap_or_else(|e| panic!("{e}"));
+        let text = String::from_utf8_lossy(&done.stdout).into_owned();
+        (
+            done.status.code(),
+            text.replace(&dir.display().to_string(), ""),
+        )
+    };
+    let ran = report(false);
+    assert!(ran.1.contains("ok      reads"), "{ran:?}");
+    assert!(ran.1.contains("2 passed, 2 failed"), "{ran:?}");
+    let built = report(true);
+    assert_eq!(ran.0, built.0);
+    assert_eq!(ran.1.lines().last(), built.1.lines().last(), "{built:?}");
+    // A link that leaves the directory is not followed, there or not.
+    #[cfg(unix)]
+    {
+        for (link, to) in [
+            ("fx/a.txt", "/etc/hosts"),
+            ("fx/missing", "/nowhere/at/all"),
+        ] {
+            let _ = std::fs::remove_file(dir.join(link));
+            std::os::unix::fs::symlink(to, dir.join(link)).unwrap_or_else(|e| panic!("{e}"));
+        }
+        let linked = report(false);
+        assert_eq!(linked.1.matches("leads outside").count(), 2, "{linked:?}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn annotations_of_values_and_of_types() {
+    agrees(
+        "annotations-of",
+        r#"annotation title(text: str);
+annotation versioned(previous: type, all: []type = []);
+
+struct HeaderV1 { a: u8 }
+@title("header")
+@versioned(previous: HeaderV1, all: [HeaderV1, Header])
+struct Header { a: u8, b: u8 }
+
+interface Shape { fn sides(&self) -> u8; }
+@title("square")
+class Square implements Shape { pub fn sides(&self) -> u8 { return 4; } }
+class Blob implements Shape { pub fn sides(&self) -> u8 { return 0; } }
+@title("tri")
+struct Tri { n: u8 }
+impl Shape for Tri { fn sides(&self) -> u8 { return 3; } }
+@title("base")
+open class Base {}
+@title("derived")
+class Derived extends Base {}
+@title("kind")
+enum Kind { K }
+
+fn name(s: Shape) -> str { return match title::of(s) { Some(t) -> t.text, None -> "untitled", }; }
+fn of_base(b: Base) -> str { return match title::of(b) { Some(t) -> t.text, None -> "untitled", }; }
+
+fn main() {
+    match versioned::on(Header) { Some(v) -> emit (v.previous, v.all), None -> emit "none", }
+    let all: []Shape = [Square {}, Blob {}, Tri { n: 1 }];
+    for s in all { emit name(s); }
+    emit of_base(Base {}); emit of_base(Derived {});
+    emit title::of(Header { a: 1, b: 2 });
+    emit title::of(Kind::K);
+    emit title::of(HeaderV1 { a: 1 });
+    emit title::of(Square {});
+}
+"#,
+    );
+}
+
+#[test]
+fn a_loop_left_from_a_value_of_match() {
+    agrees(
+        "match-break",
+        r#"struct S { v: []u8 }
+fn first(limit: u8) -> u8 {
+    let mut total: u8 = 0;
+    let mut i: u8 = 0;
+    while true {
+        defer say();
+        i = i + 1;
+        let step = match i > limit { true -> break, false -> i, };
+        total = total + step;
+    }
+    return total;
+}
+fn main() {
+    emit first(3);
+    let mut n = 0;
+    for x in [1, 2, 3, 4] {
+        let s = S { v: [x as u8] };
+        emit (s, match x { 2 -> continue, 4 -> break, _ -> x * 10, });
+    }
+    while true { n = n + match n { 3 -> break, _ -> 1, }; }
+    emit n;
+}
+fn say() { emit "leaving"; }
+"#,
+    );
+}
+
+#[test]
+fn annotations_nested_and_inherited() {
+    agrees(
+        "annotations-nested",
+        r#"annotation range(min: i64, max: i64 = 100, big: u128 = 5);
+annotation field(limit: range = @range(0), all: []range = [], bytes: []u8 = [], old: type = Old);
+struct Old {}
+@inherited
+annotation table(name: str);
+annotation own(name: str);
+
+@field(limit: @range(min: -5), all: [@range(1, 2), @range(3)], bytes: [1, 255])
+struct S { a: u8 }
+@field()
+struct D {}
+
+@table("users") @own("base")
+open class Base {}
+open class Mid extends Base {}
+@table("admins")
+class Top extends Mid {}
+
+struct Seen { table: str, own: str }
+fn title(b: Base) -> Seen {
+    let t = match table::of(b) { Some(t) -> t.name, None -> "-", };
+    let o = match own::of(b) { Some(o) -> o.name, None -> "-", };
+    return Seen { table: t, own: o };
+}
+
+fn main() {
+    emit field::on(S);
+    emit field::on(D);
+    emit title(Base {}); emit title(Mid {}); emit title(Top {});
+    emit table::on(Mid); emit own::on(Mid);
+}
+"#,
+    );
+}

@@ -30,7 +30,7 @@ pub struct Object {
 }
 
 /// What the object imports: name, parameters, whether it returns. All `i64`.
-const RUNTIME: [(&str, usize, bool); 36] = [
+const RUNTIME: [(&str, usize, bool); 37] = [
     ("lir_data", 2, false),
     ("lir_start", 0, false),
     ("lir_deep", 1, true),
@@ -66,6 +66,7 @@ const RUNTIME: [(&str, usize, bool); 36] = [
     ("lir_ref_set", 3, false),
     ("lir_io_trap", 2, false),
     ("lir_finish", 0, true),
+    ("lir_test", 0, true),
     ("abort", 0, false),
 ];
 
@@ -132,7 +133,11 @@ pub fn object(program: &Program, data: &[u8]) -> Result<Object, String> {
         let mut code = Code {
             program,
             f,
-            entry: at == program.main as usize,
+            entry: if program.tests.is_empty() {
+                at == program.main as usize
+            } else {
+                program.tests.iter().any(|t| at == t.0 as usize)
+            },
             b,
             module: &mut module,
             runtime: &runtime,
@@ -175,9 +180,30 @@ pub fn object(program: &Program, data: &[u8]) -> Result<Object, String> {
     }
     let start = local(&mut module, &mut b, "lir_start");
     b.ins().call(start, &[]);
-    let user = module.declare_func_in_func(functions[program.main as usize].0, b.func);
     let zero = b.ins().iconst(types::I64, 0);
-    b.ins().call(user, &[zero, zero]);
+    if program.tests.is_empty() {
+        let user = module.declare_func_in_func(functions[program.main as usize].0, b.func);
+        b.ins().call(user, &[zero, zero]);
+    } else {
+        // A test build enters the test the runtime was asked for.
+        let which = local(&mut module, &mut b, "lir_test");
+        let call = b.ins().call(which, &[]);
+        let which = b.inst_results(call)[0];
+        let done = b.create_block();
+        for (number, (function, _)) in program.tests.iter().enumerate() {
+            let (this, next) = (b.create_block(), b.create_block());
+            let number = b.ins().iconst(types::I64, number as i64);
+            let same = b.ins().icmp(IntCC::Equal, which, number);
+            b.ins().brif(same, this, &[], next, &[]);
+            b.switch_to_block(this);
+            let user = module.declare_func_in_func(functions[*function as usize].0, b.func);
+            b.ins().call(user, &[zero, zero]);
+            b.ins().jump(done, &[]);
+            b.switch_to_block(next);
+        }
+        b.ins().jump(done, &[]);
+        b.switch_to_block(done);
+    }
     let finish = local(&mut module, &mut b, "lir_finish");
     let call = b.ins().call(finish, &[]);
     let status = b.inst_results(call)[0];

@@ -4,7 +4,7 @@
 #![allow(clippy::too_many_lines)]
 
 use crate::checker::{Checker, TypeError};
-use crate::exhaustive::{Pat, exhaustive};
+use crate::exhaustive::{Pat, Shape, useful};
 use crate::reflect::Reflect;
 use crate::types::{DefKind, Sig, Type};
 use lunitte_core::PrimitiveType;
@@ -12,7 +12,7 @@ use lunitte_syntax::ast::{
     Annotation, BinaryOp, Block, Expr, FnDecl, MatchArm, Receiver, Stmt, TypeExpr, UnaryOp,
     Visibility,
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 pub(crate) struct Body<'c> {
     checker: &'c mut Checker,
@@ -24,7 +24,10 @@ pub(crate) struct Body<'c> {
     owner: Option<(String, Type)>,
     generics: BTreeMap<String, Vec<Type>>,
     scopes: Vec<BTreeMap<String, (Type, bool)>>,
-    loops: usize,
+    /// The loops around, each saying whether a `break` leaves it.
+    loops: Vec<bool>,
+    /// The bodies of the `while true` loops that nothing breaks out of.
+    endless: HashSet<*const Block>,
 }
 
 /// A stable spelling for the things a capability can name.
@@ -61,41 +64,6 @@ fn root(expr: &Expr) -> String {
         Expr::Field { target, .. } | Expr::Index { target, .. } => root(target),
         _ => "value".to_owned(),
     }
-}
-
-fn leaves(stmt: &Stmt) -> bool {
-    let block = |b: &Block| b.stmts.iter().any(leaves);
-    match stmt {
-        Stmt::Return(_) => true,
-        Stmt::Block(b) => block(b),
-        Stmt::If {
-            then_branch,
-            else_branch: Some(other),
-            ..
-        } => block(then_branch) && block(other),
-        Stmt::Match { arms, .. } => !arms.is_empty() && arms.iter().all(|a| leaves(&a.body)),
-        Stmt::While { cond, body } => *cond == Expr::Bool(true) && !breaks(body),
-        _ => false,
-    }
-}
-
-fn breaks(block: &Block) -> bool {
-    block.stmts.iter().any(|s| match s {
-        Stmt::Break => true,
-        Stmt::Block(b) => breaks(b),
-        Stmt::If {
-            then_branch,
-            else_branch,
-            ..
-        } => breaks(then_branch) || else_branch.as_ref().is_some_and(breaks),
-        Stmt::Match { arms, .. } => arms.iter().any(|a| {
-            breaks(&Block {
-                stmts: vec![a.body.clone()],
-                spans: Vec::new(),
-            })
-        }),
-        _ => false,
-    })
 }
 
 impl<'c> Body<'c> {
@@ -136,12 +104,34 @@ impl<'c> Body<'c> {
             owner: owner.map(|(n, t)| (n.to_owned(), t)),
             generics,
             scopes: vec![scope],
-            loops: 0,
+            loops: Vec::new(),
+            endless: HashSet::new(),
             checker,
         };
         this.block(body);
-        if this.ret != Type::Void && !body.stmts.iter().any(leaves) {
+        if this.ret != Type::Void && !body.stmts.iter().any(|s| this.exits(s, false)) {
             this.report("not every path returns a value");
+        }
+    }
+
+    /// Whether nothing runs after `stmt`; with `jumps`, leaving the loop
+    /// around counts too.
+    fn exits(&self, stmt: &Stmt, jumps: bool) -> bool {
+        let block = |b: &Block| b.stmts.iter().any(|s| self.exits(s, jumps));
+        match stmt {
+            Stmt::Return(_) => true,
+            Stmt::Break | Stmt::Continue => jumps,
+            Stmt::Block(b) => block(b),
+            Stmt::If {
+                then_branch,
+                else_branch: Some(other),
+                ..
+            } => block(then_branch) && block(other),
+            Stmt::Match { arms, .. } => {
+                !arms.is_empty() && arms.iter().all(|a| self.exits(&a.body, jumps))
+            }
+            Stmt::While { body, .. } => self.endless.contains(&std::ptr::from_ref(body)),
+            _ => false,
         }
     }
 
@@ -176,7 +166,11 @@ impl<'c> Body<'c> {
 
     fn resolve(&mut self, ty: &TypeExpr) -> Type {
         let names = self.generics.keys().cloned().collect();
-        self.checker.ty(ty, &names)
+        let found = self.checker.ty(ty, &names);
+        for message in self.checker.table.unmet(&found, &self.generics) {
+            self.report(message);
+        }
+        found
     }
 
     /// The type read off the wire: multi-byte numbers must name a byte order.
@@ -339,7 +333,9 @@ impl<'c> Body<'c> {
             Stmt::Return(value) => self.ret_stmt(value.as_ref()),
             Stmt::Block(block) => self.block(block),
             Stmt::Break | Stmt::Continue => {
-                if self.loops == 0 {
+                if let Some(broken) = self.loops.last_mut() {
+                    *broken |= matches!(stmt, Stmt::Break);
+                } else {
                     self.report("`break` and `continue` only work inside a loop");
                 }
             }
@@ -356,9 +352,11 @@ impl<'c> Body<'c> {
             }
             Stmt::While { cond, body } => {
                 self.expect(cond, &Type::Bool);
-                self.loops += 1;
+                self.loops.push(false);
                 self.block(body);
-                self.loops -= 1;
+                if self.loops.pop() == Some(false) && *cond == Expr::Bool(true) {
+                    self.endless.insert(std::ptr::from_ref(body));
+                }
             }
             Stmt::For {
                 binding,
@@ -379,12 +377,14 @@ impl<'c> Body<'c> {
                 };
                 self.scopes.push(BTreeMap::new());
                 self.bind(binding, item, false);
-                self.loops += 1;
+                self.loops.push(false);
                 self.block(body);
-                self.loops -= 1;
+                self.loops.pop();
                 self.scopes.pop();
             }
-            Stmt::Match { scrutinee, arms } => self.match_stmt(scrutinee, arms),
+            Stmt::Match { scrutinee, arms } => {
+                self.match_arms(scrutinee, arms, false, None);
+            }
         }
     }
 
@@ -549,12 +549,16 @@ impl<'c> Body<'c> {
             Type::Unknown => return Type::Unknown,
             Type::Record(fields) => {
                 if let Some((_, t)) = fields.iter().find(|(n, _)| n == field) {
+                    if let Some(why) = fields.deprecated.get(field) {
+                        self.checker.warn(field, why.as_deref());
+                    }
                     return t.clone();
                 }
             }
             _ => {
                 if let Some((owner, found)) = self.checker.table.field(target, field) {
                     self.visible(&owner, found.visibility, field, None);
+                    self.checker.used(&owner, Some(field));
                     return found.ty;
                 }
             }
@@ -567,24 +571,30 @@ impl<'c> Body<'c> {
         let found = self.infer(expr, expected);
         self.checker.facts.record(expr, &found, expected);
         if let Some(expected) = expected {
-            let bare = |mut ty: &Type| {
-                while let Type::Ref(_, inner) | Type::Optional(inner) = ty {
-                    ty = inner;
-                }
-                ty.clone()
-            };
-            let kind = |ty: &Type| match bare(ty) {
-                Type::Named(name, _) => self.checker.table.defs.get(&name).map(|d| d.kind),
-                _ => None,
-            };
-            if kind(expected) == Some(DefKind::Interface)
-                && matches!(kind(&found), Some(DefKind::Struct | DefKind::Enum))
-            {
-                self.checker.facts.use_as_interface(expr, bare(expected));
-            }
+            self.coerce(expr, &found, expected);
         }
         self.checker.typed(expr, &found, &self.name);
         found
+    }
+
+    /// Notes where a value that is not an object is used as an interface. Said
+    /// again once a generic of `expected` is known.
+    fn coerce(&mut self, expr: &Expr, found: &Type, expected: &Type) {
+        let bare = |mut ty: &Type| {
+            while let Type::Ref(_, inner) | Type::Optional(inner) = ty {
+                ty = inner;
+            }
+            ty.clone()
+        };
+        let kind = |ty: &Type| match bare(ty) {
+            Type::Named(name, _) => self.checker.table.defs.get(&name).map(|d| d.kind),
+            _ => None,
+        };
+        if kind(expected) == Some(DefKind::Interface)
+            && matches!(kind(found), Some(DefKind::Struct | DefKind::Enum))
+        {
+            self.checker.facts.use_as_interface(expr, bare(expected));
+        }
     }
 
     fn infer(&mut self, expr: &Expr, expected: Option<&Type>) -> Type {
@@ -631,6 +641,12 @@ impl<'c> Body<'c> {
                 self.bounds(start, end, None);
                 Type::Unknown
             }
+            // The parser writes one only inside another annotation.
+            Expr::Annotation(_) => {
+                self.report("an annotation is only an argument of another");
+                Type::Unknown
+            }
+            Expr::Match { scrutinee, arms } => self.match_arms(scrutinee, arms, true, expected),
             Expr::Try(inner) => match self.expr(inner, None) {
                 Type::Fallible(ok, errors) => {
                     self.propagate(&errors);
@@ -675,11 +691,11 @@ impl<'c> Body<'c> {
                     Some(Type::Slice(t) | Type::Array(t)) => (**t).clone(),
                     _ => Type::Unknown,
                 };
-                for e in items {
+                for at in informative_first(items.len(), |i| &items[i]) {
                     if item == Type::Unknown {
-                        item = self.expr(e, None);
+                        item = self.expr(&items[at], None);
                     } else {
-                        self.expect(e, &item);
+                        self.expect(&items[at], &item);
                     }
                 }
                 Type::Array(Box::new(item))
@@ -693,6 +709,7 @@ impl<'c> Body<'c> {
                     let Some(format) = &clause.using_format else {
                         continue;
                     };
+                    self.checker.used(format, None);
                     match self.checker.table.formats.get(format) {
                         Some(record) => {
                             let record = record.clone();
@@ -707,6 +724,7 @@ impl<'c> Body<'c> {
                 Type::named("InspectReport")
             }
             Expr::InspectAs { target, format } => {
+                self.checker.used(format, None);
                 self.expect(target, &Type::named("File"));
                 let Some(record) = self.checker.table.formats.get(format).cloned() else {
                     self.checker
@@ -775,6 +793,9 @@ impl<'c> Body<'c> {
 
     /// `Enum::Variant` used as a value.
     fn path(&mut self, path: &[String], expected: Option<&Type>) -> Type {
+        if let [owner, member] = path {
+            self.checker.used(owner, Some(member));
+        }
         if let [owner, variant] = path
             && let Some(def) = self.checker.table.defs.get(owner)
             && let Some((_, payload)) = def.variants.iter().find(|v| v.0 == *variant)
@@ -881,7 +902,10 @@ impl<'c> Body<'c> {
                     .is_some_and(|d| matches!(d.kind, DefKind::Class | DefKind::Interface)))
             }
             O::Lt | O::Le | O::Gt | O::Ge => {
-                same && (l.is_numeric() || l == Type::Str || self.bounded(&l, "Ord"))
+                same && self
+                    .checker
+                    .table
+                    .satisfies(&l, &Type::named("Ord"), &self.generics)
             }
             O::BitAnd | O::BitOr | O::BitXor => same && matches!(l, Type::Int(_)),
             _ => same && l.is_numeric() && l != Type::Float(Some("f128")),
@@ -896,22 +920,53 @@ impl<'c> Body<'c> {
         }
     }
 
-    /// Whether `ty` satisfies the interface `bound`.
-    fn bounded(&self, ty: &Type, bound: &str) -> bool {
-        let is = |t: &Type| matches!(t, Type::Named(n, _) if n == bound);
-        match ty {
-            Type::Unknown => true,
-            Type::Int(_) | Type::Float(_) | Type::Str | Type::Bool
-                if bound == "Ord" || bound == "Eq" =>
-            {
-                *ty != Type::Bool || bound == "Eq"
+    /// Binds the generics of `wanted`, an interface or a class, from the one
+    /// `found` implements or extends.
+    fn unify_supertype(&self, wanted: &Type, found: &Type, bindings: &mut BTreeMap<String, Type>) {
+        let Type::Named(name, _) = wanted.peeled() else {
+            return;
+        };
+        if let Some(parent) = self
+            .checker
+            .table
+            .supertypes_of(found.peeled(), &self.generics)
+            .iter()
+            .find(|t| matches!(t, Type::Named(n, _) if n == name))
+        {
+            unify(wanted.peeled(), parent, bindings);
+        }
+    }
+
+    /// Notes that the parameters of `to` are given these types from here.
+    fn flows(&mut self, to: &str, bindings: &BTreeMap<String, Type>) {
+        let from = match &self.owner {
+            Some((owner, _)) => format!("{owner}::{}", self.name),
+            None => self.name.clone(),
+        };
+        let item = self.checker.current_item();
+        for (param, arg) in bindings {
+            let to = (to.to_owned(), param.clone());
+            self.checker
+                .flows
+                .record(&from, self.generics.keys(), &to, arg, item);
+        }
+    }
+
+    fn check_bounds(
+        &mut self,
+        generics: &[(String, Vec<Type>)],
+        bindings: &BTreeMap<String, Type>,
+    ) {
+        for (name, bounds) in generics {
+            let Some(ty) = bindings.get(name) else {
+                continue;
+            };
+            for bound in bounds {
+                let bound = bound.substitute(bindings);
+                if !self.checker.table.satisfies(ty, &bound, &self.generics) {
+                    self.report(format!("`{ty}` does not implement `{bound}`"));
+                }
             }
-            Type::Param(p) => self.generics.get(p).is_some_and(|bounds| {
-                bounds
-                    .iter()
-                    .any(|b| self.checker.table.supertypes(b).iter().any(is))
-            }),
-            _ => self.checker.table.supertypes(ty).iter().any(is),
         }
     }
 
@@ -996,7 +1051,14 @@ impl<'c> Body<'c> {
             }
         }
         let mut seen = BTreeSet::new();
-        for (field, value) in given {
+        let bare: Vec<bool> = given
+            .iter()
+            .map(|g| g.1.as_ref().is_some_and(is_bare))
+            .collect();
+        let mut order: Vec<usize> = (0..given.len()).collect();
+        order.sort_by_key(|i| bare[*i]);
+        for at in order {
+            let (field, value) = &given[at];
             let shorthand = Expr::Ident(field.clone());
             let value = value.as_ref().unwrap_or(&shorthand);
             let Some((owner, info)) = fields.iter().find(|f| f.1.name == *field) else {
@@ -1007,10 +1069,13 @@ impl<'c> Body<'c> {
                 self.report(format!("field `{field}` is set twice"));
             }
             self.visible(owner, info.visibility, field, None);
+            self.checker.used(owner, Some(field));
             let wanted = info.ty.substitute(&bindings);
             let found = self.expr(value, Some(&wanted));
             unify(&info.ty, &found, &mut bindings);
+            self.unify_supertype(&info.ty, &found, &mut bindings);
             let wanted = info.ty.substitute(&bindings);
+            self.coerce(value, &found, &wanted);
             if !self.checker.table.assignable(&found, &wanted) {
                 self.mismatch(&wanted, &found);
             }
@@ -1020,6 +1085,8 @@ impl<'c> Body<'c> {
                 self.report(format!("missing field `{}` of `{name}`", f.name));
             }
         }
+        self.check_bounds(&def.generics, &bindings);
+        self.flows(name, &bindings);
         let args = def
             .generics
             .iter()
@@ -1072,7 +1139,10 @@ impl<'c> Body<'c> {
             unify(&sig.ret, wanted, &mut bindings);
             bindings.retain(|k, _| own.contains(k.as_str()));
         }
-        for (arg, (_, param)) in args.iter().zip(&sig.params) {
+        for at in informative_first(args.len(), |i| &args[i]) {
+            let (Some(arg), Some((_, param))) = (args.get(at), sig.params.get(at)) else {
+                continue;
+            };
             // A generic of the callee that is still open hints at nothing.
             let mut open = bindings.clone();
             for name in &own {
@@ -1080,24 +1150,35 @@ impl<'c> Body<'c> {
             }
             let found = self.expr(arg, Some(&param.substitute(&open)));
             unify(param, &found, &mut bindings);
+            // `Show<T>` is filled from what `found` implements.
+            self.unify_supertype(param, &found, &mut bindings);
             let wanted = param.substitute(&bindings);
+            self.coerce(arg, &found, &wanted);
             if !self.checker.table.assignable(&found, &wanted) {
                 self.mismatch(&wanted, &found);
             }
         }
+        // A bound may be what decides another generic: `X: Show<T>`.
         for (name, bounds) in &sig.generics {
-            let Some(ty) = bindings.get(name).cloned() else {
-                self.report(format!("cannot infer `{name}` for `{label}`"));
-                bindings.insert(name.clone(), Type::Unknown);
-                continue;
-            };
-            for bound in bounds {
-                if let Type::Named(bound, _) = bound
-                    && !self.bounded(&ty, bound)
-                {
-                    self.report(format!("`{ty}` does not implement `{bound}`"));
+            if let Some(ty) = bindings.get(name).cloned() {
+                for bound in bounds {
+                    self.unify_supertype(bound, &ty, &mut bindings);
                 }
             }
+        }
+        for (name, _) in &sig.generics {
+            if !bindings.contains_key(name) {
+                self.report(format!("cannot infer `{name}` for `{label}`"));
+                bindings.insert(name.clone(), Type::Unknown);
+            }
+        }
+        self.check_bounds(&sig.generics, &bindings);
+        if sig.owner.is_empty() {
+            self.flows(label, &bindings);
+        } else {
+            let method = label.rsplit("::").next().unwrap_or(label);
+            let key = format!("{}::{method}", sig.owner);
+            self.flows(&key, &bindings);
         }
 
         let mut by_name: BTreeMap<&str, &Expr> =
@@ -1166,6 +1247,7 @@ impl<'c> Body<'c> {
             }
             _ => {
                 if let Some(sig) = self.checker.table.fns.get(name).cloned() {
+                    self.checker.used(name, None);
                     return self.apply(name, &sig, turbofish, args, None, expected);
                 }
                 self.checker
@@ -1229,25 +1311,20 @@ impl<'c> Body<'c> {
                 }
             }
         }
-        let own = chain.first().map(|d| d.own.clone()).unwrap_or_default();
-        let types = self
-            .checker
-            .table
-            .annotations
-            .get(annotation)
-            .cloned()
-            .unwrap_or_default();
-        let arguments = |list: &[Annotation]| {
-            let found = list.iter().find(|a| a.name == annotation)?;
-            Some(
-                found
-                    .args
-                    .iter()
-                    .cloned()
-                    .zip(types.iter().cloned())
-                    .collect(),
-            )
+        // A subclass has its own, or an `@inherited` one of the nearest base.
+        let near = if self.checker.table.inherited.contains(annotation) {
+            chain.len()
+        } else {
+            1
         };
+        let own = chain
+            .iter()
+            .take(near)
+            .find(|d| d.own.iter().any(|a| a.name == annotation))
+            .map(|d| d.own.clone())
+            .unwrap_or_default();
+        let declared = &self.checker.table.annotations;
+        let arguments = |list: &[Annotation]| crate::reflect::arguments(annotation, declared, list);
         let reflected = if !on {
             Reflect::Members(
                 members
@@ -1268,6 +1345,49 @@ impl<'c> Body<'c> {
         result
     }
 
+    /// `ann::of(value)`, answered by the type the value has when it runs.
+    fn reflect_of(&mut self, annotation: &str, args: &[Expr]) -> Type {
+        let result = Type::Optional(Box::new(Type::named(annotation)));
+        let [subject] = args else {
+            self.report(format!("`{annotation}::of` takes a value"));
+            return result;
+        };
+        let ty = self.expr(subject, None).peeled().clone();
+        let declared = matches!(&ty, Type::Named(n, _) if self.checker.table.defs.contains_key(n));
+        if !declared && ty != Type::Unknown {
+            self.report(format!(
+                "`{annotation}::of` takes a `struct`, `enum`, `class` or interface value, not `{ty}`"
+            ));
+        }
+        let table = &self.checker.table;
+        let inherited = table.inherited.contains(annotation);
+        let on = self
+            .checker
+            .reflected
+            .iter()
+            .filter_map(|(name, d)| {
+                let mut at = Some(d);
+                // Bounded, for a class that extends itself.
+                for _ in 0..=self.checker.reflected.len() {
+                    let d = at?;
+                    if d.own.iter().any(|a| a.name == annotation) {
+                        let found =
+                            crate::reflect::arguments(annotation, &table.annotations, &d.own)?;
+                        return Some((name.clone(), found));
+                    }
+                    at = d
+                        .base
+                        .as_ref()
+                        .filter(|_| inherited)
+                        .and_then(|b| self.checker.reflected.get(b));
+                }
+                None
+            })
+            .collect();
+        self.checker.facts.reflect(subject, Reflect::Of(on));
+        result
+    }
+
     /// `Enum::Variant(..)` or a method without `self`.
     fn call_path(
         &mut self,
@@ -1278,14 +1398,18 @@ impl<'c> Body<'c> {
     ) -> Type {
         let label = path.join("::");
         if let [owner, member] = path
-            && matches!(member.as_str(), "on" | "members")
+            && matches!(member.as_str(), "on" | "members" | "of")
             && self.checker.table.annotations.contains_key(owner)
         {
+            if member == "of" {
+                return self.reflect_of(owner, args);
+            }
             return self.reflect(owner, member == "on", args);
         }
         if let [owner, member] = path
             && let Some(def) = self.checker.table.defs.get(owner).cloned()
         {
+            self.checker.used(owner, Some(member));
             if let Some((_, payload)) = def.variants.iter().find(|v| v.0 == *member) {
                 let mut bindings = match expected.map(Type::peeled) {
                     Some(Type::Named(n, a)) if n == owner => def.bindings(a),
@@ -1294,14 +1418,21 @@ impl<'c> Body<'c> {
                 if payload.len() != args.len() {
                     self.report(format!("`{label}` takes {} values", payload.len()));
                 }
-                for (arg, ty) in args.iter().zip(payload) {
+                for at in informative_first(args.len(), |i| &args[i]) {
+                    let (Some(arg), Some(ty)) = (args.get(at), payload.get(at)) else {
+                        continue;
+                    };
                     let found = self.expr(arg, Some(&ty.substitute(&bindings)));
                     unify(ty, &found, &mut bindings);
+                    self.unify_supertype(ty, &found, &mut bindings);
                     let wanted = ty.substitute(&bindings);
+                    self.coerce(arg, &found, &wanted);
                     if !self.checker.table.assignable(&found, &wanted) {
                         self.mismatch(&wanted, &found);
                     }
                 }
+                self.check_bounds(&def.generics, &bindings);
+                self.flows(owner, &bindings);
                 let args = def
                     .generics
                     .iter()
@@ -1371,6 +1502,14 @@ impl<'c> Body<'c> {
                 .push(TypeError::UnknownFormat(format.clone()));
             return Type::Bool;
         }
+        // What the language orders answers `compare` like any `Ord`.
+        if method == "compare"
+            && matches!(plain, Type::Int(_) | Type::Float(_) | Type::Str)
+            && let [other] = args
+        {
+            self.expect(other, &settle(plain.clone()));
+            return Type::Int(Some("i64"));
+        }
         if matches!(plain, Type::Slice(_) | Type::Array(_) | Type::Str) {
             match (method, args) {
                 ("len" | "count", []) => return Type::Int(Some("usize")),
@@ -1399,6 +1538,25 @@ impl<'c> Body<'c> {
                 }),
             other => self.checker.table.method(other, method),
         };
+        if let Some(sig) = &found {
+            self.checker.used(&sig.owner, Some(method));
+        }
+        // The table's signature already says which type `Self` is, so ask the
+        // one as written.
+        if let Some(sig) = &found
+            && self.checker.table.takes_self(&plain)
+            && self
+                .checker
+                .table
+                .defs
+                .get(&sig.owner)
+                .and_then(|d| d.methods.get(method))
+                .is_some_and(crate::types::Sig::takes_self)
+        {
+            self.report(format!(
+                "`{method}` takes a `Self`: it cannot be called on a `{plain}` value"
+            ));
+        }
         let Some(sig) = found.filter(|s| s.receiver.is_some()) else {
             if plain != Type::Unknown {
                 self.report(format!("`{plain}` has no method `{method}`"));
@@ -1429,6 +1587,20 @@ impl<'c> Body<'c> {
         } else {
             target.clone()
         };
+        // The parameters of its type are those of the value it is called on.
+        let above = self
+            .checker
+            .table
+            .supertypes_of(&plain, &self.generics)
+            .into_iter()
+            .find(|t| matches!(t, Type::Named(n, _) if *n == sig.owner));
+        if let (Some(Type::Named(_, args)), Some(def)) =
+            (above, self.checker.table.defs.get(&sig.owner))
+        {
+            let names = def.generics.iter().map(|g| g.0.clone());
+            let key = format!("{}::{method}", sig.owner);
+            self.flows(&key, &names.zip(args).collect());
+        }
         let label = format!("{plain}::{method}");
         self.apply(&label, &sig, turbofish, args, Some(&receiver), expected)
     }
@@ -1472,15 +1644,30 @@ impl<'c> Body<'c> {
 
     /// Checks a pattern against `ty`, binding the names it introduces.
     fn pattern(&mut self, pattern: &Expr, ty: &Type) -> Pat {
+        match pattern {
+            Expr::Int(_)
+            | Expr::Str(_)
+            | Expr::Bytes(_)
+            | Expr::Unary {
+                op: UnaryOp::Neg, ..
+            } => return self.literal_pattern(pattern, ty),
+            Expr::Range {
+                start,
+                end,
+                inclusive,
+            } => return self.range_pattern(start, end, *inclusive, ty),
+            Expr::Binary {
+                op: BinaryOp::BitOr,
+                left,
+                right,
+            } => return self.or_pattern(left, right, ty),
+            _ => {}
+        }
         let (name, qualifier, args): (&str, Option<&str>, &[Expr]) = match pattern {
             Expr::Wildcard => return Pat::Wild,
             Expr::Ident(n) => (n, None, &[]),
             Expr::Path(p) if p.len() == 2 => (&p[1], Some(&p[0]), &[]),
             Expr::Bool(b) => (if *b { "true" } else { "false" }, None, &[]),
-            Expr::Int(_) | Expr::Str(_) | Expr::Bytes(_) => {
-                self.expect(pattern, ty);
-                return Pat::Literal;
-            }
             Expr::Tuple(items) => ("()", None, items),
             Expr::Call { callee, args, .. } => match &**callee {
                 Expr::Ident(n) => (n, None, args),
@@ -1493,8 +1680,9 @@ impl<'c> Body<'c> {
         if let (Type::ErrorSet(errors), Some(q)) = (ty, qualifier)
             && errors.iter().any(|e| e == q)
         {
+            // One of several errors: it never completes a `match`.
             self.pattern(pattern, &Type::named(q));
-            return Pat::Literal;
+            return Pat::Text(format!("{pattern:?}"));
         }
         let ctors = self.constructors(ty).unwrap_or_default();
         let owner_ok = qualifier.is_none_or(|q| matches!(ty.peeled(), Type::Named(n, _) if n == q));
@@ -1511,6 +1699,13 @@ impl<'c> Body<'c> {
             return Pat::Ctor(name.to_owned(), sub);
         }
         if let Expr::Ident(n) = pattern {
+            // A misspelled variant would otherwise match everything.
+            if !ctors.is_empty() && n.starts_with(char::is_uppercase) {
+                self.report(format!("`{ty}` has no variant `{n}`"));
+            }
+            if self.scopes.last().is_some_and(|s| s.contains_key(n)) {
+                self.report(format!("`{n}` is bound twice in one pattern"));
+            }
             self.checker.facts.bind(pattern);
             self.bind(n, ty.clone(), false);
             return Pat::Wild;
@@ -1521,21 +1716,178 @@ impl<'c> Body<'c> {
         Pat::Wild
     }
 
-    fn match_stmt(&mut self, scrutinee: &Expr, arms: &[MatchArm]) {
-        let ty = self.expr(scrutinee, None).peeled().clone();
-        let mut rows = Vec::new();
-        for arm in arms {
+    fn literal_pattern(&mut self, pattern: &Expr, ty: &Type) -> Pat {
+        let number = integer(pattern);
+        let fits = match ty {
+            Type::Unknown => true,
+            Type::Int(_) => number.is_some(),
+            Type::Str => matches!(pattern, Expr::Str(_)),
+            Type::Slice(_) | Type::Array(_) => matches!(pattern, Expr::Bytes(_)),
+            _ => false,
+        };
+        if !fits {
+            self.report(format!("pattern does not match `{ty}`"));
+            return Pat::Wild;
+        }
+        self.expect(pattern, ty);
+        number.map_or_else(|| Pat::Text(format!("{pattern:?}")), |n| Pat::Int(n, n))
+    }
+
+    fn range_pattern(&mut self, start: &Expr, end: &Expr, inclusive: bool, ty: &Type) -> Pat {
+        let (Some(lo), Some(hi)) = (integer(start), integer(end)) else {
+            self.report("a range pattern takes two integer literals");
+            return Pat::Wild;
+        };
+        if !matches!(ty, Type::Int(_) | Type::Unknown) {
+            self.report(format!("pattern does not match `{ty}`"));
+            return Pat::Wild;
+        }
+        self.expect(start, ty);
+        self.expect(end, ty);
+        let hi = if inclusive { hi } else { hi - 1 };
+        if lo > hi {
+            self.report("this range holds no value");
+            return Pat::Wild;
+        }
+        Pat::Int(lo, hi)
+    }
+
+    fn or_pattern(&mut self, left: &Expr, right: &Expr, ty: &Type) -> Pat {
+        let bound = |s: &Self| s.scopes.last().map_or(0, BTreeMap::len);
+        let before = bound(self);
+        let both = vec![self.pattern(left, ty), self.pattern(right, ty)];
+        if bound(self) != before {
+            self.report("the alternatives of `|` cannot bind names");
+        }
+        Pat::Or(both)
+    }
+
+    /// What the patterns of a value of `ty` can tell apart.
+    fn shape(&self, ty: &Type) -> Shape<Type> {
+        if let Type::Int(name) = ty.peeled() {
+            let name = name.unwrap_or("i64");
+            let bits: u32 = name.trim_start_matches(['u', 'i']).parse().unwrap_or(64);
+            // Wider than any literal can reach.
+            if bits > 64 {
+                return Shape::Open;
+            }
+            return if name.starts_with('i') {
+                Shape::Ints(-(1 << (bits - 1)), (1 << (bits - 1)) - 1)
+            } else {
+                Shape::Ints(0, (1 << bits) - 1)
+            };
+        }
+        self.constructors(ty).map_or(Shape::Open, Shape::Ctors)
+    }
+
+    /// Checks a `match`. With `value`, every arm gives a value or returns, and
+    /// their type is the `match`'s.
+    fn match_arms(
+        &mut self,
+        scrutinee: &Expr,
+        arms: &[MatchArm],
+        value: bool,
+        expected: Option<&Type>,
+    ) -> Type {
+        let ty = settle(self.expr(scrutinee, None).peeled().clone());
+        let mut result = expected.cloned().unwrap_or(Type::Unknown);
+        // An arm that is only a literal takes its type from the others.
+        let mut order: Vec<usize> = (0..arms.len()).collect();
+        if value {
+            order.sort_by_key(|i| matches!(&arms[*i].body, Stmt::Expr(e) if is_bare(e)));
+        }
+        let mut rows: Vec<Option<Vec<Pat>>> = vec![None; arms.len()];
+        for at in order {
+            let arm = &arms[at];
             self.scopes.push(BTreeMap::new());
-            rows.push(vec![self.pattern(&arm.pattern, &ty)]);
-            self.stmt(&arm.body);
+            let before = self.checker.errors.len();
+            let row = vec![self.pattern(&arm.pattern, &ty)];
+            if self.checker.errors.len() == before {
+                rows[at] = Some(row);
+            }
+            if let Some(guard) = &arm.guard {
+                self.expect(guard, &Type::Bool);
+            }
+            match &arm.body {
+                Stmt::Expr(e) if value => {
+                    if result == Type::Unknown {
+                        result = match self.expr(e, None) {
+                            Type::Int(None) => Type::Int(Some("i64")),
+                            Type::Float(None) => Type::Float(Some("f64")),
+                            found => found,
+                        };
+                    } else {
+                        self.expect(e, &result);
+                    }
+                }
+                body => {
+                    self.stmt(body);
+                    if value && !self.exits(body, true) {
+                        self.report("each arm of a `match` used as a value gives one, or leaves");
+                    }
+                }
+            }
             self.scopes.pop();
         }
-        if ty != Type::Unknown
-            && !exhaustive(&rows, std::slice::from_ref(&ty), &|t| self.constructors(t))
-        {
+        if ty == Type::Unknown {
+            return result;
+        }
+        // In the order written; a guarded arm may not be taken, so it covers
+        // nothing.
+        let mut covered: Vec<Vec<Pat>> = Vec::new();
+        for (number, (arm, row)) in arms.iter().zip(rows).enumerate() {
+            let Some(row) = row else { continue };
+            if !useful(&covered, &row, std::slice::from_ref(&ty), &|t| {
+                self.shape(t)
+            }) {
+                self.checker
+                    .warning(format!("arm {} of this `match` can never run", number + 1));
+            }
+            if arm.guard.is_none() {
+                covered.push(row);
+            }
+        }
+        if useful(&covered, &[Pat::Wild], std::slice::from_ref(&ty), &|t| {
+            self.shape(t)
+        }) {
             self.report(format!("`match` on `{ty}` does not cover every case"));
         }
+        result
     }
+}
+
+/// The value of an integer literal, negated or not.
+fn integer(expr: &Expr) -> Option<i128> {
+    match expr {
+        Expr::Int(v) => Some(i128::from(*v)),
+        Expr::Unary {
+            op: UnaryOp::Neg,
+            expr,
+        } => integer(expr).map(|v| -v),
+        _ => None,
+    }
+}
+
+/// Whether `expr` alone does not say what type it is.
+fn is_bare(expr: &Expr) -> bool {
+    match expr {
+        Expr::Int(_) | Expr::Float(_) => true,
+        Expr::Unary {
+            op: UnaryOp::Neg,
+            expr,
+        } => is_bare(expr),
+        Expr::Ident(name) => name == "None",
+        Expr::Array(items) => items.iter().all(is_bare),
+        _ => false,
+    }
+}
+
+/// The positions `0..len`, those of bare literals last: `pick(1, x)` takes its
+/// type from `x`, as `pick(x, 1)` does.
+fn informative_first<'e>(len: usize, at: impl Fn(usize) -> &'e Expr) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..len).collect();
+    order.sort_by_key(|i| is_bare(at(*i)));
+    order
 }
 
 fn unwrapped(ty: &Type) -> &Type {

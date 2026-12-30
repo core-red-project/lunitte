@@ -1,8 +1,16 @@
-// A tour of the object model: structs, enums, interfaces, classes, inheritance.
+// A tour of the object model: structs, enums, interfaces, classes, inheritance,
+// and the annotations on them.
+//
+//     lunitte run  examples/audit.lun image.png
+//     lunitte test examples/audit.lun
 use std::File;
 
-annotation since(version: str);
+annotation since(version: str, stable: bool = true);
+/// How a field or a variant is titled in a report.
+@target(field, variant)
+annotation column(title: str, width: u32 = 8);
 
+@since("0.1")
 format Png {
     mime: "image/png",
     sig @0 { b"\x89PNG\r\n\x1a\n" }
@@ -22,8 +30,17 @@ interface Describe {
 }
 
 struct Size {
+    @column("Width")
     width:  u32,
+    @column("Height", width: 10)
     height: u32,
+}
+
+/// Ordered by area, so `<` compares two sizes.
+impl Ord for Size {
+    fn compare(&self, other: Size) -> i64 {
+        return self.pixels().compare(other.pixels());
+    }
 }
 
 impl Size {
@@ -33,25 +50,23 @@ impl Size {
 }
 
 enum Audit {
+    @column("ok")
     Valid(Size),
+    @column("corrupt")
     Corrupt(FormatError),
 }
 
 impl Describe for Audit {
     fn describe(&self) -> str {
         match self {
-            Valid(size) -> {
-                if size.pixels() == 0 {
-                    return "empty";
-                }
-                return "ok";
-            },
+            Valid(size) if size.pixels() == 0 -> return "empty",
+            Valid(_) -> return "ok",
             Corrupt(_) -> return "corrupt",
         }
     }
 }
 
-@since("0.2")
+@since(version: "0.2", stable: false)
 open class Auditor {
     protected let file: File;
 
@@ -83,15 +98,48 @@ class StrictAuditor extends Auditor {
     }
 }
 
+/// Resolved while compiling: a build carries only the titles.
+fn print_header() {
+    for entry in column::members(Size) {
+        match entry {
+            (_, column) -> emit column.title,
+        }
+    }
+}
+
 fn main(args: []Path) -> void ! IoError
     with cap::read(args[0])
 {
     let auditor = try Auditor::open(args[0]);
     let result = try auditor.audit();
+    print_header();
     result.print();
 }
 
 @test
 fn counts_pixels() {
     assert(Size { width: 2, height: 3 }.pixels() == 6);
+}
+
+@test
+fn an_empty_size_is_reported() {
+    let audit = Audit::Valid(Size { width: 0, height: 3 });
+    assert(audit.describe() == "empty");
+}
+
+@test
+fn sizes_are_ordered_by_area() {
+    assert(Size { width: 2, height: 3 } < Size { width: 7, height: 1 });
+}
+
+@test(args: ["fixtures/not_a.png"])
+fn a_text_file_is_corrupt(args: []Path) -> void ! IoError
+    with cap::read(args[0])
+{
+    let auditor = try Auditor::open(args[0]);
+    let found = match try auditor.audit() {
+        Valid(_) -> "valid",
+        Corrupt(_) -> "corrupt",
+    };
+    assert(found == "corrupt");
 }

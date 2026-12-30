@@ -169,68 +169,27 @@ impl<'a> Lexer<'a> {
         String::from_utf8_lossy(&self.src[start..self.pos]).into_owned()
     }
 
+    /// Decimal, `0x`, `0o` and `0b`, with `_` between digits.
     fn lex_int(&mut self, start: usize) -> Result<u64, LexError> {
-        if self.peek() == Some(b'0') && self.peek_at(1) == Some(b'x') {
+        let radix = match (self.peek(), self.peek_at(1)) {
+            (Some(b'0'), Some(b'x' | b'X')) => 16,
+            (Some(b'0'), Some(b'o')) => 8,
+            (Some(b'0'), Some(b'b')) => 2,
+            _ => 10,
+        };
+        if radix != 10 {
             self.pos += 2;
-            while self
-                .peek()
-                .is_some_and(|c| c.is_ascii_hexdigit() || c == b'_')
-            {
-                self.pos += 1;
-            }
-            let digits: String = self.src[start + 2..self.pos]
-                .iter()
-                .filter(|&&b| b != b'_')
-                .map(|&b| char::from(b))
-                .collect();
-            return u64::from_str_radix(&digits, 16).map_err(|_| LexError {
-                message: "invalid hexadecimal literal".to_owned(),
-                span: Span {
-                    start,
-                    end: self.pos,
-                },
-            });
         }
-        if self.peek() == Some(b'0') && matches!(self.peek_at(1), Some(b'x' | b'X')) {
-            self.pos += 2;
-            let digits_start = self.pos;
-            while let Some(b) = self.peek() {
-                if b.is_ascii_hexdigit() || b == b'_' {
-                    self.pos += 1;
-                } else {
-                    break;
-                }
-            }
-            let raw: String = self.src[digits_start..self.pos]
-                .iter()
-                .copied()
-                .filter(|&b| b != b'_')
-                .map(char::from)
-                .collect();
-            return u64::from_str_radix(&raw, 16).map_err(|_| LexError {
-                message: "invalid hex integer literal".to_owned(),
-                span: Span {
-                    start,
-                    end: self.pos,
-                },
-            });
+        let from = self.pos;
+        while self.peek().is_some_and(is_ident_continue) {
+            self.pos += 1;
         }
-
-        while let Some(b) = self.peek() {
-            if b.is_ascii_digit() || b == b'_' {
-                self.pos += 1;
-            } else {
-                break;
-            }
-        }
-        let raw: String = self.src[start..self.pos]
-            .iter()
-            .copied()
-            .filter(|&b| b != b'_')
-            .map(char::from)
-            .collect();
-        raw.parse::<u64>().map_err(|_| LexError {
-            message: "invalid integer literal".to_owned(),
+        let digits: String = String::from_utf8_lossy(&self.src[from..self.pos]).replace('_', "");
+        u64::from_str_radix(&digits, radix).map_err(|_| LexError {
+            message: format!(
+                "invalid integer literal `{}`",
+                String::from_utf8_lossy(&self.src[start..self.pos])
+            ),
             span: Span {
                 start,
                 end: self.pos,
@@ -243,19 +202,53 @@ impl<'a> Lexer<'a> {
         while let Some(b) = self.peek() {
             self.pos += 1;
             match b {
-                // Escapes above 0x7F may not be valid UTF-8 on their own.
-                b'"' => return Ok(String::from_utf8_lossy(&out).into_owned()),
+                // Escapes above 0x7F may not add up to UTF-8.
+                b'"' => {
+                    return String::from_utf8(out).map_err(|_| {
+                        self.error(start, "a string must be UTF-8: use `b\"…\"` for raw bytes")
+                    });
+                }
+                b'\\' if self.peek() == Some(b'u') => {
+                    let c = self.lex_unicode(start)?;
+                    out.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes());
+                }
                 b'\\' => out.push(self.lex_escape(start)?),
                 _ => out.push(b),
             }
         }
-        Err(LexError {
-            message: "unterminated string literal".to_owned(),
+        Err(self.error(start, "unterminated string literal"))
+    }
+
+    /// `\u{1F600}`, from the `u`.
+    fn lex_unicode(&mut self, start: usize) -> Result<char, LexError> {
+        let wrong = "expected `\\u{…}` with the hex number of a character";
+        self.pos += 1;
+        if self.peek() != Some(b'{') {
+            return Err(self.error(start, wrong));
+        }
+        self.pos += 1;
+        let from = self.pos;
+        while self.peek().is_some_and(|c| c.is_ascii_hexdigit()) {
+            self.pos += 1;
+        }
+        let code = std::str::from_utf8(&self.src[from..self.pos])
+            .ok()
+            .and_then(|hex| u32::from_str_radix(hex, 16).ok())
+            .and_then(char::from_u32)
+            .filter(|_| self.peek() == Some(b'}'))
+            .ok_or_else(|| self.error(start, wrong))?;
+        self.pos += 1;
+        Ok(code)
+    }
+
+    fn error(&self, start: usize, message: &str) -> LexError {
+        LexError {
+            message: message.to_owned(),
             span: Span {
                 start,
                 end: self.pos,
             },
-        })
+        }
     }
 
     fn lex_byte_string(&mut self, start: usize) -> Result<Vec<u8>, LexError> {
@@ -380,11 +373,13 @@ impl<'a> Lexer<'a> {
             (b'[', _) => (TokenKind::LBracket, 1),
             (b']', _) => (TokenKind::RBracket, 1),
             _ => {
+                let found = String::from_utf8_lossy(&self.src[start..]).chars().next();
+                let found = found.unwrap_or('?');
                 return Err(LexError {
-                    message: format!("unexpected character `{}`", b as char),
+                    message: format!("unexpected character `{found}`; names are ASCII"),
                     span: Span {
                         start,
-                        end: self.pos + 1,
+                        end: start + found.len_utf8(),
                     },
                 });
             }
@@ -433,5 +428,24 @@ mod tests {
             tokens[0].kind,
             TokenKind::Bytes(b"\x89PNG\r\n\x1a\n".to_vec())
         );
+    }
+
+    #[test]
+    fn integers_and_strings_in_every_spelling() {
+        let kinds = |src| lex(src).map(|t| t.into_iter().map(|t| t.kind).collect::<Vec<_>>());
+        assert!(matches!(
+            kinds("0b10 0o17 0xff 1_000").as_deref(),
+            Ok([
+                TokenKind::Int(2),
+                TokenKind::Int(15),
+                TokenKind::Int(255),
+                TokenKind::Int(1000),
+                _
+            ])
+        ));
+        assert!(matches!(kinds(r#""\u{e9}""#).as_deref(), Ok([TokenKind::Str(s), _]) if s == "é"));
+        for wrong in ["0b2", "0x", r#""\xff""#, r#""\u{110000}""#] {
+            assert!(lex(wrong).is_err(), "{wrong}");
+        }
     }
 }

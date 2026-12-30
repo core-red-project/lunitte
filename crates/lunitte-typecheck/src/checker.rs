@@ -7,10 +7,10 @@ use crate::body::Body;
 use crate::facts::Facts;
 use crate::formats;
 use crate::reflect::{self, Reflected};
-use crate::types::{Def, DefKind, FLOATS, Field, INTS, Sig, Table, Type};
+use crate::types::{AnnotationParam, Bounds, Def, DefKind, FLOATS, Field, INTS, Sig, Table, Type};
 use lunitte_syntax::ast::{
-    Annotation, Expr, FieldDecl, FieldSpec, FnDecl, GenericParam, Item, LayoutField, Program,
-    TypeExpr, Visibility,
+    Annotation, AnnotationDecl, Expr, FieldDecl, FieldSpec, FnDecl, GenericParam, Item,
+    LayoutField, Program, TypeExpr, UnaryOp, Visibility,
 };
 use lunitte_syntax::{Span, lex, parse};
 use std::collections::{BTreeSet, HashMap};
@@ -113,14 +113,18 @@ pub fn analyze(program: &Program) -> Result<Facts, Vec<Diagnostic>> {
         }
     };
 
-    let mut checker = Checker::default();
+    let mut checker = Checker {
+        item_names: program.items.iter().map(item_name).collect(),
+        ..Checker::default()
+    };
     checker.declare(&prelude, true);
     checker.declare(program, false);
+    checker.reflected = reflect::collect(program);
     checker.resolve(&prelude, true);
     checker.resolve(program, false);
     checker.hierarchy(program);
-    checker.reflected = reflect::collect(program);
     checker.bodies(program);
+    checker.endless_generics(program);
     checker.locate(None);
     checker.report_holes();
     checker.locate(None);
@@ -142,11 +146,25 @@ pub fn analyze(program: &Program) -> Result<Facts, Vec<Diagnostic>> {
         .collect())
 }
 
+fn item_name(item: &Item) -> String {
+    match item {
+        Item::Format(d) => d.name.clone(),
+        Item::Fn(d) => d.name.clone(),
+        Item::Struct(d) => d.name.clone(),
+        Item::Class(d) => d.name.clone(),
+        Item::Enum(d) => d.name.clone(),
+        Item::Interface(d) => d.name.clone(),
+        Item::Annotation(d) => d.name.clone(),
+        Item::Impl(_) | Item::Use(..) => String::new(),
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Checker {
     pub table: Table,
     pub facts: Facts,
     pub reflected: std::collections::BTreeMap<String, Reflected>,
+    pub flows: crate::flow::Flows,
     pub errors: Vec<TypeError>,
     /// The module of the item being checked, empty for the root file.
     pub module: String,
@@ -154,6 +172,8 @@ pub(crate) struct Checker {
     item: Option<usize>,
     pub at: Option<Span>,
     sites: Vec<(Option<usize>, Option<Span>)>,
+    /// The name each item of the program declares, empty if none.
+    item_names: Vec<String>,
     /// Expressions left without a type, with where they were seen.
     holes: HashMap<*const Expr, Hole>,
 }
@@ -169,6 +189,10 @@ impl Checker {
     pub fn locate(&mut self, at: Option<Span>) {
         self.sites.resize(self.errors.len(), (self.item, self.at));
         self.at = at;
+    }
+
+    pub fn current_item(&self) -> usize {
+        self.item.unwrap_or_default()
     }
 
     fn enter(&mut self, program: &Program, item: usize) {
@@ -205,6 +229,54 @@ impl Checker {
                 &hole.name,
                 "the type of an expression here cannot be told: annotate it",
             );
+        }
+    }
+
+    /// Warns when a declaration, or a member of one, is marked `@deprecated`,
+    /// unless what uses it is deprecated too.
+    pub fn used(&mut self, name: &str, member: Option<&str>) {
+        let Some(found) = self.reflected.get(name) else {
+            return;
+        };
+        let annotations = match member {
+            None => Some(&found.own),
+            Some(member) => found.members.iter().find(|m| m.0 == member).map(|m| &m.1),
+        };
+        let Some(mark) = annotations.and_then(|l| l.iter().find(|a| a.name == "deprecated")) else {
+            return;
+        };
+        let what = member.map_or_else(|| name.to_owned(), |m| format!("{name}::{m}"));
+        let why = match mark.args.first() {
+            Some(Expr::Str(why)) => Some(why.clone()),
+            _ => None,
+        };
+        self.warn(&what, why.as_deref());
+    }
+
+    /// `what` is deprecated and is used here.
+    pub fn warn(&mut self, what: &str, why: Option<&str>) {
+        let item = self.item.and_then(|i| self.item_names.get(i));
+        if item
+            .and_then(|n| self.reflected.get(n))
+            .is_some_and(|d| d.own.iter().any(|a| a.name == "deprecated"))
+        {
+            return;
+        }
+        self.warning(match why {
+            Some(why) => format!("`{what}` is deprecated: {why}"),
+            None => format!("`{what}` is deprecated"),
+        });
+    }
+
+    /// Something allowed here that should not stay.
+    pub fn warning(&mut self, message: String) {
+        let warning = crate::facts::Warning {
+            module: self.module.clone(),
+            span: self.at,
+            message,
+        };
+        if !self.facts.warnings.contains(&warning) {
+            self.facts.warnings.push(warning);
         }
     }
 
@@ -251,6 +323,99 @@ impl Checker {
         }
     }
 
+    /// The type of a parameter of an annotation: `type` and `[]type` take the
+    /// name of a declared type.
+    fn annotation_type(&mut self, written: &TypeExpr) -> Type {
+        match written {
+            TypeExpr::Path(p) if p == &["type"] => Type::named("type"),
+            TypeExpr::Slice(item) => Type::Slice(Box::new(self.annotation_type(item))),
+            other => self.ty(other, &BTreeSet::new()),
+        }
+    }
+
+    /// Whether `value` can be an argument of type `ty`. A nested annotation
+    /// takes its own arguments, `depth` bounding one that defaults to itself.
+    fn fits(&mut self, value: &Expr, ty: &Type, depth: u8) -> bool {
+        match (value, ty) {
+            (Expr::Array(items), Type::Slice(item)) => {
+                items.iter().all(|v| self.fits(v, item, depth))
+            }
+            (Expr::Int(v), Type::Int(name)) => {
+                name.is_none_or(|name| crate::body::fits(name, *v, false))
+            }
+            (Expr::Str(_), Type::Str) | (Expr::Bool(_), Type::Bool) => true,
+            // Whether it is declared is asked where the annotation is written.
+            (Expr::Ident(_), Type::Named(kind, _)) => kind == "type",
+            (
+                Expr::Unary {
+                    op: UnaryOp::Neg,
+                    expr,
+                },
+                Type::Int(name),
+            ) => match &**expr {
+                Expr::Int(v) => name.is_none_or(|name| crate::body::fits(name, *v, true)),
+                _ => false,
+            },
+            (Expr::Annotation(a), Type::Named(wanted, _)) if a.name == *wanted => {
+                self.used(&a.name, None);
+                let Some(params) = self.table.annotations.get(&a.name).cloned() else {
+                    return false;
+                };
+                depth < 32
+                    && reflect::bind(&params, a).is_some_and(|values| {
+                        values
+                            .iter()
+                            .zip(&params)
+                            .all(|(v, p)| self.fits(v, &p.ty, depth + 1))
+                    })
+            }
+            _ => false,
+        }
+    }
+
+    /// The names a `type` argument gives that are no declared type.
+    fn unknown_types(&self, value: &Expr, ty: &Type) -> Vec<String> {
+        match (value, ty) {
+            (Expr::Array(items), Type::Slice(item)) => items
+                .iter()
+                .flat_map(|v| self.unknown_types(v, item))
+                .collect(),
+            (Expr::Annotation(a), _) => {
+                let params = self.table.annotations.get(&a.name).cloned();
+                let params = params.unwrap_or_default();
+                // Its own defaults are asked where it is declared.
+                a.args
+                    .iter()
+                    .zip(&a.names)
+                    .enumerate()
+                    .filter_map(|(at, (v, name))| {
+                        let p = match name {
+                            Some(name) => params.iter().find(|p| &p.name == name)?,
+                            None => params.get(at)?,
+                        };
+                        Some(self.unknown_types(v, &p.ty))
+                    })
+                    .flatten()
+                    .collect()
+            }
+            (Expr::Ident(name), Type::Named(kind, _)) if kind == "type" => {
+                let declared =
+                    self.table.defs.contains_key(name) || self.table.formats.contains_key(name);
+                (!declared).then(|| name.clone()).into_iter().collect()
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    fn unique<'n>(&mut self, what: &str, names: impl Iterator<Item = &'n str>) {
+        let mut seen = BTreeSet::new();
+        for name in names {
+            if name != "_" && !seen.insert(name) {
+                self.report(name, format!("the {what} `{name}` is declared twice"));
+            }
+        }
+    }
+
     fn taken(&self, name: &str) -> bool {
         self.table.defs.contains_key(name) || self.table.formats.contains_key(name)
     }
@@ -274,6 +439,9 @@ impl Checker {
     }
 
     fn named_type(&mut self, name: &str, args: &[Type], generics: &BTreeSet<String>) -> Type {
+        if !generics.contains(name) {
+            self.used(name, None);
+        }
         if args.is_empty() {
             if generics.contains(name) {
                 return Type::Param(name.to_owned());
@@ -320,6 +488,7 @@ impl Checker {
     ) -> (Vec<(String, Vec<Type>)>, BTreeSet<String>) {
         let mut scope = outer.clone();
         scope.extend(params.iter().map(|p| p.name.clone()));
+        self.unique("type parameter", params.iter().map(|p| p.name.as_str()));
         let resolved = params
             .iter()
             .map(|p| {
@@ -327,9 +496,8 @@ impl Checker {
                 for bound in &bounds {
                     let interface = matches!(bound, Type::Named(n, _)
                         if self.table.defs.get(n).is_some_and(|d| d.kind == DefKind::Interface));
-                    // Unresolved names were already reported; forward ones are checked later.
-                    let pending = matches!(bound, Type::Unknown | Type::Named(..));
-                    if !interface && !pending {
+                    // Unresolved names were already reported.
+                    if !interface && *bound != Type::Unknown {
                         self.report(&p.name, format!("bound `{bound}` is not an interface"));
                     }
                 }
@@ -341,6 +509,7 @@ impl Checker {
 
     fn signature(&mut self, decl: &FnDecl, owner: &str, outer: &BTreeSet<String>) -> Sig {
         let (generics, scope) = self.generics(&decl.generics, outer);
+        self.unique("parameter", decl.params.iter().map(|p| p.name.as_str()));
         let params = decl
             .params
             .iter()
@@ -429,20 +598,31 @@ impl Checker {
             }
             match item {
                 Item::Annotation(d) => {
-                    let params: Vec<Type> =
-                        d.params.iter().map(|p| self.ty(&p.ty, &none)).collect();
+                    self.unique("parameter", d.params.iter().map(|p| p.name.as_str()));
+                    let params: Vec<AnnotationParam> = d
+                        .params
+                        .iter()
+                        .zip(&d.defaults)
+                        .map(|(p, default)| AnnotationParam {
+                            name: p.name.clone(),
+                            ty: self.annotation_type(&p.ty),
+                            default: default.clone(),
+                        })
+                        .collect();
                     if let Some(def) = self.table.defs.get_mut(&d.name) {
-                        def.fields = d
-                            .params
+                        def.fields = params
                             .iter()
-                            .zip(&params)
-                            .map(|(p, ty)| Field {
+                            .map(|p| Field {
                                 name: p.name.clone(),
-                                ty: ty.clone(),
+                                ty: crate::reflect::read_as(&p.ty),
                                 visibility: Visibility::Public,
                                 mutable: false,
                             })
                             .collect();
+                    }
+                    self.targets(d);
+                    if d.annotations.iter().any(|a| a.name == "inherited") {
+                        self.table.inherited.insert(d.name.clone());
                     }
                     if self
                         .table
@@ -451,7 +631,7 @@ impl Checker {
                         .is_some()
                         || matches!(
                             d.name.as_str(),
-                            "override" | "test" | "deprecated" | "endian"
+                            "override" | "test" | "deprecated" | "endian" | "target" | "inherited"
                         )
                     {
                         self.report(&d.name, "duplicate annotation");
@@ -638,9 +818,24 @@ impl Checker {
             }
             for interface in &def.interfaces {
                 if let Type::Named(i, _) = interface
+                    && i == "Eq"
+                {
+                    self.report(name, format!("`{i}` is built in and cannot be implemented"));
+                }
+                if let Type::Named(i, _) = interface
                     && self.table.defs.get(i).map(|d| d.kind) != Some(DefKind::Interface)
                 {
                     self.report(name, format!("`{i}` is not an interface"));
+                }
+            }
+            if def.kind == DefKind::Struct {
+                let me = def.generics.iter().map(|g| Type::Param(g.0.clone()));
+                let me = Type::Named(name.clone(), me.collect());
+                if self.endless(&me, &mut Vec::new()) {
+                    self.report(
+                        name,
+                        "a `struct` cannot contain itself: its size would be infinite; use a `class`",
+                    );
                 }
             }
             if def.kind == DefKind::Class {
@@ -649,6 +844,36 @@ impl Checker {
             if def.kind != DefKind::Interface {
                 self.obligations(name, &def);
             }
+        }
+    }
+
+    /// Whether a value of `ty` would hold another of its own inside it. What a
+    /// list, a `class` or an `enum` holds is elsewhere in memory.
+    fn endless(&self, ty: &Type, outer: &mut Vec<Type>) -> bool {
+        match ty {
+            Type::Optional(inner) => self.endless(inner, outer),
+            Type::Tuple(all) => all.iter().any(|t| self.endless(t, outer)),
+            Type::Named(name, args) => {
+                let Some(def) = self.table.defs.get(name) else {
+                    return false;
+                };
+                if def.kind != DefKind::Struct {
+                    return false;
+                }
+                // The depth bound stops `S<T>` holding `S<S<T>>`.
+                if outer.contains(ty) || outer.len() > 32 {
+                    return true;
+                }
+                outer.push(ty.clone());
+                let map = def.bindings(args);
+                let found = def
+                    .fields
+                    .iter()
+                    .any(|f| self.endless(&f.ty.substitute(&map), outer));
+                outer.pop();
+                found
+            }
+            _ => false,
         }
     }
 
@@ -739,7 +964,7 @@ impl Checker {
                 continue;
             };
             let mut map = owner_def.bindings(owner_args);
-            map.insert("Self".to_owned(), me.clone());
+            map.insert("Self".to_owned(), self.table.self_type(&me, owner));
             let required: Vec<(String, Sig)> = owner_def
                 .methods
                 .iter()
@@ -768,37 +993,285 @@ impl Checker {
         }
     }
 
-    pub fn annotations(&mut self, context: &str, list: &[Annotation], allowed: &[&str]) {
-        for a in list {
+    pub fn annotations(
+        &mut self,
+        context: &str,
+        kind: &str,
+        list: &[Annotation],
+        allowed: &[&str],
+    ) {
+        for (at, a) in list.iter().enumerate() {
+            // Reflection would only ever see the first.
+            if list[..at].iter().any(|b| b.name == a.name) {
+                self.report(context, format!("`@{}` is written twice", a.name));
+            }
             let builtin = matches!(
                 a.name.as_str(),
-                "override" | "test" | "deprecated" | "endian"
+                "override" | "test" | "deprecated" | "endian" | "target" | "inherited"
             );
             if builtin {
-                let args_ok = match a.name.as_str() {
-                    "deprecated" => matches!(a.args.as_slice(), [] | [Expr::Str(_)]),
-                    _ => a.args.is_empty(),
-                };
+                let args_ok = a.names.iter().all(Option::is_none)
+                    && match a.name.as_str() {
+                        "deprecated" => matches!(a.args.as_slice(), [] | [Expr::Str(_)]),
+                        "endian" => a.args.len() == 1,
+                        _ => a.args.is_empty(),
+                    }
+                    // The arguments of `@test` are read by `test_rules`.
+                    || a.name == "test";
                 if !allowed.contains(&a.name.as_str()) || !args_ok {
                     self.report(context, format!("`@{}` is not valid here", a.name));
                 }
                 continue;
             }
+            self.used(&a.name, None);
             let Some(params) = self.table.annotations.get(&a.name).cloned() else {
                 self.report(context, format!("unknown annotation `@{}`", a.name));
                 continue;
             };
-            let fits = params.len() == a.args.len()
-                && a.args.iter().zip(&params).all(|(arg, ty)| match (arg, ty) {
-                    (Expr::Int(v), Type::Int(name)) => {
-                        name.is_none_or(|name| crate::body::fits(name, *v, false))
-                    }
-                    (Expr::Str(_), Type::Str) | (Expr::Bool(_), Type::Bool) => true,
-                    _ => false,
-                });
+            if self
+                .table
+                .targets
+                .get(&a.name)
+                .is_some_and(|kinds| !kinds.iter().any(|k| k == kind))
+            {
+                self.report(context, format!("`@{}` cannot annotate a {kind}", a.name));
+            }
+            let fits = reflect::bind(&params, a).is_some_and(|values| {
+                values
+                    .iter()
+                    .zip(&params)
+                    .all(|(v, p)| self.fits(v, &p.ty, 0))
+            });
             if !fits {
                 self.report(context, format!("wrong arguments for `@{}`", a.name));
             }
+            let values = reflect::bind(&params, a).unwrap_or_default();
+            for (value, p) in values.iter().zip(&params) {
+                for name in self.unknown_types(value, &p.ty) {
+                    self.report(context, format!("`{name}` is not a type"));
+                }
+            }
+        }
+    }
+
+    fn defaults(&mut self, annotation: &str) {
+        let params = self.table.annotations.get(annotation).cloned();
+        for p in params.unwrap_or_default() {
+            let Some(value) = &p.default else { continue };
+            if !self.fits(value, &p.ty, 0) {
+                self.report(annotation, format!("wrong default for `{}`", p.name));
+            }
+            for name in self.unknown_types(value, &p.ty) {
+                self.report(annotation, format!("`{name}` is not a type"));
+            }
+        }
+    }
+
+    /// `@test`, or `@test(args: [..])` on a function that takes `args` as
+    /// `main` does. A test can only name files beside its own.
+    fn test_rules(&mut self, d: &FnDecl) {
+        let Some(test) = d.annotations.iter().find(|a| a.name == "test") else {
+            return;
+        };
+        let given = match (test.args.as_slice(), test.names.as_slice()) {
+            ([], _) => Some(&[] as &[Expr]),
+            ([Expr::Array(items)], [Some(name)]) if name == "args" => Some(items.as_slice()),
+            _ => None,
+        };
+        let Some(given) = given else {
+            self.report(&d.name, "write `@test` or `@test(args: [\"file\", ..])`");
+            return;
+        };
+        for path in given {
+            let inside = matches!(path, Expr::Str(p) if !p.is_empty()
+                && !p.starts_with(['/', '\\'])
+                && !p.contains(':')
+                && p.split(['/', '\\']).all(|part| part != ".."));
+            if !inside {
+                self.report(
+                    &d.name,
+                    "the files of a test are named in quotes, relative and without `..`",
+                );
+            }
+        }
+        if d.params.is_empty() != given.is_empty() {
+            self.report(
+                &d.name,
+                "a test takes `args: []Path` exactly when `@test` names them",
+            );
+        }
+    }
+
+    /// `@target(field, variant)` on an annotation: where it may be written.
+    fn targets(&mut self, decl: &AnnotationDecl) {
+        const KINDS: [&str; 11] = [
+            "annotation",
+            "class",
+            "enum",
+            "field",
+            "format",
+            "function",
+            "interface",
+            "method",
+            "param",
+            "struct",
+            "variant",
+        ];
+        let mut found = decl.annotations.iter().filter(|a| a.name == "target");
+        let Some(target) = found.next() else {
+            return;
+        };
+        if found.next().is_some() {
+            self.report(&decl.name, "`@target` is written twice");
+        }
+        let kinds: Vec<String> = target
+            .args
+            .iter()
+            .zip(&target.names)
+            .filter_map(|(arg, name)| match (arg, name) {
+                (Expr::Ident(kind), None) if KINDS.contains(&kind.as_str()) => Some(kind.clone()),
+                _ => None,
+            })
+            .collect();
+        if kinds.is_empty() || kinds.len() != target.args.len() {
+            self.report(
+                &decl.name,
+                format!("`@target` takes some of {}", KINDS.join(", ")),
+            );
+        }
+        self.table.targets.insert(decl.name.clone(), kinds);
+    }
+
+    fn param_annotations(&mut self, decl: &FnDecl) {
+        for param in &decl.params {
+            self.annotations(&param.name, "param", &param.annotations, &[]);
+        }
+    }
+
+    /// The bounds of the types a declaration writes: its fields, variants,
+    /// supertypes and signatures. Those in a body are asked where they are.
+    fn written_bounds(&mut self, item: &Item) {
+        let name = match item {
+            Item::Fn(d) => &d.name,
+            Item::Struct(d) => &d.name,
+            Item::Class(d) => &d.name,
+            Item::Enum(d) => &d.name,
+            Item::Interface(d) => &d.name,
+            _ => return,
+        };
+        let mut found: Vec<(Type, Bounds)> = Vec::new();
+        let mut signature = |sig: &Sig, outer: &Bounds| {
+            let mut scope = outer.clone();
+            scope.extend(sig.generics.iter().cloned());
+            let written = sig.generics.iter().flat_map(|g| &g.1);
+            for ty in written
+                .chain(sig.params.iter().map(|p| &p.1))
+                .chain([&sig.ret])
+            {
+                found.push((ty.clone(), scope.clone()));
+            }
+        };
+        if let Item::Fn(_) = item {
+            if let Some(sig) = self.table.fns.get(name) {
+                signature(sig, &Bounds::new());
+            }
+        } else if let Some(def) = self.table.defs.get(name) {
+            let scope: Bounds = def.generics.iter().cloned().collect();
+            for sig in def.methods.values() {
+                signature(sig, &scope);
+            }
+            let written = def.generics.iter().flat_map(|g| &g.1);
+            for ty in written
+                .chain(def.fields.iter().map(|f| &f.ty))
+                .chain(def.variants.iter().flat_map(|v| &v.1))
+                .chain(&def.base)
+                .chain(&def.interfaces)
+            {
+                found.push((ty.clone(), scope.clone()));
+            }
+        }
+        let name = name.clone();
+        for (ty, scope) in found {
+            for message in self.table.unmet(&ty, &scope) {
+                self.report(&name, message);
+            }
+        }
+    }
+
+    /// The type parameters that reach others without a call: through what a
+    /// type holds, and through the methods a value can be asked for.
+    fn type_flows(&mut self, item: &Item) {
+        let name = match item {
+            Item::Struct(d) => &d.name,
+            Item::Class(d) => &d.name,
+            Item::Enum(d) => &d.name,
+            _ => return,
+        };
+        let Some(def) = self.table.defs.get(name) else {
+            return;
+        };
+        let at = self.item.unwrap_or_default();
+        let mut held: Vec<&Type> = def.fields.iter().map(|f| &f.ty).collect();
+        held.extend(def.variants.iter().flat_map(|v| &v.1));
+        held.extend(&def.base);
+        while let Some(ty) = held.pop() {
+            match ty {
+                Type::Named(to, args) => {
+                    if let Some(target) = self.table.defs.get(to) {
+                        for ((param, _), arg) in target.generics.iter().zip(args) {
+                            let open = def.generics.iter().map(|g| &g.0);
+                            let to = (to.clone(), param.clone());
+                            self.flows.record(name, open, &to, arg, at);
+                        }
+                    }
+                    held.extend(args);
+                }
+                Type::Tuple(all) => held.extend(all),
+                Type::Array(t) | Type::Slice(t) | Type::Optional(t) => held.push(t),
+                _ => {}
+            }
+        }
+        // A method that is dispatched is compiled for every type the value is
+        // made with, called or not.
+        let me = def.generics.iter().map(|g| Type::Param(g.0.clone()));
+        let me = Type::Named(name.clone(), me.collect());
+        for parent in self.table.supertypes(&me) {
+            let Type::Named(owner, _) = &parent else {
+                continue;
+            };
+            let Some(above) = self.table.defs.get(owner).filter(|_| owner != name) else {
+                continue;
+            };
+            for (method, wanted) in &above.methods {
+                let Some(own) = def.methods.get(method) else {
+                    continue;
+                };
+                let key = format!("{name}::{method}");
+                for (param, _) in &def.generics {
+                    self.flows
+                        .alias((name.clone(), param.clone()), (key.clone(), param.clone()));
+                }
+                for ((asked, _), (given, _)) in wanted.generics.iter().zip(&own.generics) {
+                    let from = (format!("{owner}::{method}"), asked.clone());
+                    self.flows.alias(from, (key.clone(), given.clone()));
+                }
+            }
+        }
+    }
+
+    fn endless_generics(&mut self, program: &Program) {
+        let found: Vec<(usize, String)> = self
+            .flows
+            .endless()
+            .into_iter()
+            .map(|(item, name)| (item, name.to_owned()))
+            .collect();
+        for (item, name) in found {
+            self.enter(program, item);
+            self.report(
+                &name,
+                "generic code would be compiled without end: it comes back to itself with a larger type",
+            );
         }
     }
 
@@ -807,20 +1280,23 @@ impl Checker {
         let codecs = codecs(program);
         for (index, item) in program.items.iter().enumerate() {
             self.enter(program, index);
+            self.written_bounds(item);
+            self.type_flows(item);
             match item {
                 Item::Format(d) => {
+                    if let Some(base) = &d.extends {
+                        self.used(base, None);
+                    }
+                    self.annotations(&d.name, "format", &d.annotations, &["deprecated", "endian"]);
                     if let Some(layout) = &d.layout {
                         self.layout_annotations(&layout.fields);
                     }
                     formats::check_format(d, &layouts, &codecs, &mut self.errors);
                 }
                 Item::Fn(d) => {
-                    let allowed: &[&str] = if d.params.is_empty() {
-                        &["test", "deprecated"]
-                    } else {
-                        &["deprecated"]
-                    };
-                    self.annotations(&d.name, &d.annotations, allowed);
+                    self.annotations(&d.name, "function", &d.annotations, &["test", "deprecated"]);
+                    self.test_rules(d);
+                    self.param_annotations(d);
                     let Some(sig) = self.table.fns.get(&d.name).cloned() else {
                         continue;
                     };
@@ -830,17 +1306,22 @@ impl Checker {
                     Body::check(self, d, &sig, None);
                 }
                 Item::Struct(d) => {
-                    self.annotations(&d.name, &d.annotations, &["deprecated"]);
+                    self.annotations(&d.name, "struct", &d.annotations, &["deprecated"]);
                     self.field_annotations(&d.fields);
                 }
-                Item::Enum(d) => self.annotations(&d.name, &d.annotations, &["deprecated"]),
+                Item::Enum(d) => {
+                    self.annotations(&d.name, "enum", &d.annotations, &["deprecated"]);
+                    for (variant, list) in d.variants.iter().zip(&d.variant_annotations) {
+                        self.annotations(&variant.0, "variant", list, &["deprecated"]);
+                    }
+                }
                 Item::Class(d) => {
-                    self.annotations(&d.name, &d.annotations, &["deprecated"]);
+                    self.annotations(&d.name, "class", &d.annotations, &["deprecated"]);
                     self.field_annotations(&d.fields);
                     self.method_bodies(&d.name, &d.methods);
                 }
                 Item::Interface(d) => {
-                    self.annotations(&d.name, &d.annotations, &["deprecated"]);
+                    self.annotations(&d.name, "interface", &d.annotations, &["deprecated"]);
                     self.method_bodies(&d.name, &d.methods);
                 }
                 Item::Impl(d) => {
@@ -848,20 +1329,31 @@ impl Checker {
                         self.method_bodies(&p.join("::"), &d.methods);
                     }
                 }
-                Item::Use(..) | Item::Annotation(_) => {}
+                Item::Annotation(d) => {
+                    // `@target` is read where the declaration is collected.
+                    let rest: Vec<Annotation> = d
+                        .annotations
+                        .iter()
+                        .filter(|a| a.name != "target")
+                        .cloned()
+                        .collect();
+                    self.annotations(&d.name, "annotation", &rest, &["deprecated", "inherited"]);
+                    self.defaults(&d.name);
+                }
+                Item::Use(..) => {}
             }
         }
     }
 
     fn field_annotations(&mut self, fields: &[FieldDecl]) {
         for field in fields {
-            self.annotations(&field.name, &field.annotations, &["deprecated"]);
+            self.annotations(&field.name, "field", &field.annotations, &["deprecated"]);
         }
     }
 
     fn layout_annotations(&mut self, fields: &[LayoutField]) {
         for field in fields {
-            self.annotations(&field.name, &field.annotations, &["deprecated"]);
+            self.annotations(&field.name, "field", &field.annotations, &["deprecated"]);
             self.spec_annotations(&field.spec);
         }
     }
@@ -885,7 +1377,13 @@ impl Checker {
 
     fn method_bodies(&mut self, owner: &str, methods: &[FnDecl]) {
         for decl in methods {
-            self.annotations(&decl.name, &decl.annotations, &["override", "deprecated"]);
+            self.annotations(
+                &decl.name,
+                "method",
+                &decl.annotations,
+                &["override", "deprecated"],
+            );
+            self.param_annotations(decl);
             let Some(def) = self.table.defs.get(owner) else {
                 continue;
             };

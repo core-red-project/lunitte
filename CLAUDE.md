@@ -16,7 +16,7 @@ Cargo workspace (`edition = "2024"`, `rust-version = "1.93"`, `unsafe_code = "fo
 - `crates/lunitte-ir`: Typed IR with monomorphization, flat heap with a copying collector, the VM of `run` and the file operations both ways of running share.
 - `crates/lunitte-native`: Cranelift backend of `lunitte build`: the whole IR becomes machine code.
 - `crates/lunitte-rt`: Static library a built program links against. The only crate that may write `unsafe(no_mangle)`, and nothing else unsafe (a test checks it).
-- `crates/lunitte-cli`: Command-line interface (`lunitte lex`, `lunitte parse`, `lunitte check`, `lunitte run`, `lunitte build`, `lunitte inspect`, `lunitte fmt`, `lunitte lsp`, `lunitte fetch`, `lunitte update`, `lunitte --version`). `tests/expected/` holds what its programs must print (`LUNITTE_BLESS=1` rewrites it).
+- `crates/lunitte-cli`: Command-line interface (`lunitte lex`, `lunitte parse`, `lunitte check`, `lunitte run`, `lunitte test`, `lunitte build`, `lunitte inspect`, `lunitte fmt`, `lunitte lsp`, `lunitte fetch`, `lunitte update`, `lunitte --version`). `tests/expected/` holds what its programs must print (`LUNITTE_BLESS=1` rewrites it).
 - `wasm/`: JavaScript host of the `wasm32-wasip1` build, and its test.
 - `bench/`, `scripts/`: PGO training program, Python-twin benchmarks, release build.
 - `examples/`: Programs that must pass `lunitte check`; `audit_pngs`, `list_zip` and `patch_header` also run.

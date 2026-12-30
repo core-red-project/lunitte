@@ -16,6 +16,16 @@ pub struct Facts {
     formats: HashMap<String, Type>,
     /// Values that are not objects, used where an interface is expected.
     interfaces: HashMap<usize, Type>,
+    /// What is allowed but should not stay.
+    pub warnings: Vec<Warning>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Warning {
+    /// Empty for the root file.
+    pub module: String,
+    pub span: Option<lunitte_syntax::Span>,
+    pub message: String,
 }
 
 fn key(expr: &Expr) -> usize {

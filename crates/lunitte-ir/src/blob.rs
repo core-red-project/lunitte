@@ -2,7 +2,7 @@
 //! shown, its byte strings, and where its traps are.
 
 use crate::decode::{Form, Wire};
-use crate::files::{Raisable, Tables};
+use crate::files::{Grant, Raisable, Tables};
 use crate::heap::{Layout, Shape};
 use crate::ir::IntTy;
 
@@ -16,6 +16,8 @@ pub struct Data {
     pub tables: Tables,
     /// The `format` declarations, as written: the runtime parses them.
     pub formats: String,
+    /// What each test of a test build may touch; empty in any other.
+    pub tests: Vec<Vec<crate::files::Grant>>,
 }
 
 fn number(out: &mut Vec<u8>, n: usize) {
@@ -117,6 +119,14 @@ fn shape(out: &mut Vec<u8>, s: &Shape) {
     }
 }
 
+fn grants(out: &mut Vec<u8>, list: &[Grant]) {
+    number(out, list.len());
+    for (write, which) in list {
+        out.push(u8::from(*write));
+        number(out, which.map_or(0, |i| i as usize + 1));
+    }
+}
+
 impl Data {
     #[must_use]
     pub fn encode(&self) -> Vec<u8> {
@@ -159,10 +169,10 @@ impl Data {
             number(&mut out, error.layout as usize);
             out.extend(error.tag.to_le_bytes());
         }
-        number(&mut out, self.tables.grants.len());
-        for (write, which) in &self.tables.grants {
-            out.push(u8::from(*write));
-            number(&mut out, which.map_or(0, |i| i as usize + 1));
+        grants(&mut out, &self.tables.grants);
+        number(&mut out, self.tests.len());
+        for test in &self.tests {
+            grants(&mut out, test);
         }
         number(&mut out, self.tables.wires.len());
         for wire in &self.tables.wires {
@@ -216,11 +226,8 @@ impl Data {
                 tag: r.long()?,
             })
         })?;
-        let grants = r.all(|r| {
-            let write = r.flag()?;
-            let which = r.number()?;
-            Some((write, which.checked_sub(1)))
-        })?;
+        let grants = r.grants()?;
+        let tests = r.all(Reader::grants)?;
         let tables = Tables {
             errors,
             grants,
@@ -243,6 +250,7 @@ impl Data {
             places,
             tables,
             formats: r.string()?,
+            tests,
         })
     }
 }
@@ -250,6 +258,14 @@ impl Data {
 struct Reader<'a>(&'a [u8]);
 
 impl Reader<'_> {
+    fn grants(&mut self) -> Option<Vec<Grant>> {
+        self.all(|r| {
+            let write = r.flag()?;
+            let which = r.number()?;
+            Some((write, which.checked_sub(1)))
+        })
+    }
+
     fn byte(&mut self) -> Option<u8> {
         let (first, rest) = self.0.split_first()?;
         self.0 = rest;

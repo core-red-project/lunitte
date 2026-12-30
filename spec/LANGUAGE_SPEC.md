@@ -20,11 +20,20 @@ Lunitte separa el código en dos planos complementarios:
 * **Tipos / literales:** `true`, `false`, `void`, `str`, `bool`, `u8`, `i8`, `u16le`, `u16be`, `i16le`, `i16be`, `u32le`, `u32be`, `i32le`, `i32be`, `u64le`, `u64be`, `i64le`, `i64be`, `f32le`, `f32be`, `f64le`, `f64be`, `Offset`, `Length`, `ByteCount`.
 
 ### Literales y Operadores Clave
+* **Enteros:** decimales, `0x`, `0o` y `0b`, con `_` entre dígitos (`1_000`).
+* **Cadenas:** `"..."`, siempre UTF-8; admiten los escapes de abajo y `\u{…}`.
+  Un `\xHH` que no forme UTF-8 es un error: para bytes está `b"..."`.
+* **Nombres:** letras ASCII, dígitos y `_`, sin empezar por dígito.
+* **Comentarios:** `//` hasta el fin de línea.
 * **Literales binarios:** `b"..."` (soporta escapes `\xHH`, `\r`, `\n`, `\t`, `\0`, `\\`, `\"`).
 * **Posicionamiento binario:** `@<offset>` (ej. `@0`, `@8`, `@header.e_shoff`).
 * **Resolución de miembros/namespaces:** `::` (ej. `File::open`, `cap::read`, `Encoding::Hex`).
 * **Rangos / slicing:** `a..b` (exclusivo), `a..=b` (inclusivo).
 * **Propagación de errores:** `!` en firma de función, `try` en expresiones e iteraciones.
+* **Literal de `struct` o `class`:** `Nombre { campo: valor }`. Justo antes de un
+  bloque (la condición de `if` o `while`, lo recorrido por `for`, lo comparado
+  por `match`, la cláusula `with`) una `{` abre el bloque; ahí el literal se
+  escribe entre paréntesis.
 
 ---
 
@@ -79,13 +88,16 @@ class_decl     := ("open" | "abstract")? "class" IDENT generics?
                   ("extends" type_expr)? ("implements" types)? "{" member* "}"
 member         := annotation* ("pub" | "protected")?
                   ("let" "mut"? IDENT ":" type_expr ";" | ("open" | "abstract")? fn_decl)
-enum_decl      := "enum" IDENT generics? "{" (IDENT ("(" types ")")? ","?)* "}"
+enum_decl      := "enum" IDENT generics? "{" (annotation* IDENT ("(" types ")")? ","?)* "}"
 interface_decl := "interface" IDENT generics? ("extends" types)? "{" fn_decl* "}"
 impl_decl      := "impl" generics? (type_expr "for")? type_expr "{" fn_decl* "}"
 use_decl       := "use" path (("as" IDENT)? | "::" "{" item ("," item)* "}") ";"
 item           := IDENT ("as" IDENT)?
-annotation_decl:= "annotation" IDENT ("(" params ")")? ";"
-annotation     := "@" IDENT ("(" args ")")?
+annotation_decl:= "annotation" IDENT ("(" (ann_param ("," ann_param)*)? ")")? ";"
+ann_param      := IDENT ":" type_expr ("=" literal)?
+annotation     := "@" IDENT ("(" (ann_arg ("," ann_arg)* ","?)? ")")?
+ann_arg        := (IDENT ":")? expr
+params         := annotation* IDENT ":" type_expr ("," annotation* IDENT ":" type_expr)*
 generics       := "<" IDENT (":" type_expr ("+" type_expr)*)? ("," ...)* ">"
 format_decl    := "format" IDENT ("extends" IDENT)? "{" format_body "}"
 format_body    := (meta_kv | sig_block | layout_block | meta_block | require_block)*
@@ -129,6 +141,22 @@ cap_spec       := "with" cap_expr ("," cap_expr)*
   `struct`: su tamaño sería infinito. Las estructuras recursivas son `class`.
 * `impl Tipo { }` añade métodos a un `struct`; `impl Interfaz for Tipo { }` lo adapta.
 * Genéricos: `fn max<T: Ord>(a: T, b: T) -> T`. Opcionales: `T?`; no hay `null` implícito.
+  * Un límite es una interfaz, con sus argumentos: `X: Show<T>` exige que `X`
+    implemente `Show<T>` y puede decidir `T`. Se comprueba donde se crea un valor,
+    donde se llama a la función y en cada tipo escrito (`Box<u8>?` incluido).
+  * El código genérico se compila una vez por conjunto de tipos. Es un error que
+    una cadena de llamadas o de valores vuelva a su origen con un tipo mayor
+    (`fn f<T>(x: T) { f([x]); }`).
+  * `Eq` es del lenguaje y no se implementa: todo valor se compara con `==`.
+  * `Ord` es `interface Ord { fn compare(&self, other: Self) -> i64; }`. Los
+    números y `str` ya lo cumplen; un tipo propio lo implementa y con ello admite
+    `<`, `<=`, `>` y `>=`, según el signo de `compare`.
+  * Un método con un parámetro `Self` no se puede llamar sobre un valor de tipo
+    interfaz, ni esa interfaz sirve de argumento de su propio límite: no se sabe
+    de qué tipo es el otro. En una jerarquía, `Self` es la clase más alta que
+    implementa la interfaz.
+  * La inferencia no depende del orden: los literales sin tipo y `None` toman el
+    que decidan los demás argumentos (`pick(1, x)` es como `pick(x, 1)`).
 * `==` compara contenido y `===` identidad.
 * Las firmas se declaran; dentro de una función los tipos se infieren.
 * No hay conversiones implícitas (`as`). El desbordamiento aritmético es un error.
@@ -224,6 +252,37 @@ De menor a mayor precedencia:
 * Toda expresión de un programa válido tiene un tipo. Si nada lo decide
   (`emit None;`, `emit [];`), hay que anotarlo.
 
+`match` ejecuta el primer brazo cuyo patrón acepta el valor y cuya condición, si
+la tiene (`patrón if condición -> …`), se cumple. Debe cubrir todos los valores;
+un brazo con condición no cubre ninguno, y un brazo al que no puede llegar ningún
+valor produce un aviso.
+
+`match` también es una expresión. Cada brazo da entonces un valor del mismo tipo,
+o sale con `return`, `break` o `continue`.
+
+```text
+let size = match shape {
+    Dot -> 0,
+    Box(w, h) if w == h -> w * w,
+    Box(w, h) -> w * h,
+};
+```
+
+| Patrón | Acepta |
+|---|---|
+| `_` | cualquier valor |
+| `nombre` | cualquier valor, y lo nombra |
+| `10`, `-1`, `true`, `"a"`, `b"a"` | ese valor |
+| `0..10`, `-5..=5` | los enteros del rango |
+| `A \| 3..=5` | lo que acepte alguna alternativa; no pueden nombrar nada |
+| `Variante(p, …)`, `Enum::Variante` | esa variante, si sus datos encajan |
+| `Some(p)`, `None`, `Ok(p)`, `Err(p)` | opcionales y resultados |
+| `(p, q)` | una tupla |
+
+Los rangos que juntos cubren todo un entero de hasta 64 bits bastan: no hace
+falta `_`. Sobre un `enum`, un opcional o un resultado, un nombre con mayúscula
+que no sea una variante es un error, y no un patrón que lo acepta todo.
+
 ### 6.5 Capacidades a través de llamadas
 * Llamar a una función que declara `with cap::read(p)` exige que el llamador
   declare la capacidad sobre el argumento que pasa como `p`.
@@ -277,24 +336,79 @@ class JarFile extends ZipFile {
 
 La posición decide el significado de `@`:
 
-* **Antes** de una declaración o campo: anotación (`@test`, `@endian(little)`).
+* **Antes** de una declaración, campo, variante o parámetro: anotación
+  (`@test`, `@endian(little)`).
 * **Después** de `layout`, `sig` o del nombre de un campo: offset (`layout @8`).
 
 El usuario puede declarar anotaciones (`annotation`) y consultarlas por
-reflexión. El compilador define `@override`, `@test`, `@deprecated` y `@endian`.
+reflexión. Los argumentos van por posición, y después por nombre; un parámetro
+con valor por defecto puede omitirse. Una anotación se escribe una sola vez en
+cada sitio.
+
+```text
+annotation column(title: str, width: u32 = 8);
+
+struct Size {
+    @column("Width") width: u32,
+    @column("Height", width: 10) height: u32,
+}
+```
+
+El compilador define:
+
+| Anotación | Dónde | Efecto |
+|---|---|---|
+| `@override` | método | Obligatoria al redefinir un método heredado. |
+| `@test`, `@test(args: [..])` | función | La ejecuta `lunitte test`. |
+| `@deprecated("motivo")` | declaración, campo, variante o método | Usarlo produce un aviso, salvo desde algo también obsoleto. |
+| `@endian(little\|big)` | `format` | Orden de bytes de los tipos sin sufijo de su `layout`. |
+| `@target(field, variant)` | `annotation` | Dónde puede escribirse; sin ella, en cualquier sitio. |
+| `@inherited` | `annotation` | Una subclase sin la suya tiene la de su base más cercana. |
+
+Las clases que admite `@target` son `annotation`, `class`, `enum`, `field`,
+`format`, `function`, `interface`, `method`, `param`, `struct` y `variant`.
+
+Un argumento es un literal (entero, con signo si el tipo lo admite, `bool` o
+`str`) o una lista de ellos para un parámetro `[]T`: `@tags(["a", "b"])`. Un
+parámetro `type` recibe el nombre de un tipo declarado, se comprueba que exista y
+se lee como `str`: `annotation versioned(previous: type);`. Un parámetro cuyo
+tipo es otra anotación recibe una: `@field(limit: @range(min: 1))`, también
+dentro de una lista.
+
+`lunitte test <archivo>` compila una vez el programa enlazado y ejecuta cada
+`@test` en una máquina virtual propia; con `--native`, compila un solo ejecutable
+y ejecuta cada test en un proceso. En los dos casos el que falla no detiene a los
+demás.
+
+Un test que lee o escribe archivos los nombra en la anotación y los recibe como
+`main`, con los permisos que declare:
+
+```text
+@test(args: ["fixtures/tiny.png"])
+fn reads_the_header(args: []Path) -> void ! IoError
+    with cap::read(args[0])
+{ … }
+```
+
+Las rutas son relativas al archivo que declara el test y no pueden salir de su
+directorio: ni con `..`, ni absolutas, ni a través de un enlace simbólico, que se
+comprueba antes de ejecutar el test.
 
 ### 7.1 Reflexión
 
-Los argumentos de una anotación son literales, así que la consulta se resuelve al
-compilar. La declaración `annotation since(version: u32);` es también un tipo, con
+Los argumentos de una anotación se conocen al compilar. `on` y `members` se
+resuelven ahí; `of` pregunta al valor por su clase al ejecutar, y el programa
+compilado solo lleva las anotaciones que así se consultan. La declaración `annotation since(version: u32);` es también un tipo, con
 esos parámetros como campos públicos.
 
 | Llamada | Resultado |
 |---|---|
 | `since::on(User)` | `since?`: la anotación de la declaración. |
-| `since::on(User, "name")` | `since?`: la de un campo o método. |
+| `since::on(User, "name")` | `since?`: la de un miembro. |
 | `since::members(User)` | `[](str, since)`: los miembros anotados. |
+| `since::of(value)` | `since?`: la del tipo que el valor tenga al ejecutar. |
 
-`User` es un `struct`, `class`, `enum`, `interface`, `format` o función. Los
-miembros incluyen los heredados (primero) y los de sus `impl`; el que redeclara
+`User` es un `struct`, `class`, `enum`, `interface`, `format` o función. Son
+miembros los campos, las variantes, los parámetros de una función y los métodos.
+Incluyen los heredados (primero) y los de sus `impl`; el que redeclara
 una subclase sustituye al heredado.

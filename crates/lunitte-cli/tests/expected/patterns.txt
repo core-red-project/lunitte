@@ -1,0 +1,17 @@
+("negative
+zero
+odd
+other
+odd
+two digits
+two digits
+other
+0
+1
+1
+2
+3
+4
+false
+true
+", "", Some(0))

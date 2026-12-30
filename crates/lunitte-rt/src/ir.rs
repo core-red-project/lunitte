@@ -101,6 +101,10 @@ export! {
         PAYLOAD.with_borrow_mut(|p| p.extend(&word.to_le_bytes()[..at(len).min(8)]));
     }
 
+    fn lir_test() -> i64 {
+        i64::try_from(test_index()).unwrap_or(-1)
+    }
+
     fn lir_start() {
         let Some(data) = PAYLOAD.with_borrow(|p| Data::decode(p)) else {
             stop("error: this program was built wrong", 2);
@@ -124,7 +128,14 @@ export! {
                 _ => None,
             })
             .collect();
-        let files = match Files::new(host, arguments, data.tables.clone(), formats) {
+        let mut tables = data.tables.clone();
+        if !data.tests.is_empty() {
+            let Some(grants) = data.tests.get(test_index()) else {
+                stop("error: no such test", 2);
+            };
+            tables.grants.clone_from(grants);
+        }
+        let files = match Files::new(host, arguments, tables, formats) {
             Ok(files) => files,
             Err(message) => stop(&format!("error: {message}"), 2),
         };
@@ -364,4 +375,12 @@ export! {
         }
         with(|s| i64::from(s.out.flush().is_err()))
     }
+}
+
+/// Which test a test build was asked to run. Only test builds read it.
+fn test_index() -> usize {
+    std::env::var("LUNITTE_TEST")
+        .ok()
+        .and_then(|i| i.parse().ok())
+        .unwrap_or(usize::MAX)
 }

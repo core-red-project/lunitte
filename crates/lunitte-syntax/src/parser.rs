@@ -37,8 +37,20 @@ pub fn parse(tokens: &[Token]) -> Result<Program, ParseSyntaxError> {
         pos: 0,
         depth: 0,
         exported: false,
+        head: false,
+        within: Within::Code,
     };
     parser.parse_program()
+}
+
+/// What the expression being parsed is part of.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Within {
+    Code,
+    /// The pattern of an arm, where `|` separates whole alternatives.
+    Pattern,
+    /// An argument of an annotation, where another annotation may be written.
+    Annotation,
 }
 
 struct Parser<'a> {
@@ -48,6 +60,10 @@ struct Parser<'a> {
     depth: usize,
     /// Whether the item being parsed is `pub`.
     exported: bool,
+    /// Parsing what comes before a `{`, where a name followed by one is not a
+    /// struct literal.
+    head: bool,
+    within: Within,
 }
 
 /// Deeper than this would overflow the stack of a pass over the tree.
@@ -85,6 +101,18 @@ impl Parser<'_> {
         tok
     }
 
+    /// Parses with `head` set as given, as inside brackets or before a block.
+    fn with_head<T>(
+        &mut self,
+        head: bool,
+        parse: impl FnOnce(&mut Self) -> Result<T, ParseSyntaxError>,
+    ) -> Result<T, ParseSyntaxError> {
+        let outer = std::mem::replace(&mut self.head, head);
+        let result = parse(self);
+        self.head = outer;
+        result
+    }
+
     fn check(&self, kind: &TokenKind) -> bool {
         &self.current().kind == kind
     }
@@ -115,7 +143,7 @@ impl Parser<'_> {
         if self.check(kind) {
             Ok(self.advance())
         } else {
-            Err(self.error_here(format!("expected {label}, found {:?}", self.current().kind)))
+            Err(self.error_here(format!("expected {label}, found {}", self.current().kind)))
         }
     }
 
@@ -134,10 +162,7 @@ impl Parser<'_> {
                 self.advance();
                 Ok(out)
             }
-            _ => Err(self.error_here(format!(
-                "expected identifier, found {:?}",
-                self.current().kind
-            ))),
+            _ => Err(self.error_here(format!("expected a name, found {}", self.current().kind))),
         }
     }
 
@@ -161,10 +186,7 @@ impl Parser<'_> {
                 self.advance();
                 Ok(name.to_owned())
             }
-            _ => Err(self.error_here(format!(
-                "expected identifier, found {:?}",
-                self.current().kind
-            ))),
+            _ => Err(self.error_here(format!("expected a name, found {}", self.current().kind))),
         }
     }
 
@@ -246,6 +268,12 @@ impl Parser<'_> {
             return Err(self.error_here("`open` and `abstract` apply to classes".to_owned()));
         }
 
+        if visibility == Visibility::Protected {
+            return Err(self.error_here("`protected` applies to members".to_owned()));
+        }
+        if visibility == Visibility::Public && (self.is_word("impl") || self.is_word("use")) {
+            return Err(self.error_here("`pub` applies to declarations".to_owned()));
+        }
         if self.check_kw(Keyword::Fn) {
             let mut decl = self.parse_fn_decl()?;
             decl.annotations = annotations;
@@ -256,6 +284,7 @@ impl Parser<'_> {
             for annotation in &annotations {
                 self.apply_format_annotation(&mut decl, annotation)?;
             }
+            decl.annotations = annotations;
             items.push(Item::Format(decl));
         } else if self.eat_kw(Keyword::Struct) {
             let name = self.expect_ident()?;
@@ -297,7 +326,7 @@ impl Parser<'_> {
                 methods,
                 annotations,
             }));
-        } else if !annotations.is_empty() {
+        } else if !annotations.is_empty() && !self.is_word("annotation") {
             return Err(self.error_here("an annotation needs a declaration".to_owned()));
         } else if self.eat_word("impl") {
             let generics = self.parse_generics()?;
@@ -318,13 +347,22 @@ impl Parser<'_> {
             self.parse_use(items)?;
         } else if self.eat_word("annotation") {
             let name = self.expect_ident()?;
-            let mut params = Vec::new();
+            let (mut params, mut defaults) = (Vec::new(), Vec::new());
             if self.eat(&TokenKind::LParen) {
                 while !self.eat(&TokenKind::RParen) {
                     let name = self.expect_ident_or_contextual()?;
                     self.expect(&TokenKind::Colon, "`:`")?;
                     let ty = self.parse_type_expr()?;
-                    params.push(Param { name, ty });
+                    params.push(Param {
+                        name,
+                        ty,
+                        annotations: Vec::new(),
+                    });
+                    defaults.push(if self.eat(&TokenKind::Eq) {
+                        Some(self.parse_argument()?)
+                    } else {
+                        None
+                    });
                     if !self.eat(&TokenKind::Comma) {
                         self.expect(&TokenKind::RParen, "`)`")?;
                         break;
@@ -332,10 +370,15 @@ impl Parser<'_> {
                 }
             }
             self.expect(&TokenKind::Semi, "`;`")?;
-            items.push(Item::Annotation(AnnotationDecl { name, params }));
+            items.push(Item::Annotation(AnnotationDecl {
+                name,
+                params,
+                defaults,
+                annotations,
+            }));
         } else {
             return Err(self.error_here(format!(
-                "expected a declaration, found {:?}",
+                "expected a declaration, found {}",
                 self.current().kind
             )));
         }
@@ -378,34 +421,67 @@ impl Parser<'_> {
     fn parse_annotations(&mut self) -> Result<Vec<Annotation>, ParseSyntaxError> {
         let mut out = Vec::new();
         while self.eat(&TokenKind::At) {
-            let name = self.expect_ident()?;
-            let args = if self.eat(&TokenKind::LParen) {
-                let args = self.parse_arg_list()?;
-                self.expect(&TokenKind::RParen, "`)`")?;
-                args
-            } else {
-                Vec::new()
-            };
-            out.push(Annotation { name, args });
+            out.push(self.parse_annotation()?);
         }
         Ok(out)
     }
 
+    /// The value of an annotation's argument, which may be another annotation.
+    fn parse_argument(&mut self) -> Result<Expr, ParseSyntaxError> {
+        let outer = std::mem::replace(&mut self.within, Within::Annotation);
+        let argument = self.parse_expr();
+        self.within = outer;
+        argument
+    }
+
+    /// What follows `@`.
+    fn parse_annotation(&mut self) -> Result<Annotation, ParseSyntaxError> {
+        let name = self.expect_ident()?;
+        let (mut args, mut names) = (Vec::new(), Vec::new());
+        if self.eat(&TokenKind::LParen) {
+            while !self.eat(&TokenKind::RParen) {
+                let by_name = self.peek_kind(1) == Some(&TokenKind::Colon);
+                names.push(if by_name {
+                    let name = self.expect_ident_or_contextual()?;
+                    self.advance();
+                    Some(name)
+                } else {
+                    None
+                });
+                // `@target` names kinds of declaration, some of them keywords.
+                let word = match self.current().kind {
+                    TokenKind::Keyword(k) if name == "target" => Some(k.as_str()),
+                    _ => None,
+                };
+                args.push(if let Some(word) = word {
+                    self.advance();
+                    Expr::Ident(word.to_owned())
+                } else {
+                    self.parse_argument()?
+                });
+                if !self.eat(&TokenKind::Comma) {
+                    self.expect(&TokenKind::RParen, "`)`")?;
+                    break;
+                }
+            }
+        }
+        Ok(Annotation { name, args, names })
+    }
+
+    /// `@endian` changes the layout; the rest is for the checker.
     fn apply_format_annotation(
         &self,
         decl: &mut FormatDecl,
         annotation: &Annotation,
     ) -> Result<(), ParseSyntaxError> {
-        if annotation.name == "deprecated" {
+        if annotation.name != "endian" {
             return Ok(());
         }
-        let order = match (annotation.name.as_str(), annotation.args.as_slice()) {
-            ("endian", [Expr::Ident(order)]) if order == "little" => "le",
-            ("endian", [Expr::Ident(order)]) if order == "big" => "be",
+        let order = match annotation.args.as_slice() {
+            [Expr::Ident(order)] if order == "little" => "le",
+            [Expr::Ident(order)] if order == "big" => "be",
             _ => {
-                return Err(
-                    self.error_here(format!("`@{}` is not a format annotation", annotation.name))
-                );
+                return Err(self.error_here("expected `@endian(little)` or `(big)`".to_owned()));
             }
         };
         if let Some(layout) = &mut decl.layout {
@@ -555,7 +631,9 @@ impl Parser<'_> {
         let generics = self.parse_generics()?;
         self.expect(&TokenKind::LBrace, "`{`")?;
         let mut variants = Vec::new();
+        let mut variant_annotations = Vec::new();
         while !self.eat(&TokenKind::RBrace) {
+            variant_annotations.push(self.parse_annotations()?);
             let variant = self.expect_ident()?;
             let mut payload = Vec::new();
             if self.eat(&TokenKind::LParen) {
@@ -572,6 +650,7 @@ impl Parser<'_> {
             name,
             generics,
             variants,
+            variant_annotations,
             annotations,
         })
     }
@@ -641,12 +720,13 @@ impl Parser<'_> {
             extends,
             require,
             span: Span { start, end },
+            annotations: Vec::new(),
         })
     }
 
     fn parse_sig_block(&mut self) -> Result<SigBlock, ParseSyntaxError> {
         let offset = if self.eat(&TokenKind::At) {
-            Some(self.parse_primary()?)
+            Some(self.with_head(true, Self::parse_primary)?)
         } else {
             None
         };
@@ -662,7 +742,7 @@ impl Parser<'_> {
 
     fn parse_layout_block(&mut self) -> Result<LayoutBlock, ParseSyntaxError> {
         let offset = if self.eat(&TokenKind::At) {
-            Some(self.parse_primary()?)
+            Some(self.with_head(true, Self::parse_primary)?)
         } else {
             None
         };
@@ -768,7 +848,7 @@ impl Parser<'_> {
     }
 
     fn parse_layout_match(&mut self) -> Result<FieldSpec, ParseSyntaxError> {
-        let on = self.parse_expr()?;
+        let on = self.with_head(true, Self::parse_expr)?;
         self.expect(&TokenKind::LBrace, "`{`")?;
         let mut arms = Vec::new();
         while !self.eat(&TokenKind::RBrace) {
@@ -806,7 +886,7 @@ impl Parser<'_> {
                 && !self.check_kw(Keyword::As)
                 && !self.check_kw(Keyword::Until)
             {
-                Some(self.parse_primary()?)
+                Some(self.with_head(true, Self::parse_primary)?)
             } else {
                 None
             };
@@ -929,12 +1009,14 @@ impl Parser<'_> {
         }
         let mut params = Vec::new();
         while !self.check(&TokenKind::RParen) && !self.check(&TokenKind::Eof) {
+            let annotations = self.parse_annotations()?;
             let param_name = self.expect_ident_or_contextual()?;
             self.expect(&TokenKind::Colon, "`:`")?;
             let ty = self.parse_type_expr()?;
             params.push(Param {
                 name: param_name,
                 ty,
+                annotations,
             });
             if !self.eat(&TokenKind::Comma) {
                 break;
@@ -955,7 +1037,7 @@ impl Parser<'_> {
         let mut caps = Vec::new();
         if self.eat_kw(Keyword::With) {
             loop {
-                caps.push(self.parse_postfix()?);
+                caps.push(self.with_head(true, Self::parse_postfix)?);
                 if !self.eat(&TokenKind::Comma) {
                     break;
                 }
@@ -967,7 +1049,7 @@ impl Parser<'_> {
         } else {
             Some(self.parse_block()?)
         };
-        let end = self.current().span.end;
+        let end = self.tokens[self.pos - 1].span.end;
         Ok(FnDecl {
             name,
             generics,
@@ -1103,7 +1185,7 @@ impl Parser<'_> {
             return Ok(Stmt::Block(self.parse_block()?));
         }
         if self.eat_word("while") {
-            let cond = self.parse_expr()?;
+            let cond = self.with_head(true, Self::parse_expr)?;
             let body = self.parse_block()?;
             return Ok(Stmt::While { cond, body });
         }
@@ -1165,7 +1247,7 @@ impl Parser<'_> {
                 None
             };
             self.expect_kw(Keyword::In, "in")?;
-            let iter = self.parse_expr()?;
+            let iter = self.with_head(true, Self::parse_expr)?;
             let body = self.parse_block()?;
             return Ok(Stmt::For {
                 binding,
@@ -1176,13 +1258,14 @@ impl Parser<'_> {
         }
 
         if self.eat_kw(Keyword::If) {
-            let cond = self.parse_expr()?;
+            let cond = self.with_head(true, Self::parse_expr)?;
             let then_branch = self.parse_block()?;
             let else_branch = if self.eat_kw(Keyword::Else) {
                 Some(if self.check_kw(Keyword::If) {
+                    let span = self.current().span;
                     Block {
                         stmts: vec![self.parse_stmt()?],
-                        spans: Vec::new(),
+                        spans: vec![span],
                     }
                 } else {
                     self.parse_block()?
@@ -1198,43 +1281,7 @@ impl Parser<'_> {
         }
 
         if self.eat_kw(Keyword::Match) {
-            let scrutinee = self.parse_expr()?;
-            self.expect(&TokenKind::LBrace, "`{`")?;
-            let mut arms = Vec::new();
-            while !self.check(&TokenKind::RBrace) && !self.check(&TokenKind::Eof) {
-                let pattern = self.parse_expr()?;
-                self.expect(&TokenKind::Arrow, "`->`")?;
-                let body = if self.check(&TokenKind::LBrace) {
-                    Stmt::Block(self.parse_block()?)
-                } else if self.eat_kw(Keyword::Return) {
-                    if self.check(&TokenKind::Comma) || self.check(&TokenKind::RBrace) {
-                        Stmt::Return(None)
-                    } else {
-                        Stmt::Return(Some(self.parse_expr()?))
-                    }
-                } else if self.eat_kw(Keyword::Emit) {
-                    Stmt::Emit(self.parse_expr()?)
-                } else if self.eat_kw(Keyword::Defer) {
-                    Stmt::Defer(self.parse_expr()?)
-                } else if self.eat_word("break") {
-                    Stmt::Break
-                } else if self.eat_word("continue") {
-                    Stmt::Continue
-                } else {
-                    let expr = self.parse_expr()?;
-                    if self.eat(&TokenKind::Eq) {
-                        Stmt::Assign {
-                            target: expr,
-                            value: self.parse_expr()?,
-                        }
-                    } else {
-                        Stmt::Expr(expr)
-                    }
-                };
-                let _ = self.eat(&TokenKind::Comma);
-                arms.push(MatchArm { pattern, body });
-            }
-            self.expect(&TokenKind::RBrace, "`}`")?;
+            let (scrutinee, arms) = self.parse_match()?;
             return Ok(Stmt::Match { scrutinee, arms });
         }
 
@@ -1255,6 +1302,64 @@ impl Parser<'_> {
         self.parse_binary(0)
     }
 
+    /// What follows `match`, as a statement or as a value.
+    fn parse_match(&mut self) -> Result<(Expr, Vec<MatchArm>), ParseSyntaxError> {
+        self.with_head(false, Self::parse_arms)
+    }
+
+    fn parse_arms(&mut self) -> Result<(Expr, Vec<MatchArm>), ParseSyntaxError> {
+        let scrutinee = self.with_head(true, Self::parse_expr)?;
+        self.expect(&TokenKind::LBrace, "`{`")?;
+        let mut arms = Vec::new();
+        while !self.check(&TokenKind::RBrace) && !self.check(&TokenKind::Eof) {
+            self.within = Within::Pattern;
+            let pattern = self.parse_expr();
+            self.within = Within::Code;
+            let pattern = pattern?;
+            let guard = if self.eat_kw(Keyword::If) {
+                Some(self.with_head(true, Self::parse_expr)?)
+            } else {
+                None
+            };
+            self.expect(&TokenKind::Arrow, "`->`")?;
+            let body = if self.check(&TokenKind::LBrace) {
+                Stmt::Block(self.parse_block()?)
+            } else if self.eat_kw(Keyword::Return) {
+                if self.check(&TokenKind::Comma) || self.check(&TokenKind::RBrace) {
+                    Stmt::Return(None)
+                } else {
+                    Stmt::Return(Some(self.parse_expr()?))
+                }
+            } else if self.eat_kw(Keyword::Emit) {
+                Stmt::Emit(self.parse_expr()?)
+            } else if self.eat_kw(Keyword::Defer) {
+                Stmt::Defer(self.parse_expr()?)
+            } else if self.eat_word("break") {
+                Stmt::Break
+            } else if self.eat_word("continue") {
+                Stmt::Continue
+            } else {
+                let expr = self.parse_expr()?;
+                if self.eat(&TokenKind::Eq) {
+                    Stmt::Assign {
+                        target: expr,
+                        value: self.parse_expr()?,
+                    }
+                } else {
+                    Stmt::Expr(expr)
+                }
+            };
+            let _ = self.eat(&TokenKind::Comma);
+            arms.push(MatchArm {
+                pattern,
+                guard,
+                body,
+            });
+        }
+        self.expect(&TokenKind::RBrace, "`}`")?;
+        Ok((scrutinee, arms))
+    }
+
     /// Precedence climbing: `||`, `&&`, comparisons, ranges, `|`, `^`, `&`,
     /// `<< >>`, `+ -`, `* / %`.
     fn parse_binary(&mut self, min: u8) -> Result<Expr, ParseSyntaxError> {
@@ -1266,6 +1371,8 @@ impl Parser<'_> {
             let shift = self.shift();
             let (op, level) = match self.current().kind {
                 _ if shift.is_some() => (shift, 8),
+                // In a pattern `1 | 5..=9` is two alternatives.
+                TokenKind::Pipe if self.within == Within::Pattern => (Some(BinaryOp::BitOr), 3),
                 TokenKind::Pipe => (Some(BinaryOp::BitOr), 5),
                 TokenKind::Caret => (Some(BinaryOp::BitXor), 6),
                 TokenKind::Amp => (Some(BinaryOp::BitAnd), 7),
@@ -1380,7 +1487,7 @@ impl Parser<'_> {
     }
 
     fn parse_inspect(&mut self) -> Result<Expr, ParseSyntaxError> {
-        let target = Box::new(self.parse_postfix()?);
+        let target = Box::new(self.with_head(true, Self::parse_postfix)?);
         if self.eat_kw(Keyword::Using) {
             let format = self.expect_ident()?;
             return Ok(Expr::InspectAs { target, format });
@@ -1453,7 +1560,7 @@ impl Parser<'_> {
                     args,
                 };
             } else if self.eat(&TokenKind::LBracket) {
-                let index = Box::new(self.parse_expr()?);
+                let index = Box::new(self.with_head(false, Self::parse_expr)?);
                 self.expect(&TokenKind::RBracket, "`]`")?;
                 expr = Expr::Index {
                     target: Box::new(expr),
@@ -1471,7 +1578,7 @@ impl Parser<'_> {
     fn parse_arg_list(&mut self) -> Result<Vec<Expr>, ParseSyntaxError> {
         let mut args = Vec::new();
         while !self.check(&TokenKind::RParen) && !self.check(&TokenKind::Eof) {
-            args.push(self.parse_expr()?);
+            args.push(self.with_head(false, Self::parse_expr)?);
             if !self.eat(&TokenKind::Comma) {
                 break;
             }
@@ -1482,6 +1589,21 @@ impl Parser<'_> {
     fn parse_primary(&mut self) -> Result<Expr, ParseSyntaxError> {
         let tok = self.current().clone();
         match tok.kind {
+            TokenKind::At if self.within == Within::Annotation => {
+                self.advance();
+                self.nest()?;
+                let nested = self.parse_annotation()?;
+                self.depth -= 1;
+                Ok(Expr::Annotation(Box::new(nested)))
+            }
+            TokenKind::Keyword(Keyword::Match) => {
+                self.advance();
+                let (scrutinee, arms) = self.parse_match()?;
+                Ok(Expr::Match {
+                    scrutinee: Box::new(scrutinee),
+                    arms,
+                })
+            }
             TokenKind::Int(v) => {
                 self.advance();
                 Ok(Expr::Int(v))
@@ -1532,19 +1654,13 @@ impl Parser<'_> {
                         self.advance();
                         segments.push(self.expect_ident()?);
                     }
-                    // `shapes::Point {`: a module's struct. Types are capitalized
-                    // and modules are not, so `E::Variant {` stays a path.
-                    let upper = |s: &String| s.starts_with(char::is_uppercase);
-                    if self.check(&TokenKind::LBrace)
-                        && matches!(segments.as_slice(), [m, t] if !upper(m) && upper(t))
-                    {
+                    // `shapes::Point {`: a module's struct.
+                    if self.check(&TokenKind::LBrace) && !self.head {
                         return self.parse_struct_lit(Some(segments.join("::")));
                     }
                     return Ok(Expr::Path(segments));
                 }
-                if self.check(&TokenKind::LBrace)
-                    && name.chars().next().is_some_and(char::is_uppercase)
-                {
+                if self.check(&TokenKind::LBrace) && !self.head {
                     return self.parse_struct_lit(Some(name));
                 }
                 Ok(Expr::Ident(name))
@@ -1554,11 +1670,11 @@ impl Parser<'_> {
                 if self.eat(&TokenKind::RParen) {
                     return Ok(Expr::Tuple(Vec::new()));
                 }
-                let first = self.parse_expr()?;
+                let first = self.with_head(false, Self::parse_expr)?;
                 if self.eat(&TokenKind::Comma) {
                     let mut items = vec![first];
                     while !self.check(&TokenKind::RParen) && !self.check(&TokenKind::Eof) {
-                        items.push(self.parse_expr()?);
+                        items.push(self.with_head(false, Self::parse_expr)?);
                         if !self.eat(&TokenKind::Comma) {
                             break;
                         }
@@ -1574,7 +1690,7 @@ impl Parser<'_> {
                 self.advance();
                 let mut items = Vec::new();
                 while !self.check(&TokenKind::RBracket) && !self.check(&TokenKind::Eof) {
-                    items.push(self.parse_expr()?);
+                    items.push(self.with_head(false, Self::parse_expr)?);
                     if !self.eat(&TokenKind::Comma) {
                         break;
                     }
@@ -1582,7 +1698,7 @@ impl Parser<'_> {
                 self.expect(&TokenKind::RBracket, "`]`")?;
                 Ok(Expr::Array(items))
             }
-            _ => Err(self.error_here(format!("unexpected token in expression: {:?}", tok.kind))),
+            _ => Err(self.error_here(format!("expected an expression, found {}", tok.kind))),
         }
     }
 
@@ -1590,9 +1706,9 @@ impl Parser<'_> {
         self.expect(&TokenKind::LBrace, "`{`")?;
         let mut fields = Vec::new();
         while !self.check(&TokenKind::RBrace) && !self.check(&TokenKind::Eof) {
-            let field_name = self.expect_ident()?;
+            let field_name = self.expect_ident_or_contextual()?;
             let val = if self.eat(&TokenKind::Colon) {
-                Some(self.parse_expr()?)
+                Some(self.with_head(false, Self::parse_expr)?)
             } else {
                 None
             };
@@ -1696,5 +1812,19 @@ mod tests {
         assert!(matches!(&program.items[0], Item::Format(f) if f.name == "Png"));
         assert!(matches!(&program.items[1], Item::Fn(f) if f.name == "audit_image"));
         assert!(matches!(&program.items[7], Item::Fn(f) if f.name == "patch_header"));
+    }
+
+    #[test]
+    fn a_brace_after_a_name_is_a_literal_except_before_a_block() {
+        let parses = |src: &str| parse(&crate::lex(src).unwrap_or_else(|e| panic!("{e}")));
+        for right in [
+            "fn f() { let p = point { x: 1 }; }",
+            "fn f() { if x == None { g(); } while x != y {} for a in b {} }",
+            "fn f() { if (p == point { x: 1 }) {} if g(point { x: 1 }) {} }",
+        ] {
+            assert!(parses(right).is_ok(), "{right}");
+        }
+        assert!(parses("pub impl S {}").is_err());
+        assert!(parses("protected struct S {}").is_err());
     }
 }
