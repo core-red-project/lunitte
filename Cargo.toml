@@ -15,7 +15,7 @@ keywords = ["programming-language", "file-oriented", "binary", "format-registry"
 categories = ["command-line-utilities", "development-tools"]
 
 [workspace.dependencies]
-toml = "0.9"
+toml = "1.2"
 serde_json = "1"
 sha2 = "0.11"
 cranelift-codegen = "0.132"
@@ -24,7 +24,7 @@ cranelift-module = "0.132"
 cranelift-native = "0.132"
 cranelift-object = "0.132"
 # The version `cranelift-object` builds with.
-object = { version = "0.39", default-features = false, features = ["write"] }
+object = { version = "0.41", default-features = false, features = ["write"] }
 lunitte-binary = { path = "crates/lunitte-binary", version = "0.1.0" }
 lunitte-core = { path = "crates/lunitte-core", version = "0.1.0" }
 lunitte-formats = { path = "crates/lunitte-formats", version = "0.1.0" }
