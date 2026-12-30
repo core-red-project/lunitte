@@ -46,7 +46,23 @@ with `opt-level=3`, Swift 6.4.2 with `-O`.
 | 200k-deep recursion | 1 | 1 | 2 | 8 | 8 | fails | fails |
 | Sum the bytes of a 100 MB file | 1 | 1 | 2 | 2 | 6 | 7 | 8 |
 
-## Reading the figures
+## Files of 1 GB
+
+Same machine, best of three runs (one for `Lunitte run`), file in the page cache.
+
+| Workload | Time (s) | Peak memory (MB) |
+|---|---|---|
+| Sum its bytes: C, Rust | 0.11 | 2 |
+| Sum its bytes: Rust checked | 0.32 | 2 |
+| Sum its bytes: Lunitte build | 0.64 | 7 |
+| Sum its bytes: CPython (`sum` of each chunk) | 1.76 | — |
+| Sum its bytes: Lunitte run | 11.9 | 8 |
+| SHA-256: `openssl` | 0.41 | — |
+| SHA-256: Lunitte run | 0.53 | 8 |
+| `lunitte inspect` a PNG, every CRC checked | 0.10 | 10 |
+| `audit_pngs.lun` on it, data left in the file | 0.11 | 18 |
+
+
 
 * Most programs take under 10 ms in C: much of that is startup, so ratios
   between those figures are rough.

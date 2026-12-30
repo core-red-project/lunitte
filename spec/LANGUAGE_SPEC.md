@@ -81,9 +81,9 @@ The expression `inspect <resource> { ... }` produces a typed report and **must s
 | `inspect file using F` | a value of `F`, its `layout` fields and `meta`; `! FormatError, IoError` |
 | `inspect file { identity, structure using F, meta using F }` | a report with one layer per clause |
 
-A clause may be `identity`, `structure using F`, `meta using F`, `path` or `meta { size }`.
+A clause is `path`, `identity`, `structure using F`, `meta using F` or `meta { size }`; anything else is an error. Only `meta` may appear more than once, and no two of its keys may share a name. The resource is a `File`, as an archive entry is.
 
-* A report is an `InspectReport`, whose layers are `identity` (`Identity`), `structure` (`Structure`) and `meta` (`Metadata`). `report.identity.matches(F)` and `report.identity.sig` come from the first; `report.structure.ok` and `report.structure.err` (a `FormatError`) from the second. Asking for a layer no clause named stops the program.
+* A report is an `InspectReport`, whose layers are `path` (`Path`), `identity` (`Identity`), `structure` (`Structure`) and `meta` (`Metadata`). `report.path` is the file's; `report.identity.matches(F)` and `report.identity.sig` come from `identity`; `report.structure.ok` and `report.structure.err` (a `FormatError`) from `structure`. Asking for a layer no clause named stops the program.
 * `Metadata` is shown with `emit` or compared. Each key stands on its own: one that cannot be computed is `void`, and so is every key of a `format` the file is not.
 * `inspect file using F` yields a value only if every `meta` key can be computed; otherwise it fails with the `FormatError` of the first one.
 * `InspectReport` and `Metadata` are types like any other. `Format` cannot be written as a type, nor `Writer` except as `&mut Writer`.

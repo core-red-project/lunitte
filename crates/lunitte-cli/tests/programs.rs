@@ -2149,3 +2149,115 @@ fn check_compiles_what_nothing_calls() {
     assert_eq!(code, Some(2), "{err}");
     assert!(err.contains("a type this deep"), "{err}");
 }
+
+/// Calls all of the standard library. A method is called on a variable named
+/// after its class, so that the test below can tell which were.
+const ALL_OF_STD: &str = r#"
+use std::{Archive, Digest, Directory, File};
+
+format Byte { sig @0 { b"ab" } layout { a: u8 } meta { a: layout.a } }
+
+fn main(args: []Path) -> void ! IoError, BoundsError, ParseError
+    with cap::read(args[0]), cap::write(args[0]), cap::read(args[1]), cap::read(args[2])
+{
+    let mut file = try File::open(args[0], OpenMode::ReadWrite);
+    try file.write_all_at(0 as Offset, b"abcd");
+    try file.flush();
+    emit (file.path(), file.matches(Byte));
+    for chunk in try file.stream(3) { emit chunk; }
+
+    let binary = file.binary();
+    emit binary.len();
+    for chunk in try binary.stream(3) { emit chunk; }
+
+    let mut cursor = binary.cursor();
+    try cursor.seek(0 as Offset);
+    try cursor.skip(1 as Length);
+    try cursor.align(2 as Length);
+    emit (cursor.position(), cursor.remaining());
+    emit (try cursor.peek::<u8>(), try cursor.read::<u8>());
+
+    let mut digest = Digest::sha256();
+    digest.update(b"abc");
+    emit digest.finalize().encode(Encoding::Hex);
+
+    let directory = try Directory::open(args[1]);
+    for found in try directory.walk() { emit found.path(); }
+    try directory.close();
+
+    let archive = try Archive::open(args[2]);
+    for entry in archive.entries() { emit entry.path(); }
+    try archive.close();
+
+    let report = inspect file { path, identity, structure using Byte, meta using Byte };
+    emit (report.path, report.meta);
+    let identity = report.identity;
+    emit (identity.sig, identity.matches(Byte));
+    let structure = report.structure;
+    emit structure.ok;
+    emit "a".compare("b");
+    try file.close();
+    emit structure.err;
+}
+"#;
+
+#[test]
+fn every_member_of_the_standard_library_runs() {
+    // What `std.lun` declares is called above, so none can be left without code.
+    let std = include_str!("../../lunitte-typecheck/src/std.lun");
+    let tokens = lunitte_syntax::lex(std).unwrap_or_else(|e| panic!("{e}"));
+    let std = lunitte_syntax::parse(&tokens).unwrap_or_else(|e| panic!("{e}"));
+    for item in &std.items {
+        let lunitte_syntax::Item::Class(class) = item else {
+            continue;
+        };
+        let of = if class.name == "InspectReport" {
+            "report".to_owned()
+        } else {
+            class.name.to_lowercase()
+        };
+        for method in &class.methods {
+            let name = &method.name;
+            let called = if method.receiver.is_some() {
+                [format!("{of}.{name}("), format!("{of}.{name}::<")]
+            } else {
+                [format!("{}::{name}(", class.name), format!("{of}::{name}(")]
+            };
+            assert!(
+                called.iter().any(|call| ALL_OF_STD.contains(call.as_str())),
+                "{}::{name} is not called",
+                class.name
+            );
+        }
+        for field in &class.fields {
+            let read = format!("{of}.{}", field.name);
+            assert!(ALL_OF_STD.contains(&read), "{read} is not read");
+        }
+    }
+
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("std");
+    std::fs::create_dir_all(dir.join("folder")).unwrap_or_else(|e| panic!("{e}"));
+    std::fs::write(dir.join("p.lun"), ALL_OF_STD).unwrap_or_else(|e| panic!("{e}"));
+    std::fs::write(dir.join("folder/one"), "1").unwrap_or_else(|e| panic!("{e}"));
+    let zip = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/fixtures/hello.zip");
+    std::fs::copy(zip, dir.join("a.zip")).unwrap_or_else(|e| panic!("{e}"));
+    let args = ["data", "folder", "a.zip"];
+    let fresh = || std::fs::write(dir.join("data"), "xxxx").unwrap_or_else(|e| panic!("{e}"));
+
+    fresh();
+    let mut run = vec!["run", "p.lun"];
+    run.extend(args);
+    let ran = outcome(lunitte(&dir, &run).env("LUNITTE_GC_STRESS", "1"));
+    expected("std", &ran);
+    let built =
+        outcome(lunitte(&dir, &["build", "p.lun", "-o", "p"]).env("LUNITTE_RT", runtime_library()));
+    assert_eq!(built.2, Some(0), "{}{}", built.0, built.1);
+    fresh();
+    let native = outcome(
+        Command::new(dir.join("p"))
+            .current_dir(&dir)
+            .args(args)
+            .env("LUNITTE_GC_STRESS", "1"),
+    );
+    assert_eq!(native, ran);
+}

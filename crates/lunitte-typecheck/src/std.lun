@@ -81,6 +81,7 @@ class Structure {
 }
 
 class InspectReport {
+    pub let path: Path;
     pub let identity: Identity;
     pub let structure: Structure;
     pub let meta: Metadata;

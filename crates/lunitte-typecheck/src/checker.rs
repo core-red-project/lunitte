@@ -1489,11 +1489,7 @@ fn codecs(program: &Program) -> formats::Codecs {
             if !d.fields.is_empty() || !d.generics.is_empty() || d.is_abstract {
                 return None;
             }
-            let decoded = d.implements.iter().find_map(|i| match i {
-                TypeExpr::Generic { path, args } if path.join("::") == "Codec" => args.first(),
-                _ => None,
-            })?;
-            Some((d.name.clone(), formats::plain(decoded)?))
+            Some((d.name.clone(), formats::plain(d.decoded()?)?))
         })
         .collect()
 }

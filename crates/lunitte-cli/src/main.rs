@@ -886,15 +886,13 @@ fn lowers(program: &Program, facts: &Facts) -> Result<(), Problem> {
         program.items.iter().zip(&program.modules).any(
             |(item, module)| matches!(item, Item::Fn(f) if f.name == "main" && module.is_empty()),
         );
-    let lower = if main {
-        lunitte_ir::lower
+    // What `run` would, then what the tests do.
+    let root = if main {
+        lunitte_ir::lower(program, facts).map(drop)
     } else {
-        lunitte_ir::lower_codecs
+        Ok(())
     };
-    let tests = || lunitte_ir::lower_tests(program, facts).map(drop);
-    lower(program, facts)
-        .map(drop)
-        .and_then(|()| tests())
+    root.and_then(|()| lunitte_ir::lower_tests(program, facts).map(drop))
         // Last, so that what a root reaches is reported as `run` would.
         .and_then(|()| lunitte_ir::lower_all(program, facts))
         .map_err(|e| Problem {

@@ -149,12 +149,15 @@ impl<'p> Lower<'p> {
     /// `inspect file { identity, structure using F, meta using F }`.
     fn inspect_clauses(&mut self, target: &'p Expr, clauses: &'p [InspectClause]) -> Result<Val> {
         let file = self.value_of(target)?.regs[0];
-        let (mut identity, mut found) = (None, None);
+        let (mut path, mut identity, mut found) = (None, None, None);
         let (mut asked, mut meta, mut held) = (false, Vec::new(), Vec::new());
         let one = self.constant(1);
         // Each `format` is read once, however many clauses name it.
         let mut reports: Vec<(&str, u32, Val)> = Vec::new();
         for clause in clauses {
+            if clause.name == "path" {
+                path = Some(self.native(Native::Path, vec![file], &Ty::Str)?.regs);
+            }
             if clause.name == "identity" {
                 let name = self.native(Native::Identify, vec![file], &Ty::Str)?;
                 identity = Some(vec![name.regs[0], file]);
@@ -222,7 +225,7 @@ impl<'p> Lower<'p> {
         // Each layer is a word that says whether it was asked for, then it.
         let mut regs = Vec::new();
         let mut layers = Vec::new();
-        for ((name, ty), found) in report().into_iter().zip([identity, found, meta]) {
+        for ((name, ty), found) in report().into_iter().zip([path, identity, found, meta]) {
             let ty = Ty::Held(Box::new(ty));
             if let Some(found) = found {
                 regs.push(one);

@@ -10,8 +10,8 @@ use crate::reflect::Reflect;
 use crate::types::{DefKind, Sig, Type};
 use lunitte_core::PrimitiveType;
 use lunitte_syntax::ast::{
-    Annotation, BinaryOp, Block, Expr, FnDecl, MatchArm, Receiver, Stmt, TypeExpr, UnaryOp,
-    Visibility,
+    Annotation, BinaryOp, Block, Expr, FnDecl, InspectClause, MatchArm, Receiver, Stmt, TypeExpr,
+    UnaryOp, Visibility,
 };
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::rc::Rc;
@@ -733,7 +733,8 @@ impl<'c> Body<'c> {
                 self.construct(name.as_deref().unwrap_or(""), fields, expected)
             }
             Expr::Inspect { target, clauses } => {
-                self.expr(target, None);
+                self.expect(target, &Type::named("File"));
+                self.clauses(clauses);
                 for clause in clauses {
                     let Some(format) = &clause.using_format else {
                         continue;
@@ -978,6 +979,47 @@ impl<'c> Body<'c> {
             self.checker
                 .flows
                 .record(&from, self.generics.keys(), &to, arg, item);
+        }
+    }
+
+    /// Every clause of `inspect` does something, and says it once.
+    fn clauses(&mut self, clauses: &[InspectClause]) {
+        let mut layers = BTreeSet::new();
+        let mut keys = BTreeSet::new();
+        for clause in clauses {
+            let name = clause.name.as_str();
+            let format = clause.using_format.as_ref();
+            let known = match name {
+                "identity" | "path" => format.is_none() && clause.nested.is_empty(),
+                "structure" => format.is_some() && clause.nested.is_empty(),
+                "meta" => {
+                    (format.is_some() || !clause.nested.is_empty())
+                        && clause.nested.iter().all(|n| n == "size")
+                }
+                _ => false,
+            };
+            if !known {
+                self.report(format!(
+                    "`inspect` has no clause like `{name}` here: use `path`, `identity`, \
+                     `structure using F`, `meta using F` or `meta {{ size }}`"
+                ));
+                continue;
+            }
+            if name != "meta" {
+                if !layers.insert(name) {
+                    self.report(format!("`{name}` is asked for twice"));
+                }
+                continue;
+            }
+            let given = format
+                .and_then(|f| self.checker.table.formats.get(f))
+                .map(meta_keys)
+                .unwrap_or_default();
+            for key in clause.nested.iter().cloned().chain(given) {
+                if !keys.insert(key.clone()) {
+                    self.report(format!("two keys of `meta` are named `{key}`"));
+                }
+            }
         }
     }
 
@@ -2000,6 +2042,17 @@ fn holds_nothing_to_show(ty: &Type) -> bool {
         }
         Type::Tuple(items) | Type::Named(_, items) => items.iter().any(holds_nothing_to_show),
         _ => false,
+    }
+}
+
+/// The names a `format` puts in `meta`.
+fn meta_keys(record: &Type) -> Vec<String> {
+    let Type::Record(record) = record else {
+        return Vec::new();
+    };
+    match record.fields.iter().find(|(name, _)| name == "meta") {
+        Some((_, Type::Record(meta))) => meta.fields.iter().map(|f| f.0.clone()).collect(),
+        _ => Vec::new(),
     }
 }
 

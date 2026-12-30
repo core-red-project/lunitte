@@ -4,7 +4,7 @@ use crate::checker::TypeError;
 use crate::types::{Record, Type};
 use lunitte_core::PrimitiveType;
 use lunitte_syntax::ast::{BinaryOp, Expr, FieldSpec, FormatDecl, LayoutField, TypeExpr, UnaryOp};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 pub(crate) type Formats<'a> = BTreeMap<&'a str, &'a FormatDecl>;
@@ -85,7 +85,14 @@ pub(crate) fn check_format<'a>(
     for expr in &fmt_decl.require {
         check.expr(expr);
     }
-    for (_, expr) in &fmt_decl.meta {
+    let mut keys = BTreeSet::new();
+    for (key, expr) in &fmt_decl.meta {
+        if !keys.insert(key) {
+            check.errors.push(TypeError::Invalid {
+                context: fmt_decl.name.clone(),
+                message: format!("two keys of `meta` are named `{key}`"),
+            });
+        }
         check.expr(expr);
     }
 }

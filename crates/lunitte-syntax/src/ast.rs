@@ -83,6 +83,19 @@ pub struct ClassDecl {
     pub annotations: Vec<Annotation>,
 }
 
+impl ClassDecl {
+    /// `T` of the `implements Codec<T>` of a codec.
+    #[must_use]
+    pub fn decoded(&self) -> Option<&TypeExpr> {
+        self.implements.iter().find_map(|i| match i {
+            TypeExpr::Generic { path, args } if path.len() == 1 && path[0] == "Codec" => {
+                args.first()
+            }
+            _ => None,
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EnumDecl {
     pub name: String,

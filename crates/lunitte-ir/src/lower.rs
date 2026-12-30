@@ -88,8 +88,9 @@ fn structure() -> Ty {
     ])
 }
 /// The layers of `inspect file { .. }`.
-fn report() -> [(String, Ty); 3] {
+fn report() -> [(String, Ty); 4] {
     [
+        ("path".to_owned(), Ty::Str),
         ("identity".to_owned(), Ty::Identity),
         ("structure".to_owned(), structure()),
         ("meta".to_owned(), Ty::Metadata),
@@ -529,11 +530,7 @@ fn lower_with<'p>(
         .items
         .iter()
         .filter_map(|item| match item {
-            Item::Class(d) => d
-                .implements
-                .iter()
-                .any(|i| matches!(i, TypeExpr::Generic { path, .. } if path.join("::") == "Codec"))
-                .then_some(d.name.as_str()),
+            Item::Class(d) => d.decoded().map(|_| d.name.as_str()),
             _ => None,
         })
         .collect();
