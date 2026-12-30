@@ -1,0 +1,3 @@
+--- stderr
+02-has-no-field-a.lun:27:5: type error: in `f`: `format record` has no field `a`
+--- exit 2

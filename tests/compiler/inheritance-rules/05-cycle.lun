@@ -1,0 +1,3 @@
+open class A extends B {}
+
+open class B extends A {}

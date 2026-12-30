@@ -1,0 +1,6 @@
+Kept { report: { path: void, identity: void, structure: { ok: true, err: void }, meta: { n: 2, tenth: void, z: 2 } }, older: [{ n: 2, tenth: void, z: 2 }, { size: 3 }] }
+(true, false)
+true
+--- stderr
+reports.lun:24:5: runtime error: there is no `structure` here
+--- exit 2

@@ -1,0 +1,4 @@
+file: tests/formats/wav/corrupted/cut_short.wav (50 bytes)
+identity: format=Wave matched=true
+structure: ok=false
+structure_error: at `chunks.body.data`: 9 bytes at offset 44 do not fit in data of 50 bytes

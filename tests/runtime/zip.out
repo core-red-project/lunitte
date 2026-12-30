@@ -1,0 +1,6 @@
+("a.txt", 14, "ae162462ab2bc61af3925c67f1a9de0ffa820698b01a20512db6ef3cabc99fbb", "rhYkYqsrxhrzklxn8aneD/qCBpiwGiBRLbbvPKvJn7s=")
+(14, "hola")
+("dir/b.bin", 1024, "785b0751fc2c53dc14a4ce3d800e69ef9ce1009eb327ccf458afe09c242c26c9", "eFsHUfwsU9wUpM49gA5p75zhAJ6zJ8z0WK/gnCQsJsk=")
+--- stderr
+error: `main` failed with IoError::Corrupted
+--- exit 1

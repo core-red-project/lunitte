@@ -1,0 +1,2 @@
+@test(args: ["/etc/hosts"])
+fn t(args: []Path) {}

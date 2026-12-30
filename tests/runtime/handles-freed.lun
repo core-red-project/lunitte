@@ -1,0 +1,44 @@
+use std::{Archive, Digest};
+
+format Blob {
+    layout { size: u8, @lazy data: [size]u8 }
+}
+
+struct Kept { digest: Digest, cursor: Cursor, body: Binary }
+
+fn digest_of(data: []u8) -> Digest {
+    let mut digest = Digest::sha256();
+    digest.update(data);
+    return digest;
+}
+
+fn keep(path: Path) -> Kept ! IoError, FormatError, ParseError, BoundsError with cap::read(path) {
+    // The file is closed, and only its range and cursor are kept.
+    let file = try File::open(path, OpenMode::ReadOnly);
+    let blob = try inspect file using Blob;
+    let mut cursor = blob.data.cursor();
+    emit (try cursor.read::<u8>());
+    return Kept { digest: digest_of(try blob.data[0..2]), cursor: cursor, body: blob.data };
+}
+
+fn main(args: []Path) -> void ! IoError, FormatError, ParseError, BoundsError with cap::read(args[0]) {
+    let mut kept = try keep(args[0]);
+    let archive_of = try File::open(args[0], OpenMode::ReadOnly);
+    let mut sizes: []usize = [];
+    for i in 0..40 {
+        let file = try File::open(args[0], OpenMode::ReadOnly);
+        let blob = try inspect file using Blob;
+        let mut cursor = blob.data.cursor();
+        try cursor.skip(1 as Length);
+        for chunk in try blob.data.stream(3) { sizes.push(chunk.len()); }
+        let digest = digest_of(try blob.data[0..1]).finalize();
+        if i == 39 {
+            emit (try cursor.read::<u8>(), digest.encode(Encoding::Hex), sizes.len());
+        }
+        try file.close();
+    }
+    emit (try kept.cursor.read::<u8>(), kept.body.len(), (try kept.body[0..3]).len());
+    emit kept.digest.finalize().encode(Encoding::Hex);
+    emit archive_of.path();
+    try archive_of.close();
+}

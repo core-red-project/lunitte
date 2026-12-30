@@ -1,0 +1,4 @@
+file: tests/formats/mp4/malformed/64_bit_overflow.mp4 (36 bytes)
+identity: format=Mp4 matched=true
+structure: ok=false
+structure_error: at `boxes.body`: 18446744073709551599 bytes at offset 36 do not fit in data of 36 bytes

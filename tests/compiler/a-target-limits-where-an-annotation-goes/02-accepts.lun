@@ -1,0 +1,6 @@
+@target(struct, format, param)
+annotation c;
+
+@c struct S {}
+
+fn f(@c x: u8) {}

@@ -1,0 +1,4 @@
+annotation n(v: i8);
+
+@n(-128)
+struct S {}

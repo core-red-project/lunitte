@@ -1,0 +1,7 @@
+interface I {
+    fn x(&self, p: Path) -> void;
+}
+
+class A implements I {
+    fn x(&self, p: Path) -> void with cap::read(p) {}
+}

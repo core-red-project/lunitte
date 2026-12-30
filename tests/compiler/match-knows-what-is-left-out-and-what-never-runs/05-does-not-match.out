@@ -1,0 +1,3 @@
+--- stderr
+05-does-not-match.lun:2:5: type error: in `f`: pattern does not match `u8?`
+--- exit 2

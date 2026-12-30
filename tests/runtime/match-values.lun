@@ -1,0 +1,33 @@
+enum Shape { Dot, Line(u32), Box(u32, u32) }
+struct P { x: u8 }
+class C { let v: u8; }
+fn area(s: Shape) -> u32 {
+    return match s {
+        Dot -> 0,
+        Line(n) if n > 10 -> 10,
+        Line(n) -> n,
+        Box(w, h) if w == h -> w * w,
+        Box(w, h) -> w * h,
+    };
+}
+fn pick(o: u8?) -> u8 {
+    let v = match o { Some(x) if x > 3 -> x, Some(_) -> 1, None -> return 99, };
+    return v + 1;
+}
+fn main() {
+    for s in [Shape::Dot, Shape::Line(4), Shape::Line(40), Shape::Box(3, 3), Shape::Box(2, 5)] { emit area(s); }
+    emit pick(Some(7)); emit pick(Some(2)); emit pick(None);
+    let name = match 2 { 1 -> "one", 2 -> "two", _ -> "many", };
+    emit name;
+    let p = match true { true -> P { x: 1 }, false -> P { x: 2 }, };
+    emit p;
+    let c: u8? = match p.x { 1 -> Some(5), _ -> None, };
+    emit c;
+    let l = match p.x { 1 -> [1, 2, 3], _ -> [], };
+    emit l;
+    emit match match 1 { 1 -> 2, _ -> 3, } { 2 -> "nested", _ -> "no", };
+    let wide = match c { Some(n) -> n as u128 * 100, None -> 0, };
+    emit wide;
+    let mut i = 0;
+    while i < 3 { match i { n if n == 1 -> emit "one", _ -> emit i, } i = i + 1; }
+}

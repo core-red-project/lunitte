@@ -1,0 +1,3 @@
+fn f(view: ByteView) -> u64 {
+    return view.len() as u64;
+}

@@ -1,0 +1,25 @@
+
+use std::File;
+
+format Sized { layout { n: u8, d: [n]u8 } meta { n: layout.n, tenth: layout.d[9] } }
+format Other { layout { z: u8 } meta { z: layout.z } }
+
+struct Kept { report: InspectReport, older: []Metadata }
+
+fn id<T>(x: T) -> T { return x; }
+
+fn look(path: Path) -> InspectReport ! IoError with cap::read(path) {
+    let file = try File::open(path, OpenMode::ReadOnly);
+    defer file.close();
+    return inspect file { structure using Sized, meta using Sized, meta using Other };
+}
+
+fn main(args: []Path) -> void ! IoError with cap::read(args[0]) {
+    let report = try look(args[0]);
+    let file = try File::open(args[0], OpenMode::ReadOnly);
+    let sized = inspect file { meta { size } };
+    emit Kept { report: report, older: [report.meta, sized.meta] };
+    emit (id(report.meta) == report.meta, report.meta == sized.meta);
+    emit [report, id(try look(args[0]))][1].structure.ok;
+    emit sized.structure;
+}

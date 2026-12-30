@@ -90,19 +90,12 @@ impl<'a> Lexer<'a> {
             }
 
             if b.is_ascii_digit() {
-                let value = self.lex_int(start)?;
-                let kind = if self.peek() == Some(b'.')
-                    && self.peek_at(1).is_some_and(|c| c.is_ascii_digit())
-                {
-                    self.pos += 1;
-                    while self.peek().is_some_and(|c| c.is_ascii_digit()) {
-                        self.pos += 1;
-                    }
-                    TokenKind::Float(
-                        String::from_utf8_lossy(&self.src[start..self.pos]).into_owned(),
-                    )
+                let kind = if let Some(length) = self.float_length() {
+                    self.pos += length;
+                    let text = String::from_utf8_lossy(&self.src[start..self.pos]);
+                    TokenKind::Float(text.replace('_', ""))
                 } else {
-                    TokenKind::Int(value)
+                    TokenKind::Int(self.lex_int(start)?)
                 };
                 tokens.push(Token {
                     kind,
@@ -170,6 +163,32 @@ impl<'a> Lexer<'a> {
     }
 
     /// Decimal, `0x`, `0o` and `0b`, with `_` between digits.
+    /// How long the float starting here is: decimal digits followed by a
+    /// fraction, an exponent or both. `None` for an integer.
+    fn float_length(&self) -> Option<usize> {
+        let digit = |at: usize| self.peek_at(at).is_some_and(|c| c.is_ascii_digit());
+        let digits = |mut at: usize| {
+            while digit(at) || self.peek_at(at) == Some(b'_') {
+                at += 1;
+            }
+            at
+        };
+        let mut at = digits(0);
+        let mut float = false;
+        if self.peek_at(at) == Some(b'.') && digit(at + 1) {
+            at = digits(at + 1);
+            float = true;
+        }
+        if matches!(self.peek_at(at), Some(b'e' | b'E')) {
+            let sign = usize::from(matches!(self.peek_at(at + 1), Some(b'+' | b'-')));
+            if digit(at + 1 + sign) {
+                at = digits(at + 1 + sign);
+                float = true;
+            }
+        }
+        float.then_some(at)
+    }
+
     fn lex_int(&mut self, start: usize) -> Result<u64, LexError> {
         let radix = match (self.peek(), self.peek_at(1)) {
             (Some(b'0'), Some(b'x' | b'X')) => 16,

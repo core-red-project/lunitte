@@ -1,0 +1,4 @@
+file: tests/formats/png/corrupted/header_crc.png (71 bytes)
+identity: format=Png matched=true
+structure: ok=false
+structure_error: at `ihdr.crc`: CRC32 does not match: the file says 0x57dd52f8, its bytes give 0xb81f39c6

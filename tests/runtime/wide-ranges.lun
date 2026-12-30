@@ -1,0 +1,5 @@
+fn main() {
+    let a: u128 = 18446744073709551615; for i in a..a+3 { emit i; } let b: i128 = -2; for i in b..=1 { if i == 0 { continue; } emit i; }
+    let m: i128 = 1701411834604692317; for i in m*1000000000000000000..=m*1000000000000000000+1 { emit i; }
+    for i in 3..6 { emit i; } let top: u8 = 254; for i in top..=255 { emit i; }
+}

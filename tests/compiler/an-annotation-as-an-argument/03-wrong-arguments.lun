@@ -1,0 +1,8 @@
+annotation r(min: u8 = 0);
+
+annotation f(x: r, all: []r = []);
+
+annotation o();
+
+@f(@o())
+struct S {}

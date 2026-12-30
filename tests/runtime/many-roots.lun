@@ -1,0 +1,10 @@
+class N { pub let v: u64; }
+fn down(d: u64) -> u64 {
+    let a = N { v: d };
+    let b = N { v: 1 };
+    let c = N { v: 2 };
+    if d == 0 { return a.v; }
+    let below = down(d - 1);
+    return below + a.v + b.v + c.v;
+}
+fn main() { emit down(2000); }

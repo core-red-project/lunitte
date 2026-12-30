@@ -1,0 +1,3 @@
+--- stderr
+missing-layer.lun:10:5: runtime error: there is no `structure` here
+--- exit 2

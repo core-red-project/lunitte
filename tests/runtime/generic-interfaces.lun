@@ -1,0 +1,7 @@
+interface Show<T> { fn show(&self) -> T; }
+struct S {}
+impl Show<u8> for S { fn show(&self) -> u8 { return 4; } }
+fn a<T>(x: Show<T>) -> T { return x.show(); }
+fn b<T, X: Show<T>>(x: X) -> T { return x.show(); }
+class C implements Show<str> { pub fn show(&self) -> str { return "c"; } }
+fn main() { emit a(S {}) + 1; emit b(S {}) + 2; emit a(C {}); emit b(C {}); }

@@ -1,0 +1,4 @@
+file: tests/formats/elf/corrupted/section_offset.elf (196 bytes)
+identity: format=Elf64 matched=true
+structure: ok=false
+structure_error: at `sections.sh_name`: 4 bytes at offset 1099511627776 do not fit in data of 196 bytes

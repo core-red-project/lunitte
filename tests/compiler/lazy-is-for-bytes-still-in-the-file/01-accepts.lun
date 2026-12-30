@@ -1,0 +1,9 @@
+format F {
+    layout {
+        n: u8,
+        @lazy data: [n]u8
+    }
+    meta {
+        d: layout.data
+    }
+}

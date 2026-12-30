@@ -1,0 +1,6 @@
+format F {
+    layout {
+        a: u8,
+        b: value(a, a)
+    }
+}

@@ -1,0 +1,4 @@
+file: tests/formats/mp4/valid/64_bit_size.mp4 (42 bytes)
+identity: format=Mp4 matched=true
+structure: ok=true
+meta.boxes: 2

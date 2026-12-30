@@ -1,0 +1,9 @@
+interface N {}
+
+struct B<T: N> {
+    v: T
+}
+
+fn f() {
+    let b = B { v: 1 };
+}

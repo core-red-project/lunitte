@@ -1,0 +1,11 @@
+format P {
+    layout {
+        w: u32be,
+        tag: [4]u8
+    }
+}
+
+fn f(file: File) -> u32 ! FormatError, IoError {
+    let v = try inspect file using P;
+    return v.w;
+}

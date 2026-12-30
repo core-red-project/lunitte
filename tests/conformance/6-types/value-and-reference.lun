@@ -1,0 +1,17 @@
+// §6: a `struct` is a value, a `class` a reference.
+struct S {
+    n: u64
+}
+class K {
+    pub let mut n: u64;
+}
+fn main() {
+    let mut a = S { n: 1 };
+    let b = a;
+    a.n = 2;
+    emit (a.n, b.n);
+    let mut c = K { n: 1 };
+    let d = c;
+    c.n = 2;
+    emit (c.n, d.n);
+}

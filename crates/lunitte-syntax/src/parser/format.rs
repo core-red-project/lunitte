@@ -169,7 +169,7 @@ impl Parser<'_> {
             if open {
                 self.advance();
             }
-            let name = self.expect_ident_or_contextual()?;
+            let name = self.expect_ident()?;
             let offset = if self.eat(&TokenKind::At) {
                 Some(self.parse_expr()?)
             } else {
@@ -229,7 +229,7 @@ impl Parser<'_> {
         self.expect(&TokenKind::LBrace, "`{`")?;
         let mut fields = Vec::new();
         while !self.eat(&TokenKind::RBrace) {
-            let name = self.expect_ident_or_contextual()?;
+            let name = self.expect_ident()?;
             self.expect(&TokenKind::Colon, "`:`")?;
             let ty = self.expect_ident()?;
             let width = ty

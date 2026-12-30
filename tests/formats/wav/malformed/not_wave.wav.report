@@ -1,0 +1,4 @@
+file: tests/formats/wav/malformed/not_wave.wav (54 bytes)
+identity: format=Wave matched=true
+structure: ok=false
+structure_error: at `kind`: expected b"WAVE", found b"AVI "

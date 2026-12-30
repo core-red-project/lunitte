@@ -1,0 +1,8 @@
+fn pick<T>(a: T, b: T) -> T {
+    return b;
+}
+
+fn f(x: u8) -> u8 {
+    let a = [1, x];
+    return pick(1, x) + pick(x, 1) + a[0];
+}

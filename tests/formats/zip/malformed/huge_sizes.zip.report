@@ -1,0 +1,4 @@
+file: tests/formats/zip/malformed/huge_sizes.zip (213 bytes)
+identity: format=Zip matched=true
+structure: ok=false
+structure_error: at `directory.local.payload`: 2147483632 bytes at offset 35 do not fit in data of 213 bytes

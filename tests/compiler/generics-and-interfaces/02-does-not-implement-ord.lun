@@ -1,0 +1,12 @@
+struct S {}
+
+fn max<T: Ord>(a: T, b: T) -> T {
+    if a > b {
+        return a;
+    }
+    return b;
+}
+
+fn f(s: S) -> S {
+    return max(s, s);
+}

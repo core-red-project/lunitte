@@ -1,0 +1,11 @@
+// §4.1: asking for a layer that no clause named stops the program.
+format T {
+    sig @0 { b"AB" } layout {
+        magic: [2]u8
+    }
+}
+fn main(args: []Path) -> void ! IoError with cap::read(args[0]) {
+    let file = try File::open(args[0], OpenMode::ReadOnly);
+    let r = inspect file { identity };
+    emit r.structure.ok;
+}

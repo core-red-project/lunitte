@@ -1,0 +1,3 @@
+--- stderr
+03-does-not-implement.lun:8:5: type error: in `f`: `bool` does not implement `N`
+--- exit 2

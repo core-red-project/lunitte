@@ -1,0 +1,5 @@
+abstract class A {}
+
+fn f() -> void {
+    let a = A {};
+}

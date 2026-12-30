@@ -1,0 +1,2 @@
+# The corpus is bytes: no line ending is ever converted.
+tests/formats/** -text

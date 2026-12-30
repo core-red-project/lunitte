@@ -1,0 +1,7 @@
+fn f(x: i64?) {
+    emit x == None;
+    emit None == x;
+    emit [1] == [];
+    let a: []u8 = [];
+    emit a;
+}

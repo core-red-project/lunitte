@@ -1,0 +1,3 @@
+--- stderr
+01-capability-target.lun:2:5: type error: in `f`: `p` is a capability target and cannot be rebound
+--- exit 2

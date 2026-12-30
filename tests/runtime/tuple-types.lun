@@ -1,0 +1,16 @@
+struct Pair { both: (u32, str), rest: ([]u8)? }
+fn swap<A, B>(p: (A, B)) -> (B, A) {
+    match p { (a, b) -> return (b, a), }
+}
+fn first(all: [](u32, str)) -> ((u32, str))? {
+    for x in all { return Some(x); }
+    return None;
+}
+fn main() {
+    let p = Pair { both: (1, "one"), rest: None };
+    emit p;
+    emit swap(p.both);
+    emit (first([(2, "two")]), first([]));
+    let some: ([]u8)? = Some([1, 2]);
+    emit some;
+}

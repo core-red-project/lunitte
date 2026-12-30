@@ -1,0 +1,19 @@
+struct W<T> {
+    v: T
+}
+
+fn f<T>(x: T, n: u8) {
+    if n > 0 {
+        f(x, n - 1);
+    }
+    f(W { v: 1 }, 0);
+}
+
+fn s<A, B>(a: A, b: B) {
+    s(b, a);
+}
+
+struct L<T> {
+    head: T,
+    tail: []L<T>
+}

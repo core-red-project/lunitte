@@ -1,0 +1,4 @@
+file: tests/formats/wav/malformed/short_fmt.wav (42 bytes)
+identity: format=Wave matched=true
+structure: ok=false
+structure_error: at `chunks.body.extension`: a value is negative, too large or not of its type

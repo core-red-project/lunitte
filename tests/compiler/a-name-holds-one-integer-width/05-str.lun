@@ -1,0 +1,5 @@
+fn g() {
+    for i in 0..1 {
+        let s: str = i;
+    }
+}

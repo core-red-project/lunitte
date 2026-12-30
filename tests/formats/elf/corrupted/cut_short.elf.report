@@ -1,0 +1,4 @@
+file: tests/formats/elf/corrupted/cut_short.elf (100 bytes)
+identity: format=Elf64 matched=true
+structure: ok=false
+structure_error: at `sections.sh_size`: 8 bytes at offset 96 do not fit in data of 100 bytes

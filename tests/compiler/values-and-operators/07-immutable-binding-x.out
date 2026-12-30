@@ -1,0 +1,3 @@
+--- stderr
+07-immutable-binding-x.lun:3:5: type error: cannot mutate immutable binding `x`
+--- exit 2

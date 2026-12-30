@@ -148,7 +148,15 @@ fn ends_value(kind: &TokenKind) -> bool {
             | T::Float(_)
             | T::Str(_)
             | T::Bytes(_)
-            | T::Keyword(Keyword::True | Keyword::False)
+            | T::Keyword(
+                Keyword::True
+                    | Keyword::False
+                    // Names outside `format`.
+                    | Keyword::Chunk
+                    | Keyword::Layout
+                    | Keyword::Meta
+                    | Keyword::Sig
+            )
             | T::RParen
             | T::RBracket
             | T::Question
@@ -247,6 +255,12 @@ mod tests {
             expected,
             "not stable"
         );
+    }
+
+    #[test]
+    fn a_contextual_word_is_an_operand() {
+        let source = "let a = chunk + layout - meta * sig;\n";
+        check(source, source);
     }
 
     #[test]

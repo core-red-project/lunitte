@@ -1,0 +1,10 @@
+@target(field, variant)
+annotation c;
+
+struct S {
+    @c a: u8
+}
+
+enum E {
+    @c A
+}

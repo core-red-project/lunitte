@@ -1,0 +1,21 @@
+interface Show { fn show(&self) -> str; }
+enum E { A, B(u32) }
+impl Show for E { fn show(&self) -> str { match self { A -> return "a", B(n) -> return "b", } } }
+fn f(s: &Show) -> str { return s.show(); }
+interface Id { fn id<T>(&self, x: T) -> T; }
+class P implements Id { pub fn id<T>(&self, x: T) -> T { return x; } }
+struct Q { n: u32 }
+impl Id for Q { fn id<T>(&self, x: T) -> T { emit self.n; return x; } }
+fn g(s: &Id) { emit s.id(2); emit s.id("x"); }
+open class A { pub open fn name(&self) -> str { return "A"; } pub open fn v(&self) -> u32 ! Oops { return 1; } }
+open class B extends A { @override pub open fn name(&self) -> str { emit super.name(); return "B"; } @override pub open fn v(&self) -> u32 { return 2; } }
+class C extends B { @override pub fn name(&self) -> str { emit super.name(); return "C"; } @override pub fn v(&self) -> u32 { return 3; } }
+enum Oops { X }
+fn va(a: &A) -> u32 ! Oops { return try a.v(); }
+fn vb(b: &B) -> u32 { return b.v(); }
+fn main() -> void ! Oops {
+    let e = E::B(2); emit f(&e); let all: []Show = [e, E::A]; emit all; for s in all { emit s.show(); }
+    let p = P {}; g(&p); let q = Q { n: 7 }; g(&q);
+    let c = C {}; emit c.name(); let b = B {}; emit b.name();
+    emit try va(&c); emit try va(&b); emit vb(&c); emit vb(&b); let a = A {}; emit try va(&a);
+}

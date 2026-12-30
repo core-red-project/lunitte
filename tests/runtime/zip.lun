@@ -1,0 +1,34 @@
+use std::{Archive, Digest};
+
+fn main(args: []Path) -> void ! IoError, BoundsError with cap::read(args[0]) {
+    let archive = try Archive::open(args[0]);
+    defer archive.close();
+    let all = archive.entries();
+    for i in 0..2 {
+        for entry in all {
+            let mut size: usize = 0;
+            let mut hasher = Digest::sha256();
+            for chunk in try entry.stream(100) {
+                size = size + chunk.len();
+                hasher.update(chunk);
+            }
+            let digest = hasher.finalize();
+            emit (entry.path(), size, digest.encode(Encoding::Hex), digest.encode(Encoding::Base64));
+            if i == 0 && size == 14 {
+                let part = try entry.binary()[0..4];
+                emit (entry.binary().len(), part.encode(Encoding::Utf8));
+            }
+            if size == 1024 && i == 1 {
+                for c in try all[0].stream(64) { emit c.len(); }
+                break;
+            }
+        }
+    }
+    match File::open(args[0], OpenMode::ReadOnly) {
+        Ok(f) -> { emit f.path(); try f.close(); },
+        Err(e) -> emit e,
+    }
+    for entry in all {
+        for chunk in try entry.stream(8) { emit chunk.len(); }
+    }
+}

@@ -1,0 +1,9 @@
+interface K {
+    fn d(&self, o: Self) {}
+}
+
+open class A implements K {}
+
+class B extends A {
+    pub fn d(&self, o: B) {}
+}

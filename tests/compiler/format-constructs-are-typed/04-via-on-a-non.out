@@ -1,0 +1,3 @@
+--- stderr
+04-via-on-a-non.lun:1:1: type error: `via on a non-`[n]u8`` is not supported
+--- exit 2

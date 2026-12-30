@@ -1,0 +1,6 @@
+// §6: arithmetic overflow is a trap.
+fn main() {
+    emit 1;
+    let a: u32 = 4294967295;
+    emit a + 1;
+}

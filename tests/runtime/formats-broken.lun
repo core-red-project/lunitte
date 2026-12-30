@@ -1,0 +1,73 @@
+use std::File;
+format Pair { layout { a: u16be, b: u8, } }
+// PNG: signature, IHDR, then chunks up to and including IEND. Every CRC is verified.
+format Png {
+    mime: "image/png",
+    ext:  ["png"],
+
+    sig @0 { b"\x89PNG\r\n\x1a\n" }
+
+    layout @8 {
+        ihdr: chunk b"IHDR" {
+            data: struct {
+                width:       u32be,
+                height:      u32be,
+                bit_depth:   u8,
+                color_type:  u8,
+                compression: u8,
+                filter:      u8,
+                interlace:   u8,
+            },
+            crc: u32be verify CRC32 { covers: kind..data },
+        },
+
+        chunks: repeat chunk as current {
+            @lazy data: [len]u8,
+            crc: u32be verify CRC32 { covers: kind..data },
+        } until current.kind == b"IEND",
+    }
+
+    meta {
+        width:     layout.ihdr.data.width,
+        height:    layout.ihdr.data.height,
+        bit_depth: layout.ihdr.data.bit_depth,
+    }
+}
+
+struct Header { magic: []u8, version: u16 }
+fn head(file: &File) -> Header ! ParseError, BoundsError {
+    let mut c = file.binary().cursor();
+    let magic = try c.read::<[4]u8>();
+    let version = try c.read::<u16be>();
+    emit (c.position(), c.remaining());
+    try c.seek(0 as Offset);
+    emit try c.peek::<u8>();
+    try c.skip(2 as Length);
+    try c.align(8 as Length);
+    emit c.position();
+    let count = try c.read::<u8>();
+    emit try c.read::<[count]u8>();
+    let pair = try c.read::<Pair>();
+    emit (pair.a, pair.b);
+    emit pair;
+    match c.read::<[9000]u32le>() { Ok(v) -> emit v, Err(e) -> emit e, }
+    match c.seek(100000 as Offset) { Ok(_) -> emit 1, Err(e) -> emit e, }
+    return Header { magic: magic, version: version };
+}
+fn main(args: []Path) -> void ! IoError, ParseError, BoundsError with cap::read(args[0]) {
+    let file = try File::open(args[0], OpenMode::ReadOnly);
+    defer file.close();
+    emit try head(&file);
+    emit file.matches(Png);
+    match inspect file using Png {
+        Ok(png) -> {
+            emit png.ihdr.data.width + png.meta.height;
+            emit png.ihdr.kind;
+            emit png.ihdr.data;
+            emit png.chunks.len();
+            for chunk in png.chunks { emit chunk.kind; }
+        },
+        Err(FormatError::Integrity) -> emit "bad checksum",
+        Err(e) -> emit e,
+    }
+}

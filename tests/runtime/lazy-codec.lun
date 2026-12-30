@@ -1,0 +1,18 @@
+format Inner { layout { @lazy data: [2]u8 } }
+
+class Peeks implements Codec<u64> {
+    pub fn decode(&self, input: &mut Cursor) -> u64 ! ParseError {
+        match input.read::<Inner>() {
+            Ok(inner) -> { return inner.data.len() as u64; },
+            Err(e) -> { return 0; },
+        }
+    }
+    pub fn encode(&self, value: u64, out: &mut Writer) -> void ! IoError {}
+}
+
+format Outer { layout { n: [2]u8 via Peeks } }
+
+fn main(args: []Path) -> void ! IoError, FormatError with cap::read(args[0]) {
+    let file = try File::open(args[0], OpenMode::ReadOnly);
+    emit (try inspect file using Outer).n;
+}

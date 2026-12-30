@@ -1,0 +1,11 @@
+// §7.1: `on`, `members` and `of`; defaults and named arguments.
+annotation column(title: str, width: u32 = 8);
+struct Size {
+    @column("Width") width: u32,
+    @column("Height", width: 10) height: u32,
+}
+fn main() {
+    emit column::on(Size, "width");
+    emit column::members(Size);
+    emit column::on(Size);
+}

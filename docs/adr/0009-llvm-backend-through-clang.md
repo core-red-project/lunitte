@@ -47,5 +47,5 @@ as it was built are in [BENCHMARKS.md](../BENCHMARKS.md)):
   instruction, so a new one does not compile until both have it.
 - The tests build every program both ways and need `clang`.
 - `lunitte test --native` stays on Cranelift.
-- Not measured: the time to compile a large program, and `--release` on Linux
-  or x86_64.
+- Tried on macOS arm64 (`clang` 21) and Linux arm64 (`clang` 19). Not tried:
+  x86_64. Not measured: the time to compile a large program.

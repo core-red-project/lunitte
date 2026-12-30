@@ -1,0 +1,4 @@
+file: tests/formats/png/corrupted/pixel_bit.png (71 bytes)
+identity: format=Png matched=true
+structure: ok=false
+structure_error: at `chunks.crc`: CRC32 does not match: the file says 0xf158c482, its bytes give 0x1e9aafbc

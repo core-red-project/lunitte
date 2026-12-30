@@ -1,0 +1,4 @@
+file: tests/formats/zip/corrupted/cut_short.zip (201 bytes)
+identity: format=Zip matched=true
+structure: ok=false
+structure_error: at `eocd.count`: 2 bytes at offset 201 do not fit in data of 201 bytes

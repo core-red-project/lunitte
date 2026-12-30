@@ -1,0 +1,6 @@
+// §6.3: shifting by the width is a trap.
+fn main() {
+    let a: u8 = 1;
+    let n: u8 = 8;
+    emit a << n;
+}

@@ -1,0 +1,6 @@
+annotation since(v: str);
+
+@since("1")
+struct S {}
+
+@test fn t() -> void {}

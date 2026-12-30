@@ -1,0 +1,11 @@
+// §3.2: a `defer` that is the whole arm runs on leaving the arm.
+fn say(v: str) {
+    emit v;
+}
+fn main() {
+    match 1 {
+        1 -> defer say("arm"),
+        _ -> {},
+    }
+    emit "after";
+}

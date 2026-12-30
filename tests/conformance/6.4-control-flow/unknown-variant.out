@@ -1,0 +1,4 @@
+--- stderr
+unknown-variant.lun:7:5: type error: in `f`: `E` has no variant `C`
+unknown-variant.lun:7:5: type error: in `f`: `match` on `E` does not cover every case
+--- exit 2

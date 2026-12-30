@@ -1,0 +1,31 @@
+annotation range(min: i64, max: i64 = 100, big: u128 = 5);
+annotation field(limit: range = @range(0), all: []range = [], bytes: []u8 = [], old: type = Old);
+struct Old {}
+@inherited
+annotation table(name: str);
+annotation own(name: str);
+
+@field(limit: @range(min: -5), all: [@range(1, 2), @range(3)], bytes: [1, 255])
+struct S { a: u8 }
+@field()
+struct D {}
+
+@table("users") @own("base")
+open class Base {}
+open class Mid extends Base {}
+@table("admins")
+class Top extends Mid {}
+
+struct Seen { table: str, own: str }
+fn title(b: Base) -> Seen {
+    let t = match table::of(b) { Some(t) -> t.name, None -> "-", };
+    let o = match own::of(b) { Some(o) -> o.name, None -> "-", };
+    return Seen { table: t, own: o };
+}
+
+fn main() {
+    emit field::on(S);
+    emit field::on(D);
+    emit title(Base {}); emit title(Mid {}); emit title(Top {});
+    emit table::on(Mid); emit own::on(Mid);
+}

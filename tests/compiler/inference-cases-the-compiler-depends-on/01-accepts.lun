@@ -1,0 +1,12 @@
+struct P<T> {
+    a: T
+}
+
+fn id<T>(p: P<T>) -> P<T> {
+    return p;
+}
+
+fn f() {
+    let x = id(P { a: 1 });
+    emit x.a;
+}

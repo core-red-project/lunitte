@@ -1,0 +1,3 @@
+--- stderr
+03-cap-write-p.lun:2:5: type error: function `f` missing capability `cap::write(p)`
+--- exit 2

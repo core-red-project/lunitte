@@ -1,0 +1,12 @@
+// §6.4: a capitalized name that is no variant is an error.
+enum E {
+    A,
+    B
+}
+fn f(e: E) -> u8 {
+    match e {
+        A -> return 0,
+        C -> return 1,
+    }
+}
+fn main() {}

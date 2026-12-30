@@ -1,0 +1,28 @@
+format P {
+    layout {
+        x: u8
+    }
+}
+format F {
+    layout {
+        flags: bits { a: u1, b: u7 },
+        body: match flags.a {
+            0 -> struct {
+                n: u8,
+                a: u8
+            },
+            _ -> struct {
+                n: u8
+            }
+        },
+        sub: [1]u8 via P,
+        raw: [2]u8 via Deflate,
+        name: [3]utf8,
+        big: u128le,
+    }
+}
+
+fn f(file: File) -> void ! FormatError, IoError {
+    let v = try inspect file using F;
+    emit v.body.a;
+}

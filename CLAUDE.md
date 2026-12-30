@@ -16,9 +16,11 @@ Cargo workspace (`edition = "2024"`, `rust-version = "1.93"`, `unsafe_code = "fo
 - `crates/lunitte-ir`: Typed IR with monomorphization, flat heap with a copying collector, the VM of `run` and the file operations both ways of running share.
 - `crates/lunitte-native`: The backends of `lunitte build` (Cranelift, and LLVM IR text for `--release`): the whole IR becomes machine code. A new instruction goes in both.
 - `crates/lunitte-rt`: Static library a built program links against. The only crate that may write `unsafe(no_mangle)`, and nothing else unsafe (a test checks it).
-- `crates/lunitte-cli`: Command-line interface (`lunitte lex`, `lunitte parse`, `lunitte check`, `lunitte run`, `lunitte test`, `lunitte build`, `lunitte inspect`, `lunitte fmt`, `lunitte lsp`, `lunitte fetch`, `lunitte update`, `lunitte --version`). `tests/expected/` holds what its programs must print (`LUNITTE_BLESS=1` rewrites it).
+- `crates/lunitte-cli`: Command-line interface (`lunitte lex`, `lunitte parse`, `lunitte check`, `lunitte run`, `lunitte test`, `lunitte build`, `lunitte inspect`, `lunitte fmt`, `lunitte lsp`, `lunitte fetch`, `lunitte update`, `lunitte --version`). Its tests also run the cases of `tests/`.
 - `wasm/`: JavaScript host of the `wasm32-wasip1` build, and its test.
 - `bench/`, `scripts/`: PGO training program, Python-twin benchmarks, release build.
+- `tests/`: Cases as data, with what `lunitte` must say of each ([how](tests/README.md); `LUNITTE_BLESS=1` rewrites it).
+- `fuzz/`: libFuzzer targets, apart from the workspace.
 - `examples/`: Programs that must pass `lunitte check`; `audit`, `audit_pngs`, `list_zip`, `patch_header` and `tour` also run.
 - `formats/`: Bundled `.lun` format declarations (PNG, ZIP, ELF64).
 - `spec/`: Language, binary model, and runtime specifications.
@@ -30,6 +32,7 @@ Cargo workspace (`edition = "2024"`, `rust-version = "1.93"`, `unsafe_code = "fo
 - `just test`: Run workspace tests. They need `clang`; `LUNITTE_NO_CLANG=1` leaves `--release` out.
 - `just format`: Format all Rust code.
 - `just wasm`: build for WebAssembly and test the JavaScript host (needs Node).
+- `just fuzz source|formats [seconds]`: coverage-guided fuzzing.
 - `just release` / `just bench`: profile-guided build; compare it with CPython.
 - `just dev`: Lex `examples/tour.lun` via `lunitte-cli`.
 
@@ -38,7 +41,9 @@ Cargo workspace (`edition = "2024"`, `rust-version = "1.93"`, `unsafe_code = "fo
 | What | Where |
 |---|---|
 | A crate | `crates/lunitte-<name>` |
-| Crate tests | `crates/<crate>/tests` |
+| Tests of one crate's interface | `crates/<crate>/tests` |
+| A language case | `tests/{compiler,runtime,security,conformance,regression}` |
+| A file a format is judged against | `tests/formats/<format>/`, through `scripts/corpus.py` |
 | A bundled format | `formats/<name>.lun` |
 | The WASM host | `wasm/` |
 | An example program | `examples/<name>.lun` |
@@ -49,6 +54,7 @@ Cargo workspace (`edition = "2024"`, `rust-version = "1.93"`, `unsafe_code = "fo
 
 - Write `unsafe`, or call the filesystem or network from a core crate.
 - Change behaviour of `run` without `build` doing the same.
+- Fix a fault without leaving a case in `tests/regression/`.
 
 ## Architectural Rules
 

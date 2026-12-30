@@ -1,0 +1,4 @@
+file: tests/formats/zip/valid/two_entries.zip (213 bytes)
+identity: format=Zip matched=true
+structure: ok=true
+meta.entries: 2

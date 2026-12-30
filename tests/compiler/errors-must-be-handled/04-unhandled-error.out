@@ -1,0 +1,3 @@
+--- stderr
+04-unhandled-error.lun:10:5: type error: in `f`: unhandled error from `u8 ! E`
+--- exit 2

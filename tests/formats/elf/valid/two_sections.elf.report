@@ -1,0 +1,6 @@
+file: tests/formats/elf/valid/two_sections.elf (196 bytes)
+identity: format=Elf64 matched=true
+structure: ok=true
+meta.entry: 4194304
+meta.machine: 62
+meta.sections: 2

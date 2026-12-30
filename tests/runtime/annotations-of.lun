@@ -1,0 +1,35 @@
+annotation title(text: str);
+annotation versioned(previous: type, all: []type = []);
+
+struct HeaderV1 { a: u8 }
+@title("header")
+@versioned(previous: HeaderV1, all: [HeaderV1, Header])
+struct Header { a: u8, b: u8 }
+
+interface Shape { fn sides(&self) -> u8; }
+@title("square")
+class Square implements Shape { pub fn sides(&self) -> u8 { return 4; } }
+class Blob implements Shape { pub fn sides(&self) -> u8 { return 0; } }
+@title("tri")
+struct Tri { n: u8 }
+impl Shape for Tri { fn sides(&self) -> u8 { return 3; } }
+@title("base")
+open class Base {}
+@title("derived")
+class Derived extends Base {}
+@title("kind")
+enum Kind { K }
+
+fn name(s: Shape) -> str { return match title::of(s) { Some(t) -> t.text, None -> "untitled", }; }
+fn of_base(b: Base) -> str { return match title::of(b) { Some(t) -> t.text, None -> "untitled", }; }
+
+fn main() {
+    match versioned::on(Header) { Some(v) -> emit (v.previous, v.all), None -> emit "none", }
+    let all: []Shape = [Square {}, Blob {}, Tri { n: 1 }];
+    for s in all { emit name(s); }
+    emit of_base(Base {}); emit of_base(Derived {});
+    emit title::of(Header { a: 1, b: 2 });
+    emit title::of(Kind::K);
+    emit title::of(HeaderV1 { a: 1 });
+    emit title::of(Square {});
+}

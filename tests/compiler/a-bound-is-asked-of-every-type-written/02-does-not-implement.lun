@@ -1,0 +1,7 @@
+interface N {}
+
+struct B<T: N> {
+    v: T
+}
+
+fn f(x: []B<str>) {}

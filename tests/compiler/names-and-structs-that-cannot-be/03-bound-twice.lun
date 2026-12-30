@@ -1,0 +1,9 @@
+enum P {
+    Two(u8, u8)
+}
+
+fn f(p: P) {
+    match p {
+        Two(a, a) -> emit a,
+    }
+}

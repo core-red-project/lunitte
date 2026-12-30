@@ -22,3 +22,8 @@ dist/
 
 # Animoria cache & staged cleanup
 .animoria/
+
+# Fuzzing
+/fuzz/target/
+/fuzz/corpus/
+/fuzz/artifacts/

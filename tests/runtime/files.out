@@ -1,0 +1,10 @@
+b"0123456"
+b"789abcd"
+b"efghij"
+20
+(20, b"2345", true)
+b"01XY4567"
+BoundsError::OutOfRange
+--- stderr
+error: `main` failed with BoundsError::OutOfRange
+--- exit 1

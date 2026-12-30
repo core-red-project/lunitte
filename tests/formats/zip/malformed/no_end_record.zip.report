@@ -1,0 +1,4 @@
+file: tests/formats/zip/malformed/no_end_record.zip (191 bytes)
+identity: format=Zip matched=true
+structure: ok=false
+structure_error: at `eocd`: expected b"PK\x05\x06", found nothing

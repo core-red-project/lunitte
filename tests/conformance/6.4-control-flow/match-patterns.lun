@@ -1,0 +1,20 @@
+// §6.4: literals, ranges, alternatives, tuples and guards, first that matches.
+fn f(v: i64) -> str {
+    return match v {
+        -1 -> "minus one",
+        0..10 if v % 2 == 0 -> "small even",
+        0..10 -> "small",
+        10 | 20..=30 -> "listed",
+        _ -> "other",
+    };
+}
+fn main() {
+    for v in [-1, 4, 5, 10, 25, 31] {
+        emit f(v);
+    }
+    match (1, "a") { (1, s) -> emit s, _ -> emit "no", }
+    match b"a" {
+        b"a" -> emit "bytes",
+        _ -> emit "no",
+    }
+}

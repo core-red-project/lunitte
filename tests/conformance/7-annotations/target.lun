@@ -1,0 +1,6 @@
+// §7: `@target` restricts where it goes.
+@target(field)
+annotation only(n: u8);
+@only(1)
+struct S {}
+fn main() {}

@@ -1,0 +1,13 @@
+enum E { X, Y, Z }
+fn bad(e: E) -> void ! E { emit "bad"; emit e; return Err(e); }
+fn a() -> void ! E { defer bad(E::Z); defer try bad(E::X); defer try bad(E::Y); emit "body"; }
+fn b() -> u32 ! E { defer try bad(E::Y); emit "body"; return Err(E::X); }
+fn c() -> void ! E { defer show("outer"); defer try bad(E::X); let l = [1]; emit l[5]; }
+fn d() -> u32 ! E { for i in 0..2 { defer try bad(E::Z); emit i; } return Ok(1); }
+fn show(r: str) { emit r; }
+fn main() {
+    match a() { Ok(v) -> emit "ok", Err(e) -> emit e }
+    match b() { Ok(v) -> emit v, Err(e) -> emit e }
+    match d() { Ok(v) -> emit v, Err(e) -> emit e }
+    match c() { Ok(v) -> emit "ok", Err(e) -> emit e }
+}

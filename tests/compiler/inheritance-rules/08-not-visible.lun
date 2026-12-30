@@ -1,0 +1,7 @@
+class A {
+    let secret: u8;
+}
+
+fn f(a: A) -> u8 {
+    return a.secret;
+}

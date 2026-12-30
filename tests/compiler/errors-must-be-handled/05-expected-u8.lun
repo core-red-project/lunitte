@@ -1,0 +1,11 @@
+enum E {
+    Bad
+}
+
+fn g() -> u8 ! E {
+    return Err(E::Bad);
+}
+
+fn f() -> u8 {
+    return g();
+}

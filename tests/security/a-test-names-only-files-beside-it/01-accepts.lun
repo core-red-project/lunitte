@@ -1,0 +1,2 @@
+@test(args: ["fx/a"])
+fn t(args: []Path) {}

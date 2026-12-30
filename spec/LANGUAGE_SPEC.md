@@ -17,9 +17,9 @@ Lunitte separates code into two complementary planes:
 ### Keywords
 Reserved everywhere; none of them can be used as a name:
 
-`as`, `chunk`, `covers`, `defer`, `else`, `emit`, `false`, `fn`, `for`, `format`, `if`, `in`, `inspect`, `layout`, `let`, `match`, `meta`, `mut`, `repeat`, `return`, `sig`, `struct`, `true`, `try`, `until`, `using`, `verify`, `void`, `with`.
+`as`, `covers`, `defer`, `else`, `emit`, `false`, `fn`, `for`, `format`, `if`, `in`, `inspect`, `let`, `match`, `mut`, `repeat`, `return`, `struct`, `true`, `try`, `until`, `using`, `verify`, `void`, `with`.
 
-Words with a meaning only where the grammar expects them, and names elsewhere: `abstract`, `annotation`, `bits`, `break`, `class`, `continue`, `derive`, `enum`, `extends`, `implements`, `impl`, `interface`, `open`, `protected`, `pub`, `require`, `use`, `value`, `via`, `while`.
+Words with a meaning only where the grammar expects them, and names elsewhere: `abstract`, `annotation`, `bits`, `break`, `chunk`, `class`, `continue`, `derive`, `enum`, `extends`, `implements`, `impl`, `interface`, `layout`, `meta`, `open`, `protected`, `pub`, `require`, `sig`, `use`, `value`, `via`, `while`.
 
 Type names such as `u8`, `str` or `Offset` are not keywords.
 

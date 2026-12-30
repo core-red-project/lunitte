@@ -1,0 +1,6 @@
+fn f(n: u8) -> u8 {
+    return match n {
+        x if x > 3 -> x,
+        _ -> 0,
+    };
+}

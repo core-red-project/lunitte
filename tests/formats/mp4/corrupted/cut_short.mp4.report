@@ -1,0 +1,4 @@
+file: tests/formats/mp4/corrupted/cut_short.mp4 (147 bytes)
+identity: format=Mp4 matched=true
+structure: ok=false
+structure_error: at `boxes.body`: 6 bytes at offset 144 do not fit in data of 147 bytes

@@ -1,0 +1,30 @@
+interface Show { fn show(&self) -> str; fn bump(&mut self); }
+struct P { n: u32, l: []u32 }
+impl Show for P {
+    fn show(&self) -> str { emit (self.n, self.l); return "p"; }
+    fn bump(&mut self) { self.n = self.n + 1; self.l.push(self.n); }
+}
+struct H { all: []Show }
+fn f(s: &Show) -> str { return s.show(); }
+fn up(s: &mut Show) { s.bump(); }
+fn main() {
+    let mut p = P { n: 1, l: [] };
+    emit f(&p);
+    up(&mut p);
+    up(&mut p);
+    emit p;
+    let mut all: []Show = [p];
+    all.push(P { n: 40, l: [7] });
+    p.bump();
+    for s in all { s.show(); }
+    let h = H { all: all };
+    emit h;
+    let b = b"hello";
+    emit (b[1..3], b[0..0], b[1..=4]);
+    let mut lists: [][]u32 = [[1], [2], [3], [4]];
+    let part = lists[1..=2];
+    lists[1].push(9);
+    emit (part, lists);
+    let mut end: usize = 9;
+    emit b[2..end];
+}

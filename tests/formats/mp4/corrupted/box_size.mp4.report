@@ -1,0 +1,4 @@
+file: tests/formats/mp4/corrupted/box_size.mp4 (150 bytes)
+identity: format=Mp4 matched=true
+structure: ok=false
+structure_error: at `boxes.body.items.body`: a length of 4992 bytes does not fit

@@ -210,7 +210,7 @@ impl Files {
         }
         let report = match found {
             Ok(report) => report,
-            Err(e) => return Outcome::Trap(format!("{e:?}")),
+            Err(e) => return Outcome::Trap(e.to_string()),
         };
         let failed = invalid(decl.sig.is_some(), &report);
         let error = failed
@@ -226,7 +226,7 @@ impl Files {
         let mut meta = Value::Struct(computed.into_iter().map(entry).collect());
         match self.fetch(file, id, 0, &mut meta) {
             Ok(()) => Outcome::Reported(error, form, meta),
-            Err(e) => Outcome::Trap(format!("{e:?}")),
+            Err(e) => Outcome::Trap(e.to_string()),
         }
     }
 

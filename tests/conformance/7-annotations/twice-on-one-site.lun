@@ -1,0 +1,6 @@
+// §7: each annotation at most once per site.
+annotation tag(n: u8);
+@tag(1)
+@tag(2)
+struct S {}
+fn main() {}

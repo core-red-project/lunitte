@@ -1,0 +1,15 @@
+interface K {
+    fn same(&self, o: Self) -> u8;
+}
+
+class A implements K {
+    pub fn same(&self, o: A) -> u8 {
+        return 1;
+    }
+}
+
+fn g<T: K>(x: T) {}
+
+fn f(x: K) {
+    g(x);
+}

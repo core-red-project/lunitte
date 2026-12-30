@@ -1,0 +1,3 @@
+--- stderr
+08-gives-one.lun:2:5: type error: in `f`: each arm of a `match` used as a value gives one, or leaves
+--- exit 2

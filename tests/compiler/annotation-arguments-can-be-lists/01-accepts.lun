@@ -1,0 +1,4 @@
+annotation t(names: []str, at: []u8 = [1]);
+
+@t(["a", "b"])
+struct S {}

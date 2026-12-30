@@ -1,0 +1,19 @@
+interface Show<T> {
+    fn show(&self) -> T;
+}
+
+struct S {}
+
+impl Show<u8> for S {
+    fn show(&self) -> u8 {
+        return 4;
+    }
+}
+
+fn a<T, X: Show<T>>(x: X) -> T {
+    return x.show();
+}
+
+fn f() -> u8 {
+    return a(S {});
+}

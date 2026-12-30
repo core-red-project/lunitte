@@ -1,0 +1,11 @@
+class Box<T> {
+    pub let value: T;
+    pub fn of(v: T) -> Box<T> {
+        return Box { value: v };
+    }
+}
+
+fn f() -> u8 {
+    let b = Box::of(true);
+    return b.value;
+}

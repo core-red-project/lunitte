@@ -1,0 +1,3 @@
+interface I<T> extends I<I<T>> {}
+
+class A implements I<u8> {}

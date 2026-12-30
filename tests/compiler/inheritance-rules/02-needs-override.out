@@ -1,0 +1,3 @@
+--- stderr
+02-needs-override.lun:8:1: type error: in `B`: `id` needs `@override`
+--- exit 2

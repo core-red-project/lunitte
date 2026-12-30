@@ -1,0 +1,7 @@
+annotation v(a: u8, b: u8 = 7);
+
+@v(1)
+struct S {}
+
+@v(b: 2, a: 1)
+struct T {}

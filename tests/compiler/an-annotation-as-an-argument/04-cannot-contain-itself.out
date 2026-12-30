@@ -1,0 +1,4 @@
+--- stderr
+04-cannot-contain-itself.lun:3:1: type error: in `a`: a `struct` cannot contain itself: its size would be infinite; use a `class`
+04-cannot-contain-itself.lun:1:1: type error: in `a`: wrong default for `x`
+--- exit 2

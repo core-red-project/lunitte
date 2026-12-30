@@ -1,0 +1,10 @@
+fn max<T: Ord>(a: T, b: T) -> T {
+    if a > b {
+        return a;
+    }
+    return b;
+}
+
+fn f(a: u32) -> u32 {
+    return max(a, 3);
+}

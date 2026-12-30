@@ -1,0 +1,2 @@
+@test(args: ["../a"])
+fn t(args: []Path) {}

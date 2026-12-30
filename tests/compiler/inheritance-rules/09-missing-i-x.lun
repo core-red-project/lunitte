@@ -1,0 +1,5 @@
+interface I {
+    fn x(&self) -> u8;
+}
+
+class A implements I {}

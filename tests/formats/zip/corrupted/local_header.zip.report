@@ -1,0 +1,4 @@
+file: tests/formats/zip/corrupted/local_header.zip (213 bytes)
+identity: format=Zip matched=false
+structure: ok=false
+structure_error: at `directory.local.sig`: expected b"PK\x03\x04", found b"PK\t\t"

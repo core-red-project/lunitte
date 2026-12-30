@@ -1,0 +1,8 @@
+// §6: inference does not depend on the order of the arguments.
+fn pick<T>(a: T, b: T) -> T {
+    return b;
+}
+fn main() {
+    let x: u8 = 3;
+    emit (pick(1, x), pick(x, 1));
+}

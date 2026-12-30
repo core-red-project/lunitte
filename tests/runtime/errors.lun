@@ -1,0 +1,35 @@
+
+enum Bad { Negative, TooBig(u64) }
+enum Other { Nope }
+struct Log { seen: []u64 }
+impl Log {
+    fn add(&mut self, n: u64) -> void ! Bad {
+        self.seen.push(n);
+        if n > 3 { return Err(Bad::TooBig(n)); }
+    }
+}
+fn check(n: u64) -> u64 ! Bad {
+    if n > 10 { return Err(Bad::TooBig(n)); }
+    if n == 0 { return Err(Bad::Negative); }
+    return n * 2;
+}
+fn twice(n: u64) -> u64 ! Bad, Other {
+    if n == 7 { return Err(Other::Nope); }
+    let v = try check(n);
+    return Ok(try check(v));
+}
+fn main() ! Bad, Other {
+    for n: u64 in [0, 2, 6, 11] {
+        match check(n) {
+            Ok(v) -> emit v,
+            Err(Negative) -> emit "zero",
+            Err(TooBig(x)) -> emit ("big", x),
+        }
+    }
+    match twice(7) { Ok(_) -> emit 1, Err(Bad::Negative) -> emit 2, Err(Other::Nope) -> emit "nope", Err(e) -> emit 3, }
+    let mut log = Log { seen: [] };
+    match log.add(9) { Ok(_) -> emit 0, Err(e) -> emit e, }
+    emit log;
+    emit try twice(2);
+    emit try twice(6);
+}

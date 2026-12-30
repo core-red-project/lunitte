@@ -1,0 +1,19 @@
+format F {
+    layout {
+        n: u8
+    }
+    meta {
+        twice: layout.n
+    }
+}
+
+fn g(file: File, c: &mut Cursor) -> void ! IoError, ParseError, BoundsError with cap::read(file) {
+    match inspect file using F {
+        Ok(a) -> {
+            let b = try c.read::<F>();
+            let mut x = a;
+            x = b;
+        },
+        Err(e) -> emit e,
+    }
+}

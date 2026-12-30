@@ -1,0 +1,23 @@
+class N { pub let v: u64; }
+fn still(data: []u8) -> u64 {
+    let mut s: u64 = 0;
+    for a in data { for b in data { s = s + a as u64 * b as u64; } }
+    return s;
+}
+fn grows(data: []u8) -> u64 {
+    let mut other = data;
+    let mut s: u64 = 0;
+    for b in data {
+        let n = N { v: b as u64 };
+        other.push(b);
+        s = s + n.v;
+    }
+    return s;
+}
+fn main() {
+    let mut data: []u8 = [];
+    for i in 0..300 { data.push((i % 251) as u8); }
+    emit still(data);
+    emit grows(data);
+    emit data.len();
+}

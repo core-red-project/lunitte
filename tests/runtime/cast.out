@@ -1,0 +1,4 @@
+1
+--- stderr
+cast.lun:2:38: runtime error: the value does not fit the target type
+--- exit 2

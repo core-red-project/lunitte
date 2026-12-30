@@ -1,0 +1,4 @@
+file: tests/formats/text/valid/notes.md (31 bytes)
+identity: format=Text matched=false
+structure: ok=true
+meta.bytes: 31

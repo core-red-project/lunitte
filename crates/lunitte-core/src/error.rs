@@ -110,3 +110,84 @@ impl fmt::Display for IoError {
         }
     }
 }
+
+impl fmt::Display for BoundsError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{} bytes at offset {} do not fit in data of {} bytes",
+            self.requested.0, self.offset.0, self.available.0
+        )
+    }
+}
+
+impl fmt::Display for ParseError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::UnexpectedTag { expected, actual } => {
+                write!(f, "expected b\"{}\", found ", expected.escape_ascii())?;
+                if actual.is_empty() {
+                    write!(f, "nothing")
+                } else {
+                    write!(f, "b\"{}\"", actual.escape_ascii())
+                }
+            }
+            Self::InvalidLength(len) => write!(f, "a length of {} bytes does not fit", len.0),
+            Self::TruncatedStructure => write!(f, "the structure ends before it is complete"),
+            Self::ConstraintFailed => write!(f, "a `==` condition does not hold"),
+            Self::NoProgress => write!(f, "a repeated element takes no bytes and would never end"),
+            Self::LimitExceeded => write!(f, "the file declares more values than can be read"),
+            Self::InvalidValue => write!(f, "a value is negative, too large or not of its type"),
+        }
+    }
+}
+
+impl fmt::Display for IntegrityError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{} does not match: the file says {:#010x}, its bytes give {:#010x}",
+            self.algorithm, self.expected, self.actual
+        )
+    }
+}
+
+impl fmt::Display for CapabilityError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::MissingRead(path) => write!(f, "no permission to read {path}"),
+            Self::MissingWrite(path) => write!(f, "no permission to write {path}"),
+        }
+    }
+}
+
+impl fmt::Display for LunitteError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Io(e) => e.fmt(f),
+            Self::Bounds(e) => e.fmt(f),
+            Self::Parse(e) => e.fmt(f),
+            Self::Integrity(e) => e.fmt(f),
+            Self::Capability(e) => e.fmt(f),
+            Self::Spec(message) => write!(f, "the format is wrong: {message}"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn errors_are_shown_in_words() {
+        let tag = |actual: &[u8]| {
+            LunitteError::from(ParseError::UnexpectedTag {
+                expected: b"\x89PNG".to_vec(),
+                actual: actual.to_vec(),
+            })
+            .to_string()
+        };
+        assert_eq!(tag(b"IDAT"), r#"expected b"\x89PNG", found b"IDAT""#);
+        assert_eq!(tag(b""), r#"expected b"\x89PNG", found nothing"#);
+    }
+}

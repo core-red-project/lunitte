@@ -1,0 +1,4 @@
+file: tests/formats/png/malformed/no_header_chunk.png (46 bytes)
+identity: format=Png matched=true
+structure: ok=false
+structure_error: at `ihdr.kind`: expected b"IHDR", found b"IDAT"

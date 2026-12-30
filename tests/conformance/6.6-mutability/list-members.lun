@@ -1,0 +1,7 @@
+// §6.6: `sum`, `count`, `find`.
+fn main() {
+    let a: []u8 = [200, 100, 200];
+    emit (a.sum(), a.count(200), a.find(100), a.find(1), a.count(), a.len());
+    let b: []i32 = [-5, 2];
+    emit b.sum();
+}

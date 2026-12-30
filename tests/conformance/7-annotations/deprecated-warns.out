@@ -1,0 +1,3 @@
+--- stderr
+deprecated-warns.lun:5:5: warning: `f` is deprecated: use g
+--- exit 0

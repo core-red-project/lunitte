@@ -1,0 +1,4 @@
+Some(column { title: "Width", width: 8 })
+[("width", column { title: "Width", width: 8 }), ("height", column { title: "Height", width: 10 })]
+None
+--- exit 0

@@ -1,0 +1,4 @@
+@target(field)
+annotation c;
+
+@c struct S {}

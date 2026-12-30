@@ -1,0 +1,4 @@
+--- stderr
+03-bound-twice.lun:6:5: type error: in `f`: `a` is bound twice in one pattern
+03-bound-twice.lun:6:5: type error: in `f`: `match` on `P` does not cover every case
+--- exit 2

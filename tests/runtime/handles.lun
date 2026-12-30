@@ -1,0 +1,14 @@
+class H {
+    let f: File;
+    let n: u32;
+    pub fn of(f: File) -> H { return H { f: f, n: 1 }; }
+}
+struct S { b: Binary, c: Cursor }
+fn main(args: []Path) -> void ! IoError with cap::read(args[0]) {
+    let f = try File::open(args[0], OpenMode::ReadOnly);
+    emit H::of(f);
+    emit f;
+    emit (f.binary(), f.binary().cursor(), f.stream(2));
+    emit S { b: f.binary(), c: f.binary().cursor() };
+    emit Digest::sha256();
+}

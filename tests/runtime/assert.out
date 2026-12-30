@@ -1,0 +1,4 @@
+1
+--- stderr
+assert.lun:2:21: runtime error: assertion failed
+--- exit 2

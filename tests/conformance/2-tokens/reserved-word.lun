@@ -1,0 +1,5 @@
+// §2: a reserved word is no name.
+fn main() {
+let using = 1;
+emit using;
+}

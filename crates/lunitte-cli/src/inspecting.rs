@@ -56,7 +56,7 @@ pub(super) fn run_inspect(spec_path: &str, format_name: &str, target_path: &str)
     let report = match report {
         Ok(report) => report,
         Err(err) => {
-            eprintln!("inspect error: {err:?}");
+            eprintln!("inspect error: {err}");
             return ExitCode::from(EXIT_ERROR);
         }
     };
@@ -69,13 +69,13 @@ pub(super) fn run_inspect(spec_path: &str, format_name: &str, target_path: &str)
     );
     say!("structure: ok={}", report.structure.ok);
     if let (Some(err), Some(at)) = (&report.structure.error, &report.structure.failed_at) {
-        say!("structure_error: at `{at}`: {err:?}");
+        say!("structure_error: at `{at}`: {err}");
     }
     for (key, value) in &report.meta {
         say!("meta.{key}: {}", format_value(value));
     }
     for (key, error) in &report.meta_errors {
-        say!("meta.{key}: error: {error:?}");
+        say!("meta.{key}: error: {error}");
     }
 
     let identity_ok = format_decl.sig.is_none() || report.identity.matched;

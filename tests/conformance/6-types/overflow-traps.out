@@ -1,0 +1,4 @@
+1
+--- stderr
+overflow-traps.lun:5:5: runtime error: arithmetic overflow
+--- exit 2

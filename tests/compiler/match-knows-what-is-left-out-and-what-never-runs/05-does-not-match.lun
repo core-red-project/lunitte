@@ -1,0 +1,6 @@
+fn f(o: u8?) {
+    match o {
+        1 -> emit 1,
+        _ -> emit 2,
+    }
+}

@@ -1,0 +1,9 @@
+interface N {}
+
+struct B<T: N> {
+    v: T
+}
+
+fn f() {
+    let y: B<bool>? = None;
+}

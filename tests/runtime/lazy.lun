@@ -1,0 +1,37 @@
+use std::Digest;
+
+format Blob {
+    layout {
+        size: u8,
+        @lazy data: [size]u8,
+    }
+    meta { body: layout.data, length: len(layout.data) }
+}
+
+format Outer {
+    layout { size: u8, @lazy inner: [size]u8 }
+}
+
+fn main(args: []Path) -> void ! IoError, FormatError, BoundsError, ParseError with cap::read(args[0]), cap::write(args[0]) {
+    let mut file = try File::open(args[0], OpenMode::ReadWrite);
+    let b = try inspect file using Blob;
+    emit (b.data.len(), b.meta.body.len(), b.meta.length, b.data);
+    emit (try b.data[0..4]).encode(Encoding::Utf8);
+    let mut c = b.data.cursor();
+    emit (try c.read::<[5]u8>()).encode(Encoding::Utf8);
+    emit (c.position(), c.remaining());
+    let mut hasher = Digest::sha256();
+    for chunk in try b.data.stream(3) { hasher.update(chunk); }
+    emit hasher.finalize().encode(Encoding::Hex);
+
+    // A range of a range.
+    let mut inside = b.data.cursor();
+    let nested = try inside.read::<Outer>();
+    emit (nested.inner.len(), (try nested.inner[0..3]).encode(Encoding::Utf8));
+
+    // What was inspected is no longer what the file holds.
+    let patch = try b.data[0..1];
+    try file.write_all_at(2 as Offset, patch);
+    emit b.data.len();
+    emit (try b.data[0..1]).len();
+}

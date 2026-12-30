@@ -1,0 +1,13 @@
+9000
+8000
+7000
+6000
+5000
+4000
+3000
+2000
+1000
+0
+--- stderr
+defer-depth.lun:5:5: runtime error: stack overflow: calls nest too deeply
+--- exit 2

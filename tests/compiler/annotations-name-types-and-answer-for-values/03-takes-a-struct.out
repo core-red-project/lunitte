@@ -1,0 +1,3 @@
+--- stderr
+03-takes-a-struct.lun:4:5: type error: in `f`: `v::of` takes a `struct`, `enum`, `class` or interface value, not `integer`
+--- exit 2

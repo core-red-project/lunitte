@@ -1,0 +1,17 @@
+// §6.4: `while`, `for`, `break`, `continue`.
+fn main() {
+    let mut i = 0;
+    while true {
+        i = i + 1;
+        if i == 2 {
+            continue;
+        }
+        if i == 5 {
+            break;
+        }
+        emit i;
+    }
+    for k in 0..=2 {
+        emit k;
+    }
+}

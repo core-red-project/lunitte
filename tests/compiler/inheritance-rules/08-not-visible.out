@@ -1,0 +1,3 @@
+--- stderr
+08-not-visible.lun:6:5: type error: in `f`: `A.secret` is not visible here
+--- exit 2

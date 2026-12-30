@@ -1,0 +1,15 @@
+summing
+summing
+summing
+{ a: 3, w: "big", rest: 10 }
+summing
+summing
+summing
+(3, "big", 10, 6)
+summing
+summing
+summing
+10
+ParseError::InvalidLength
+FormatError::Parse
+--- exit 0

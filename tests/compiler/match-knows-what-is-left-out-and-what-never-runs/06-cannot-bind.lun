@@ -1,0 +1,6 @@
+fn f(n: u8) {
+    match n {
+        x | 1 -> emit 1,
+        _ -> emit 2,
+    }
+}

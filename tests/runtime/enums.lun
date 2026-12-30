@@ -1,0 +1,22 @@
+
+enum Tree { Leaf, Node(Tree, u64, Tree) }
+enum Kind { Text(str), Data([]u8), Empty }
+impl Kind {
+    fn size(&self) -> usize {
+        match self { Text(_) -> return 1, Data(d) -> return d.len(), Empty -> return 0, }
+    }
+}
+fn build(d: u64) -> Tree {
+    if d == 0 { return Tree::Leaf; }
+    return Tree::Node(build(d - 1), d, build(d - 1));
+}
+fn sum(t: Tree) -> u64 {
+    match t { Leaf -> return 0, Node(l, v, r) -> return sum(l) + v + sum(r), }
+}
+fn main() {
+    emit sum(build(8));
+    let all = [Kind::Text("hi"), Kind::Data(b"abc"), Kind::Empty];
+    for k in all { emit (k, k.size()); }
+    emit Some(Kind::Empty);
+    emit build(1);
+}

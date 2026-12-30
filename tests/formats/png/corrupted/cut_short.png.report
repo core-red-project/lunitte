@@ -1,0 +1,4 @@
+file: tests/formats/png/corrupted/cut_short.png (51 bytes)
+identity: format=Png matched=true
+structure: ok=false
+structure_error: at `chunks.data`: 14 bytes at offset 41 do not fit in data of 51 bytes

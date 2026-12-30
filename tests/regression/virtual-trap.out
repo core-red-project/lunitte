@@ -1,0 +1,4 @@
+deferred
+--- stderr
+virtual-trap.lun:6:9: runtime error: division by zero
+--- exit 2

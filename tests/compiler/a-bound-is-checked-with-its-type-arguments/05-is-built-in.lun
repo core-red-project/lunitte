@@ -1,0 +1,3 @@
+struct S {}
+
+impl Eq for S {}

@@ -1,0 +1,4 @@
+file: tests/formats/aiff/malformed/short_comm.aiff (46 bytes)
+identity: format=Aiff matched=true
+structure: ok=false
+structure_error: at `chunks.body.extension`: a value is negative, too large or not of its type

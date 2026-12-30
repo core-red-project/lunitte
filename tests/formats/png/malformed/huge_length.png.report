@@ -1,0 +1,4 @@
+file: tests/formats/png/malformed/huge_length.png (53 bytes)
+identity: format=Png matched=true
+structure: ok=false
+structure_error: at `chunks.data`: 4294967280 bytes at offset 41 do not fit in data of 53 bytes

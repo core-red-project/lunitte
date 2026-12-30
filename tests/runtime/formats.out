@@ -1,0 +1,17 @@
+(6, 63)
+137
+8
+b""
+(0, 13)
+{ a: 0, b: 13 }
+BoundsError::OutOfRange
+BoundsError::OutOfRange
+Header { magic: 89504e47, version: 3338 }
+true
+2
+b"IHDR"
+{ width: 1, height: 1, bit_depth: 8, color_type: 2, compression: 0, filter: 0, interlace: 0 }
+2
+b"IDAT"
+b"IEND"
+--- exit 0

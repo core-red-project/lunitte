@@ -1,0 +1,5 @@
+format F {
+    layout {
+        @lazy a: u8
+    }
+}

@@ -1,0 +1,22 @@
+body
+bad
+E::Y
+bad
+E::X
+bad
+E::Z
+E::X
+body
+bad
+E::Y
+E::Y
+0
+bad
+E::Z
+E::Z
+bad
+E::X
+outer
+--- stderr
+defer-try.lun:5:77: runtime error: index 5 is out of bounds
+--- exit 2

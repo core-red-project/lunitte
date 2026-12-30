@@ -1,0 +1,4 @@
+--- stderr
+04-cannot-combine.lun:2:5: type error: in `f`: operator Add cannot combine `u8` and `u16`
+04-cannot-combine.lun:2:5: type error: in `f`: expected `u16`, found `u8`
+--- exit 2

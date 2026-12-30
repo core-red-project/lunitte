@@ -1,0 +1,23 @@
+struct S { v: []u8 }
+fn first(limit: u8) -> u8 {
+    let mut total: u8 = 0;
+    let mut i: u8 = 0;
+    while true {
+        defer say();
+        i = i + 1;
+        let step = match i > limit { true -> break, false -> i, };
+        total = total + step;
+    }
+    return total;
+}
+fn main() {
+    emit first(3);
+    let mut n = 0;
+    for x in [1, 2, 3, 4] {
+        let s = S { v: [x as u8] };
+        emit (s, match x { 2 -> continue, 4 -> break, _ -> x * 10, });
+    }
+    while true { n = n + match n { 3 -> break, _ -> 1, }; }
+    emit n;
+}
+fn say() { emit "leaving"; }

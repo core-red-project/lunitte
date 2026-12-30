@@ -136,7 +136,7 @@ impl Parser<'_> {
             let (mut params, mut defaults) = (Vec::new(), Vec::new());
             if self.eat(&TokenKind::LParen) {
                 while !self.eat(&TokenKind::RParen) {
-                    let name = self.expect_ident_or_contextual()?;
+                    let name = self.expect_ident()?;
                     self.expect(&TokenKind::Colon, "`:`")?;
                     let ty = self.parse_type_expr()?;
                     params.push(Param {
@@ -228,7 +228,7 @@ impl Parser<'_> {
             while !self.eat(&TokenKind::RParen) {
                 let by_name = self.peek_kind(1) == Some(&TokenKind::Colon);
                 names.push(if by_name {
-                    let name = self.expect_ident_or_contextual()?;
+                    let name = self.expect_ident()?;
                     self.advance();
                     Some(name)
                 } else {
@@ -302,7 +302,7 @@ impl Parser<'_> {
         visibility: Visibility,
         mutable: bool,
     ) -> Result<FieldDecl, ParseSyntaxError> {
-        let name = self.expect_ident_or_contextual()?;
+        let name = self.expect_ident()?;
         self.expect(&TokenKind::Colon, "`:`")?;
         let ty = self.parse_type_expr()?;
         Ok(FieldDecl {
@@ -424,7 +424,7 @@ impl Parser<'_> {
 
     pub(super) fn parse_fn_decl(&mut self) -> Result<FnDecl, ParseSyntaxError> {
         let start = self.expect_kw(Keyword::Fn, "fn")?.span.start;
-        let name = self.expect_ident_or_contextual()?;
+        let name = self.expect_ident()?;
         let generics = self.parse_generics()?;
         self.expect(&TokenKind::LParen, "`(`")?;
 
@@ -435,7 +435,7 @@ impl Parser<'_> {
         let mut params = Vec::new();
         while !self.check(&TokenKind::RParen) && !self.check(&TokenKind::Eof) {
             let annotations = self.parse_annotations()?;
-            let param_name = self.expect_ident_or_contextual()?;
+            let param_name = self.expect_ident()?;
             self.expect(&TokenKind::Colon, "`:`")?;
             let ty = self.parse_type_expr()?;
             params.push(Param {

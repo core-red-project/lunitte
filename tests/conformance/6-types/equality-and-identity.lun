@@ -1,0 +1,10 @@
+// §6: `==` compares content, `===` identity.
+class K {
+    pub let n: u64;
+}
+fn main() {
+    let a = K { n: 1 };
+    let b = K { n: 1 };
+    let c = a;
+    emit (a == b, a === b, a === c);
+}

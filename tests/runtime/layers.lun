@@ -1,0 +1,17 @@
+format T { sig @0 { b"AB" } layout { magic: [2]u8, n: u8 } meta { count: layout.n } }
+format U { sig @0 { b"ZZ" } layout { magic: [2]u8, big: u32le } meta { big: layout.big } }
+fn main(args: []Path) -> void ! IoError, ParseError, BoundsError with cap::read(args[0]) {
+    let file = try File::open(args[0], OpenMode::ReadOnly);
+    let r = inspect file { identity, structure using T, meta using T, meta { size } };
+    emit r;
+    emit (r.structure, r.structure.ok, r.identity, r.identity.sig, r.identity.matches(T));
+    emit r.meta;
+    let s = inspect file { structure using U };
+    emit s;
+    emit s.structure.err;
+    emit s.structure.err == FormatError::Bounds;
+    let mut c = file.binary().cursor();
+    let t = try c.read::<T>();
+    emit t;
+    emit s.identity;
+}

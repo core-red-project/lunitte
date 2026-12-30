@@ -1,0 +1,2 @@
+fn down(n: u64) -> u64 { return down(n + 1) + 1; }
+fn main() { emit 1; let a: u32 = 40; let one: u32 = 1; emit one << a; }

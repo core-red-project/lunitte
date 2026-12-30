@@ -1,0 +1,4 @@
+// §6.4: every expression has a type.
+fn main() {
+    emit None;
+}

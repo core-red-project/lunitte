@@ -1,0 +1,5 @@
+// §6: there are no implicit conversions.
+fn f(a: u8, b: u32) -> u32 {
+    return a + b;
+}
+fn main() {}

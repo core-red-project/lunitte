@@ -1,0 +1,6 @@
+format Tree {
+    layout {
+        l: Tree,
+        r: Tree
+    }
+}

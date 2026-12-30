@@ -1,0 +1,5 @@
+fn g(x: Path) -> void with cap::read(x) {}
+
+fn f(p: Path) -> void with cap::read(p) {
+    g(p);
+}

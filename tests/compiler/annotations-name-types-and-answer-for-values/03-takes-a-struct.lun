@@ -1,0 +1,5 @@
+annotation v();
+
+fn f() {
+    let x = v::of(1);
+}

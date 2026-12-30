@@ -1,0 +1,4 @@
+annotation v(p: type);
+
+@v(Nope)
+struct S {}

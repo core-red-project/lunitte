@@ -1,0 +1,1 @@
+fn f<T: u8>(x: T) -> void {}

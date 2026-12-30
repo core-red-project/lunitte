@@ -1,0 +1,14 @@
+struct Box<T> {
+    value: T
+}
+
+impl<T> Box<T> {
+    fn get(&self) -> T {
+        return self.value;
+    }
+}
+
+fn f() -> u8 {
+    let b: Box<u8> = Box { value: 4 };
+    return b.get();
+}

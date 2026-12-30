@@ -1,0 +1,7 @@
+
+fn number(v: u64) { emit v; }
+fn down(n: u64) -> u64 {
+    if n % 1000 == 0 { defer number(n); return down(n + 1); }
+    return down(n + 1) + 1;
+}
+fn main() { emit down(0); }

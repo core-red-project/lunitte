@@ -1,0 +1,8 @@
+fn g() -> void ! IoError, BoundsError {}
+
+fn f() -> void ! IoError, BoundsError {
+    match g() {
+        Ok(_) -> {},
+        Err(e) -> return Err(e),
+    }
+}

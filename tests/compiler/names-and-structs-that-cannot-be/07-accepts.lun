@@ -1,0 +1,8 @@
+struct W<T> {
+    v: T
+}
+
+struct N {
+    n: W<W<u8>>,
+    rest: []N
+}

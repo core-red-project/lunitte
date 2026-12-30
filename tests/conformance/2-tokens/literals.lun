@@ -1,0 +1,7 @@
+// §2: integer bases, separators, escapes, floats and binary literals.
+fn main() {
+    emit (1_000, 0x1F, 0o17, 0b101);
+    emit "a\tb\u{41}\"";
+    emit (1.5, 2e-3, 1E+2, 2.5e1, 1_000.5);
+    emit b"\x41\r\n\t\0\\\"";
+}

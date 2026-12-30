@@ -1,0 +1,47 @@
+struct P { x: i32, y: i32 }
+struct H { n: u32, data: []u8, at: P }
+class C { pub let mut n: u32; }
+impl P { fn shift(&mut self, by: i32) { self.x = self.x + by; } }
+fn move_it(p: &mut P) { p.x = 100; p.shift(1); }
+fn set(p: &mut u32) { p = 7; }
+fn upper(b: &mut u8) { if b >= 97 { b = b - 32; } }
+fn add(list: &mut []u8) { list.push(33); list[0] = 72; }
+fn first(h: &mut H) -> &mut u32 { return &mut h.n; }
+fn main() {
+    let mut a = P { x: 1, y: 2 };
+    a.shift(5);
+    emit a;
+    move_it(&mut a);
+    emit a;
+    let r = &mut a.y;
+    r = 40;
+    emit (a.x, r + 1);
+    let mut h = H { n: 0, data: b"xy", at: P { x: 0, y: 0 } };
+    upper(&mut h.data[0]);
+    set(&mut h.n);
+    emit h.n;
+    let n = first(&mut h);
+    n = 9;
+    move_it(&mut h.at);
+    emit h;
+    let mut rows = [b"ab", b"cd"];
+    upper(&mut rows[1][1]);
+    add(&mut rows[0]);
+    emit rows;
+    let mut ps: []P = [P { x: 1, y: 1 }, P { x: 2, y: 2 }];
+    move_it(&mut ps[1]);
+    let second = &ps[1];
+    for i in 0 as i32..100 { ps.push(P { x: i, y: i }); }
+    emit (second.x, second.y);
+    let mut c = C { n: 1 };
+    set(&mut c.n);
+    emit c;
+    let mut t: u32 = 1;
+    let mut p = &mut t;
+    let mut u: u32 = 2;
+    p = &mut u;
+    p = 5;
+    emit (t, u);
+    let mut i: u32 = 0;
+    while i < 3 { set(&mut t); i = i + 1; emit t + i; }
+}

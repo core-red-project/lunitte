@@ -1,0 +1,7 @@
+fn f(n: u64) {}
+
+fn g(n: u64) {
+    for i in 0..n {
+        f(i);
+    }
+}

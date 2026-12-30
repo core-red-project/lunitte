@@ -1,0 +1,4 @@
+1
+--- stderr
+depth.lun:1:26: runtime error: stack overflow: calls nest too deeply
+--- exit 2

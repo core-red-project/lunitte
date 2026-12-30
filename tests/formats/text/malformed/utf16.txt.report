@@ -1,0 +1,4 @@
+file: tests/formats/text/malformed/utf16.txt (10 bytes)
+identity: format=Text matched=false
+structure: ok=false
+structure_error: at `body`: a value is negative, too large or not of its type

@@ -26,6 +26,10 @@ release:
 bench: release
     ./scripts/bench.sh
 
+# Coverage-guided fuzzing: `just fuzz source` or `just fuzz formats`
+fuzz target seconds="60":
+    ./scripts/fuzz.sh {{target}} {{seconds}}
+
 # The command line for WebAssembly, and its JavaScript host under Node
 wasm:
     cargo build --release --target wasm32-wasip1 -p lunitte-cli

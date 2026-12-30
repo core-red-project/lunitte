@@ -158,39 +158,26 @@ impl Parser<'_> {
         }
     }
 
-    fn expect_ident(&mut self) -> Result<String, ParseSyntaxError> {
+    /// The name the current token is: an identifier, or a word the lexer marks
+    /// for `format` blocks and that is a name everywhere else.
+    fn current_name(&self) -> Option<String> {
         match &self.current().kind {
-            TokenKind::Ident(name) => {
-                let out = name.clone();
-                self.advance();
-                Ok(out)
-            }
-            _ => Err(self.error_here(format!("expected a name, found {}", self.current().kind))),
+            TokenKind::Ident(name) => Some(name.clone()),
+            TokenKind::Keyword(Keyword::Chunk) => Some("chunk".to_owned()),
+            TokenKind::Keyword(Keyword::Layout) => Some("layout".to_owned()),
+            TokenKind::Keyword(Keyword::Meta) => Some("meta".to_owned()),
+            TokenKind::Keyword(Keyword::Sig) => Some("sig".to_owned()),
+            _ => None,
         }
     }
 
-    fn expect_ident_or_contextual(&mut self) -> Result<String, ParseSyntaxError> {
-        match &self.current().kind {
-            TokenKind::Ident(name) => {
-                let out = name.clone();
-                self.advance();
-                Ok(out)
-            }
-            TokenKind::Keyword(
-                kw @ (Keyword::Layout | Keyword::Sig | Keyword::Meta | Keyword::Chunk),
-            ) => {
-                let name = match kw {
-                    Keyword::Layout => "layout",
-                    Keyword::Sig => "sig",
-                    Keyword::Meta => "meta",
-                    Keyword::Chunk => "chunk",
-                    _ => unreachable!(),
-                };
-                self.advance();
-                Ok(name.to_owned())
-            }
-            _ => Err(self.error_here(format!("expected a name, found {}", self.current().kind))),
-        }
+    fn expect_ident(&mut self) -> Result<String, ParseSyntaxError> {
+        let Some(name) = self.current_name() else {
+            let found = &self.current().kind;
+            return Err(self.error_here(format!("expected a name, found {found}")));
+        };
+        self.advance();
+        Ok(name)
     }
 
     fn expect_str(&mut self) -> Result<String, ParseSyntaxError> {
@@ -322,7 +309,7 @@ impl Parser<'_> {
 
         if self.eat_kw(Keyword::Let) {
             let mutable = self.eat_kw(Keyword::Mut);
-            let name = self.expect_ident_or_contextual()?;
+            let name = self.expect_ident()?;
             let ty = if self.eat(&TokenKind::Colon) {
                 Some(self.parse_type_expr()?)
             } else {
@@ -362,7 +349,7 @@ impl Parser<'_> {
         }
 
         if self.eat_kw(Keyword::For) {
-            let binding = self.expect_ident_or_contextual()?;
+            let binding = self.expect_ident()?;
             let ty = if self.eat(&TokenKind::Colon) {
                 Some(self.parse_type_expr()?)
             } else {

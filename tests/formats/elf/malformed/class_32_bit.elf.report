@@ -1,0 +1,4 @@
+file: tests/formats/elf/malformed/class_32_bit.elf (196 bytes)
+identity: format=Elf64 matched=true
+structure: ok=false
+structure_error: at `ident.class`: a `==` condition does not hold

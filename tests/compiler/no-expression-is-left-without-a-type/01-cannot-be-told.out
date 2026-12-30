@@ -1,0 +1,3 @@
+--- stderr
+01-cannot-be-told.lun:2:5: type error: in `f`: the type of an expression here cannot be told: annotate it
+--- exit 2

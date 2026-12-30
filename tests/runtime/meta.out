@@ -1,0 +1,6 @@
+{ first: 97, even: true, mask: 5 }
+(false, { n: void })
+(true, { tenth: void })
+--- stderr
+error: `main` failed with FormatError::Parse
+--- exit 1

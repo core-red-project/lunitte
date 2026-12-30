@@ -1,0 +1,4 @@
+file: tests/formats/zip/corrupted/directory_offset.zip (213 bytes)
+identity: format=Zip matched=true
+structure: ok=false
+structure_error: at `directory.sig`: expected b"PK\x01\x02", found b"\x00\x00\x00\x00"

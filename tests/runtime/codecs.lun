@@ -1,0 +1,53 @@
+class Sum implements Codec<u32> {
+    pub fn decode(&self, input: &mut Cursor) -> u32 ! ParseError {
+        emit "summing";
+        let mut total: u32 = 0;
+        while input.remaining() > 0 {
+            match input.read::<u8>() {
+                Ok(b) -> { total = total + b as u32; },
+                Err(e) -> { return Err(ParseError::Truncated); },
+            }
+        }
+        return total;
+    }
+    pub fn encode(&self, value: u32, out: &mut Writer) -> void ! IoError {}
+}
+class Word implements Codec<str> {
+    pub fn decode(&self, input: &mut Cursor) -> str ! ParseError {
+        match input.read::<Inner>() {
+            Ok(inner) -> {
+                if inner.value > 100 { return "big"; }
+                return "small";
+            },
+            Err(e) -> { return Err(ParseError::Truncated); },
+        }
+    }
+    pub fn encode(&self, value: str, out: &mut Writer) -> void ! IoError {}
+}
+class Lazy implements Codec<[]u8> {
+    pub fn decode(&self, input: &mut Cursor) -> []u8 ! ParseError { return b"x"; }
+    pub fn encode(&self, value: []u8, out: &mut Writer) -> void ! IoError {}
+}
+format Inner { layout { value: [2]u8 via Sum } }
+format Outer { layout { a: [2]u8 via Sum, w: [2]u8 via Word, rest: [2]u8 via Sum } }
+format Short { layout { a: [2]u8 via Lazy } }
+fn main(args: []Path) -> void ! IoError, ParseError, BoundsError with cap::read(args[0]) {
+    let file = try File::open(args[0], OpenMode::ReadOnly);
+    let mut c = file.binary().cursor();
+    emit try c.peek::<Outer>();
+    let o = try c.read::<Outer>();
+    emit (o.a, o.w, o.rest, c.position());
+    match inspect file using Outer {
+        Ok(found) -> emit found.rest,
+        Err(e) -> emit e,
+    }
+    try c.seek(0);
+    match c.read::<Short>() {
+        Ok(s) -> emit s.a,
+        Err(e) -> emit e,
+    }
+    match inspect file using Short {
+        Ok(s) -> emit s.a,
+        Err(e) -> emit e,
+    }
+}

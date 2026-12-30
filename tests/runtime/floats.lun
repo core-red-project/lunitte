@@ -1,0 +1,19 @@
+
+struct P { x: f64, y: f32 }
+fn half(v: f64) -> f64 { return v / 2.0; }
+fn main() {
+    let a: f64 = 7.5;
+    let b: f32 = 0.1;
+    let n: i64 = -3;
+    emit (a + 1.0, a * a, a - 10.0, a % 2.0, half(a), -a);
+    emit (b, b + b, b * 3.0, b as f64);
+    emit (a as u8, n as f64, n as f32, -2.9 as i64, 1.0 / 0.0);
+    let nan = 0.0 / 0.0;
+    emit (nan == nan, nan != nan, nan < 1.0, nan >= 1.0, a > 7.0, a <= 7.5);
+    emit P { x: 1.5, y: b };
+    let mut total: f64 = 0.0;
+    let all: []f64 = [1.25, 2.5, 3.75];
+    for v in all { total = total + v; }
+    emit (total, 0 - n);
+    emit 300.0 as u8;
+}

@@ -1,0 +1,4 @@
+1
+--- stderr
+bounds.lun:2:55: runtime error: index 5 is out of bounds
+--- exit 2

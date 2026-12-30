@@ -1,0 +1,3 @@
+--- stderr
+string-not-utf8.lun:3:6: lex error: a string must be UTF-8: use `b"…"` for raw bytes
+--- exit 2

@@ -1,0 +1,13 @@
+// §6.6: assigning to a `&mut` of a number writes the referent.
+fn set(p: &mut u32) {
+    p = 7;
+}
+fn main() {
+    let mut n: u32 = 1;
+    set(&mut n);
+    emit n;
+    let mut data = b"ab";
+    let first = &mut data[0];
+    first = 65;
+    emit data;
+}

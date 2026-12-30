@@ -1,0 +1,4 @@
+file: tests/formats/aiff/corrupted/chunk_size.aiff (62 bytes)
+identity: format=Aiff matched=true
+structure: ok=false
+structure_error: at `chunks.body.extension`: 8982 bytes at offset 38 do not fit in data of 62 bytes

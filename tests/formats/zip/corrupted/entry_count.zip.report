@@ -1,0 +1,4 @@
+file: tests/formats/zip/corrupted/entry_count.zip (213 bytes)
+identity: format=Zip matched=true
+structure: ok=false
+structure_error: at `directory.sig`: expected b"PK\x01\x02", found b"PK\x05\x06"

@@ -1,0 +1,5 @@
+fn f(p: Path, q: Path) -> void ! IoError with cap::read(p) {
+    let p = q;
+    let f = try File::open(p, OpenMode::ReadOnly);
+    defer f.close();
+}

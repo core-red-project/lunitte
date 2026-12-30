@@ -1,0 +1,8 @@
+// §6.6: assigning a field needs `let mut`.
+struct S {
+    n: u8
+}
+fn main() {
+    let s = S { n: 1 };
+    s.n = 2;
+}

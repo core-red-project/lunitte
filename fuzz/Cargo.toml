@@ -1,0 +1,35 @@
+# Coverage-guided fuzzing, apart from the workspace: only this needs libFuzzer.
+# Run it with `just fuzz <target>`.
+[package]
+name = "lunitte-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "MIT"
+
+[dependencies]
+libfuzzer-sys = "0.4"
+lunitte-binary = { path = "../crates/lunitte-binary" }
+lunitte-core = { path = "../crates/lunitte-core" }
+lunitte-formats = { path = "../crates/lunitte-formats" }
+lunitte-host-memory = { path = "../crates/lunitte-host-memory" }
+lunitte-syntax = { path = "../crates/lunitte-syntax" }
+lunitte-typecheck = { path = "../crates/lunitte-typecheck" }
+
+[[bin]]
+name = "source"
+path = "fuzz_targets/source.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "formats"
+path = "fuzz_targets/formats.rs"
+test = false
+doc = false
+
+[profile.release]
+debug-assertions = true
+overflow-checks = true
+
+[workspace]

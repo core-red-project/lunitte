@@ -1,0 +1,10 @@
+// §6.4: ranges that cover a whole integer type need no `_`.
+fn f(v: u8) -> str {
+    match v {
+        0..128 -> return "low",
+        128..=255 -> return "high",
+    }
+}
+fn main() {
+    emit (f(0), f(255));
+}

@@ -1,0 +1,4 @@
+fn f(p: Path) -> void ! IoError {
+    let file = try File::open(p, OpenMode::ReadOnly);
+    defer file.close();
+}

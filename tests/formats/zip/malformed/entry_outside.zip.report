@@ -1,0 +1,4 @@
+file: tests/formats/zip/malformed/entry_outside.zip (213 bytes)
+identity: format=Zip matched=true
+structure: ok=false
+structure_error: at `directory.local.sig`: 4 bytes at offset 2130706432 do not fit in data of 213 bytes

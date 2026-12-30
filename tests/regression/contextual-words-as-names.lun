@@ -1,0 +1,23 @@
+// `chunk`, `layout`, `meta` and `sig` named no type, variant or `meta` key.
+struct sig {
+    meta: u8
+}
+enum layout {
+    chunk(u8)
+}
+annotation meta(layout: u8);
+@meta(1)
+struct chunk {}
+format F {
+    layout {
+        sig: u8
+    }
+    meta {
+        chunk: layout.sig
+    }
+}
+fn main() {
+    emit sig { meta: 1 };
+    emit layout::chunk(2);
+    emit meta::on(chunk);
+}

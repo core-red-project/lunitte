@@ -1,0 +1,47 @@
+
+enum E { Boom }
+fn say(what: str) { emit what; }
+fn print(v: []u64) { emit v; }
+fn number(v: u64) { emit v; }
+fn fails() -> u64 ! E {
+    defer say("error");
+    return Err(E::Boom);
+}
+fn passes() -> u64 ! E {
+    defer say("after try");
+    return try fails();
+}
+fn scopes() -> []u64 {
+    let mut order: []u64 = [];
+    defer say("function");
+    for i: u64 in 0..3 {
+        defer say("loop");
+        if i == 1 { continue; }
+        if i == 2 { break; }
+    }
+    match order.len() {
+        0 -> emit 0,
+        _ -> defer say("arm"),
+    }
+    let mut last: u64 = 1;
+    { defer order.push(last); defer order.push(9); last = 2; }
+    return order;
+}
+fn crash(d: u64) -> u64 {
+    let mut here: []u64 = [d];
+    defer print(here);
+    defer say("unwinding");
+    if d == 0 {
+        defer say("innermost");
+        defer number(1 / d);
+        let a: u64 = d - 1;
+        return a;
+    }
+    here.push(crash(d - 1));
+    return 0;
+}
+fn main() {
+    match passes() { Ok(v) -> emit v, Err(e) -> emit e, }
+    emit scopes();
+    emit crash(3);
+}

@@ -1,3 +1,0 @@
-("1
-", "p.lun:2:38: runtime error: arithmetic overflow
-", Some(2))

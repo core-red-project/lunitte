@@ -1,0 +1,5 @@
+abstract class A {
+    abstract fn x(&self) -> void;
+}
+
+class B extends A {}

@@ -1,0 +1,12 @@
+// §2: these words are names where the grammar does not expect them.
+fn main() {
+    let value = 1;
+    let open = 2;
+    let bits = 3;
+    let class = 4;
+    let chunk = 5;
+    let layout = 6;
+    let meta = 7;
+    let sig = 8;
+    emit value + open + bits + class + chunk + layout + meta + sig;
+}

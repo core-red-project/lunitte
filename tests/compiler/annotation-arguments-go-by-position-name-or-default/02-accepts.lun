@@ -1,0 +1,13 @@
+annotation v;
+
+enum E {
+    @v A
+}
+
+fn f(@v x: u8) {}
+
+@v format F {
+    layout {
+        a: u8
+    }
+}

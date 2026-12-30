@@ -1,0 +1,4 @@
+file: tests/formats/aiff/valid/mono.aiff (62 bytes)
+identity: format=Aiff matched=true
+structure: ok=true
+meta.chunks: 2

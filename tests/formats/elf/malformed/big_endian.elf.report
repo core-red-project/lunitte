@@ -1,0 +1,4 @@
+file: tests/formats/elf/malformed/big_endian.elf (196 bytes)
+identity: format=Elf64 matched=true
+structure: ok=false
+structure_error: at `ident.endian`: a `==` condition does not hold

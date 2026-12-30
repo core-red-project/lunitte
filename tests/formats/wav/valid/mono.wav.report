@@ -1,0 +1,4 @@
+file: tests/formats/wav/valid/mono.wav (54 bytes)
+identity: format=Wave matched=true
+structure: ok=true
+meta.chunks: 2

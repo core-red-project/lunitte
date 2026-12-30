@@ -202,7 +202,7 @@ impl Files {
                 };
                 let size = match self.size(id) {
                     Ok(size) => size,
-                    Err(e) => return Outcome::Trap(format!("IoError: {e:?}")),
+                    Err(e) => return Outcome::Trap(format!("IoError: {e}")),
                 };
                 if end < start {
                     return Outcome::Trap(format!("range {start}..{end} is out of bounds"));
@@ -212,7 +212,7 @@ impl Files {
                 }
                 match self.read(id, start, end - start) {
                     Ok(b) => Outcome::Bytes(b),
-                    Err(e) => Outcome::Trap(format!("IoError: {e:?}")),
+                    Err(e) => Outcome::Trap(format!("IoError: {e}")),
                 }
             }
             Native::Len => self.len(of(0)),

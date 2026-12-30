@@ -1,0 +1,9 @@
+interface N {}
+
+struct B<T: N> {
+    v: T
+}
+
+struct H {
+    a: B<u8>?
+}

@@ -1,0 +1,3 @@
+--- stderr
+02-expected.lun:2:5: type error: in `f`: expected `(u32, str)`, found `(u32, integer)`
+--- exit 2

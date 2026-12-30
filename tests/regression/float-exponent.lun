@@ -1,0 +1,4 @@
+// A float with an exponent and no fraction was not lexed.
+fn main() {
+    emit 2e-3 * 1E3;
+}

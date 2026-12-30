@@ -1,0 +1,23 @@
+struct V { major: u8, minor: u8 }
+impl Ord for V {
+    fn compare(&self, other: V) -> i64 {
+        if self.major != other.major { return self.major.compare(other.major); }
+        return self.minor.compare(other.minor);
+    }
+}
+open class A implements Ord {
+    pub let n: u64;
+    pub fn compare(&self, o: A) -> i64 { return self.n.compare(o.n); }
+}
+class B extends A {}
+fn max<T: Ord>(a: T, b: T) -> T { if a < b { return b; } return a; }
+fn main() {
+    let a = V { major: 1, minor: 2 };
+    let b = V { major: 1, minor: 3 };
+    emit a < b; emit a > b; emit a <= a; emit a >= b;
+    emit max(a, b);
+    emit max(3, 9); emit max("b", "a"); emit max(1.5, 0.5);
+    emit max(A { n: 4 }, A { n: 2 }).n;
+    emit max(B { n: 4 }, B { n: 8 }).n;
+    emit 3.compare(4);
+}

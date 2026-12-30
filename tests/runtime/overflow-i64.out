@@ -1,0 +1,4 @@
+1
+--- stderr
+overflow-i64.lun:2:55: runtime error: arithmetic overflow
+--- exit 2

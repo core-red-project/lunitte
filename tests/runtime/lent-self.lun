@@ -1,0 +1,13 @@
+interface Bump { fn go(&mut self); fn peek(&self) -> &u32; }
+struct P { n: u32, m: u32 }
+impl Bump for P { fn go(&mut self) { let r = &mut self.n; r = r + 1; emit self; } fn peek(&self) -> &u32 { return &self.m; } }
+struct H { p: P, tag: str }
+class C { pub let mut p: P; pub fn of() -> C { return C { p: P { n: 50, m: 51 } }; } }
+fn via(p: &mut P) { p.go(); p.go(); }
+fn any(b: &mut Bump) { b.go(); emit b.peek(); }
+fn main() {
+    let mut h = H { p: P { n: 1, m: 2 }, tag: "t" }; h.p.go(); via(&mut h.p); emit h;
+    let mut l = [P { n: 10, m: 11 }, P { n: 20, m: 21 }]; l[1].go(); any(&mut l[1]); emit l; emit l[0].peek();
+    let mut c = C::of(); c.p.go(); emit c.p;
+    let mut p = P { n: 7, m: 8 }; any(&mut p); emit p;
+}

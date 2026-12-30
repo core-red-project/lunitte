@@ -1,0 +1,32 @@
+class Big implements Codec<u128> {
+    pub fn decode(&self, input: &mut Cursor) -> u128 ! ParseError { match input.read::<u8>() { Ok(b) -> return 18446744073709551615 - b as u128, Err(e) -> return Err(ParseError::Truncated), } }
+    pub fn encode(&self, value: u128, out: &mut Writer) -> void ! IoError {}
+}
+class Neg implements Codec<i128> {
+    pub fn decode(&self, input: &mut Cursor) -> i128 ! ParseError { match input.read::<u8>() { Ok(b) -> return -(b as i128), Err(e) -> return Err(ParseError::Truncated), } }
+    pub fn encode(&self, value: i128, out: &mut Writer) -> void ! IoError {}
+}
+class Half implements Codec<f64> {
+    pub fn decode(&self, input: &mut Cursor) -> f64 ! ParseError { match input.read::<u8>() { Ok(b) -> return b as f64 / 2.0, Err(e) -> return Err(ParseError::Truncated), } }
+    pub fn encode(&self, value: f64, out: &mut Writer) -> void ! IoError {}
+}
+class Q implements Codec<f128> {
+    pub fn decode(&self, input: &mut Cursor) -> f128 ! ParseError { match input.read::<u8>() { Ok(b) -> return b as f128, Err(e) -> return Err(ParseError::Truncated), } }
+    pub fn encode(&self, value: f128, out: &mut Writer) -> void ! IoError {}
+}
+class Words implements Codec<[]str> {
+    pub fn decode(&self, input: &mut Cursor) -> []str ! ParseError { match input.read::<u8>() { Ok(b) -> return ["a", "b"], Err(e) -> return Err(ParseError::Truncated), } }
+    pub fn encode(&self, value: []str, out: &mut Writer) -> void ! IoError {}
+}
+class Grid implements Codec<[][]u128> {
+    pub fn decode(&self, input: &mut Cursor) -> [][]u128 ! ParseError { match input.read::<u8>() { Ok(b) -> return [[1, b as u128], []], Err(e) -> return Err(ParseError::Truncated), } }
+    pub fn encode(&self, value: [][]u128, out: &mut Writer) -> void ! IoError {}
+}
+format F { layout { a: [1]u8 via Big, b: [1]u8 via Neg, c: [1]u8 via Half, d: [1]u8 via Q, e: [1]u8 via Words, f: [1]u8 via Grid } }
+fn main(args: []Path) -> void ! IoError, ParseError, BoundsError with cap::read(args[0]) {
+    let file = try File::open(args[0], OpenMode::ReadOnly);
+    let mut c = file.binary().cursor();
+    let f = try c.read::<F>();
+    emit f;
+    emit (f.a - 1, f.b * 3, f.c + 0.25, f.e.len(), f.f[0][1]);
+}

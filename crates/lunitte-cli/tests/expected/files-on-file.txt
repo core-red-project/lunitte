@@ -1,9 +1,0 @@
-(("b\"0123456\"
-b\"789abcd\"
-b\"efghij\"
-20
-(20, b\"2345\", true)
-b\"01XY4567\"
-BoundsError::OutOfRange
-", "error: `main` failed with BoundsError::OutOfRange
-", Some(1)), [48, 49, 88, 89, 52, 53, 54, 55, 56, 57, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106])

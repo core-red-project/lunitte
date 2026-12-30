@@ -1,0 +1,15 @@
+struct W<T> {
+    v: T
+}
+
+interface Go {
+    fn go(&self);
+}
+
+class C<T> implements Go {
+    pub let v: T;
+    pub fn go(&self) {
+        let n: Go = C { v: W { v: self.v } };
+        n.go();
+    }
+}

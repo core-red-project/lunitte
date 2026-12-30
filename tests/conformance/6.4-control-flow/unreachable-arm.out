@@ -1,0 +1,4 @@
+1
+--- stderr
+unreachable-arm.lun:3:5: warning: arm 2 of this `match` can never run
+--- exit 0

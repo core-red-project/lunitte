@@ -1,0 +1,6 @@
+// §7: using something deprecated warns.
+@deprecated("use g")
+fn f() {}
+fn main() {
+    f();
+}

@@ -1,0 +1,7 @@
+// §6.3: at the width of the type; `>>` keeps the sign; `<<` does not overflow.
+fn main() {
+    let a: u8 = 0;
+    let b: u8 = 200;
+    let c: i8 = -8;
+    emit (~a, b << 1, c >> 1);
+}

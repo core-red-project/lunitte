@@ -1,0 +1,3 @@
+--- stderr
+01-cannot-use-this-kind-of.lun:1:1: type error: in `F`: a `format` cannot use this kind of expression
+--- exit 2

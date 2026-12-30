@@ -1,0 +1,10 @@
+// §6.3: from `||` up to `as` and the prefixes.
+fn main() {
+    emit 1 + 2 * 3;
+    emit 1 | 2 ^ 3 & 4;
+    emit 1 << 2 + 1;
+    emit true || false && false;
+    emit (7 & 3 == 3);
+    let x: i64 = 3;
+    emit -x as i64 + 10;
+}

@@ -1,0 +1,11 @@
+fn f(n: u64) {}
+
+fn g() {
+    let o = Some(0);
+    match o {
+        Some(v) -> {
+            f(v);
+        },
+        None -> {},
+    }
+}

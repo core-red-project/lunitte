@@ -1,0 +1,13 @@
+annotation v(p: type);
+
+struct Old {}
+
+@v(Old)
+struct New {}
+
+fn f(n: New) -> str {
+    return match v::of(n) {
+        Some(a) -> a.p,
+        None -> "",
+    };
+}

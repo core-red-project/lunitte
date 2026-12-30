@@ -1,0 +1,10 @@
+// §6.2: a `T` is accepted where `T?` is expected.
+fn f(v: u8?) -> str {
+    match v {
+        Some(_) -> return "some",
+        None -> return "none",
+    }
+}
+fn main() {
+    emit (f(Some(1)), f(2), f(None));
+}

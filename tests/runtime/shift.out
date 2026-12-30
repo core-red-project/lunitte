@@ -1,0 +1,4 @@
+1
+--- stderr
+shift.lun:2:56: runtime error: shift by the width of the number or more
+--- exit 2

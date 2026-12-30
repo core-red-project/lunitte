@@ -1,0 +1,7 @@
+// §6.4: an arm that never runs is a warning.
+fn main() {
+    match 1 {
+        _ -> emit 1,
+        2 -> emit 2,
+    }
+}

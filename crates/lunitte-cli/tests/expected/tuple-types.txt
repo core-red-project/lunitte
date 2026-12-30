@@ -1,5 +1,0 @@
-("Pair { both: (1, \"one\"), rest: None }
-(\"one\", 1)
-(Some((2, \"two\")), None)
-Some(0102)
-", "", Some(0))

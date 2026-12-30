@@ -1,0 +1,4 @@
+file: tests/formats/png/malformed/no_end_chunk.png (59 bytes)
+identity: format=Png matched=true
+structure: ok=false
+structure_error: at `chunks.len`: 4 bytes at offset 59 do not fit in data of 59 bytes

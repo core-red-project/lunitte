@@ -1,0 +1,6 @@
+fn f(b: bool) {
+    match b {
+        true -> emit 1,
+        false if b -> emit 2,
+    }
+}

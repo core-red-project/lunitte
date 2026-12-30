@@ -1,0 +1,5 @@
+570
+1
+--- stderr
+zip-turns.lun:17:24: runtime error: IoError::ClosedResource
+--- exit 2

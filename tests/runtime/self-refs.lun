@@ -1,0 +1,19 @@
+struct P { n: u32, m: u32 }
+struct Line { a: Pt, label: str }
+struct Pt { x: u32 }
+fn bump(x: &mut u32) { x = x + 1; }
+impl P {
+    fn go(&mut self) { bump(&mut self.n); emit self; bump(&mut self.m); emit self.n; self.n = 40; emit self; }
+    fn get(&mut self) -> &mut u32 { return &mut self.n; }
+    fn peek(&self) -> &u32 { return &self.m; }
+    fn twice(&mut self) { self.go(); let r = self.get(); r = r + 1; self.go(); }
+}
+impl Line { fn shift(&mut self) { bump(&mut self.a.x); emit self; } }
+fn main() {
+    let mut p = P { n: 1, m: 5 }; p.go(); emit p;
+    let r = p.get(); r = 9; emit p;
+    let s = p.peek(); p.m = 100; emit s;
+    p.twice(); emit p;
+    let mut l = Line { a: Pt { x: 1 }, label: "k" }; l.shift(); emit l;
+    emit P { n: 3, m: 4 }.peek();
+}

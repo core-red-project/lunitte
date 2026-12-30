@@ -1,0 +1,18 @@
+use std::Archive;
+
+fn main(args: []Path) -> void ! IoError, BoundsError with cap::read(args[0]) {
+    let archive = try Archive::open(args[0]);
+    let all = archive.entries();
+    let mut sum: u64 = 0;
+    for i in 0..3 {
+        for entry in all {
+            let part = try entry.binary()[0..1];
+            for byte in part { sum = sum + byte as u64; }
+            let again = try all[0].binary()[9..10];
+            for byte in again { sum = sum + byte as u64; }
+        }
+    }
+    emit sum;
+    try archive.close();
+    for entry in all { emit (try entry.binary()[0..1]).len(); }
+}

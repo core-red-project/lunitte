@@ -1,0 +1,3 @@
+--- stderr
+02-does-not-match.lun:5:1: type error: in `A`: `x` does not match `I::x`
+--- exit 2

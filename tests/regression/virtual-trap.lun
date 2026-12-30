@@ -1,0 +1,16 @@
+interface Get {
+    fn get(&self, n: u64) -> u64;
+}
+class A implements Get {
+    pub fn get(&self, n: u64) -> u64 {
+        return 10 / n;
+    }
+}
+fn bye() {
+    emit "deferred";
+}
+fn main() {
+    defer bye();
+    let g: &Get = A {};
+    emit ("after", g.get(0));
+}

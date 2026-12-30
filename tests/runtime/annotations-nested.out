@@ -1,0 +1,8 @@
+Some(field { limit: range { min: -5, max: 100, big: 5 }, all: [range { min: 1, max: 2, big: 5 }, range { min: 3, max: 100, big: 5 }], bytes: 01ff, old: "Old" })
+Some(field { limit: range { min: 0, max: 100, big: 5 }, all: [], bytes: b"", old: "Old" })
+Seen { table: "users", own: "base" }
+Seen { table: "users", own: "-" }
+Seen { table: "admins", own: "-" }
+Some(table { name: "users" })
+None
+--- exit 0

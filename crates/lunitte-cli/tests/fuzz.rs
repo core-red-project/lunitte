@@ -1,8 +1,7 @@
-//! Damaged files and sources must be refused, never crash. The same seed gives
-//! the same cases; `LUNITTE_FUZZ=<n>` runs `n` of them.
+//! Damaged files, sources and manifests must be refused, never crash. The same
+//! seed gives the same cases; `LUNITTE_FUZZ=<n>` runs `n` of them.
 
-use lunitte_binary::crc32;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 const CASES: u64 = 400;
@@ -44,108 +43,143 @@ impl Random {
     }
 }
 
-fn png() -> Vec<u8> {
-    let chunk = |kind: &[u8], data: &[u8]| {
-        let covered = [kind, data].concat();
-        let len = u32::try_from(data.len()).unwrap_or(0).to_be_bytes();
-        [&len[..], &covered, &crc32(&covered).to_be_bytes()].concat()
-    };
-    let header = [0, 0, 0, 2, 0, 0, 0, 2, 8, 0, 0, 0, 0];
-    [
-        b"\x89PNG\r\n\x1a\n".to_vec(),
-        chunk(b"IHDR", &header),
-        chunk(b"IDAT", &[7; 12]),
-        chunk(b"IEND", &[]),
-    ]
-    .concat()
+/// The files of `folder` that end in `extension`, in order.
+fn files(folder: &Path, extension: &str) -> Vec<PathBuf> {
+    let mut found: Vec<PathBuf> = std::fs::read_dir(folder)
+        .unwrap_or_else(|e| panic!("{}: {e}", folder.display()))
+        .map(|entry| entry.unwrap_or_else(|e| panic!("{e}")).path())
+        .filter(|path| path.extension().is_some_and(|e| e == extension))
+        .collect();
+    found.sort();
+    found
 }
 
-/// A ZIP of one stored entry.
-fn zip() -> Vec<u8> {
-    let data = b"hola";
-    let mut common = [20, 0, 0, 0, 0, 0, 0, 0, 0x21, 0].to_vec();
-    common.extend(crc32(data).to_le_bytes());
-    common.extend([4, 0, 0, 0, 4, 0, 0, 0, 1, 0, 0, 0]);
-    let local = [&b"PK\x03\x04"[..], &common, b"a", data].concat();
-    let directory = [&b"PK\x01\x02\x14\x03"[..], &common, &[0; 14], b"a"].concat();
-    let mut end = b"PK\x05\x06\0\0\0\0\x01\0\x01\0".to_vec();
-    for n in [directory.len(), local.len()] {
-        end.extend(u32::try_from(n).unwrap_or(0).to_le_bytes());
+fn read(path: &Path) -> Vec<u8> {
+    std::fs::read(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+}
+
+fn write(path: &Path, data: &[u8]) {
+    std::fs::write(path, data).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+}
+
+/// What to damage, and the command that then reads it.
+struct Seed {
+    data: Vec<u8>,
+    /// The damaged file, in the directory of the run.
+    file: &'static str,
+    args: Vec<String>,
+}
+
+/// The valid files of the corpus, the sources of the repository, the programs
+/// that read a file and a manifest.
+fn seeds(repo: &Path, dir: &Path) -> Vec<Vec<Seed>> {
+    let formats = [
+        ("aiff", "Aiff"),
+        ("elf", "Elf64"),
+        ("mp4", "Mp4"),
+        ("png", "Png"),
+        ("text", "Text"),
+        ("wav", "Wave"),
+        ("zip", "Zip"),
+    ];
+    let mut inspected = Vec::new();
+    for (folder, name) in formats {
+        let valid = repo.join(format!("tests/formats/{folder}/valid"));
+        for path in std::fs::read_dir(valid).unwrap_or_else(|e| panic!("{e}")) {
+            let path = path.unwrap_or_else(|e| panic!("{e}")).path();
+            if path.extension().is_some_and(|e| e == "report") {
+                continue;
+            }
+            let spec = repo.join(format!("formats/{folder}.lun"));
+            let spec = spec.display().to_string();
+            inspected.push(Seed {
+                data: read(&path),
+                file: "input",
+                args: vec!["inspect".into(), spec, name.into(), "input".into()],
+            });
+        }
     }
-    end.extend([0, 0]);
-    [local, directory, end].concat()
+
+    let mut sources = files(&repo.join("examples"), "lun");
+    sources.extend(files(&repo.join("formats"), "lun"));
+    sources.extend(files(&repo.join("tests/runtime"), "lun"));
+    let sources: Vec<Seed> = sources
+        .iter()
+        .flat_map(|path| {
+            [vec!["check"], vec!["parse"], vec!["fmt", "--check"]].map(|command| {
+                let mut args: Vec<String> = command.into_iter().map(Into::into).collect();
+                args.push("input.lun".into());
+                Seed {
+                    data: read(path),
+                    file: "input.lun",
+                    args,
+                }
+            })
+        })
+        .collect();
+
+    // The programs are whole; what they read is damaged.
+    let programs: Vec<Seed> = files(&repo.join("tests/runtime"), "input")
+        .iter()
+        .map(|input| {
+            let program = input.with_extension("lun");
+            let name = program.file_name().unwrap_or_default().to_string_lossy();
+            write(&dir.join(name.as_ref()), &read(&program));
+            let args = ["run", "--timeout", "10", "--max-memory", "256M"];
+            let mut args: Vec<String> = args.map(Into::into).into();
+            args.extend([name.into_owned(), "data".into()]);
+            Seed {
+                data: read(input),
+                file: "data",
+                args,
+            }
+        })
+        .collect();
+
+    let manifest = Seed {
+        data: b"[project]\nname = \"p\"\nentry = \"main.lun\"\n[dependencies]\n\
+                a = { path = \"../a\" }\nb = { git = \"https://example.invalid/b\", tag = \"v1\" }\n"
+            .to_vec(),
+        file: "lunitte.toml",
+        args: vec!["check".into(), "main.lun".into()],
+    };
+    write(&dir.join("main.lun"), b"fn main() {}\n");
+    vec![inspected, sources, programs, vec![manifest]]
 }
 
 #[test]
 fn damaged_input_is_refused_not_crashed_on() {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let read = |name: &str| std::fs::read(repo.join(name)).unwrap_or_else(|e| panic!("{e}"));
-    let wav = b"RIFF\x1c\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x40\x1f\0\0\x40\x1f\0\0\x01\0\x08\0";
-    let elf = [&b"\x7fELF\x02\x01\x01"[..], &[0; 57], &[0; 64]].concat();
-    let aiff = b"FORM\0\0\0\x1eAIFFCOMM\0\0\0\x12\0\x01\0\0\0\x08\0\x08\x40\x0b\xfa\0\0\0\0\0\0\0";
-    let formats = [
-        ("png", "Png", png()),
-        ("zip", "Zip", zip()),
-        ("wav", "Wave", wav.to_vec()),
-        ("elf", "Elf64", elf),
-        ("aiff", "Aiff", aiff.to_vec()),
-        (
-            "mp4",
-            "Mp4",
-            b"\0\0\0\x10ftypisom\0\0\x02\0\0\0\0\x08moov".to_vec(),
-        ),
-        ("text", "Text", b"hola\nmundo\n".to_vec()),
-    ];
-    let sources = [
-        "examples/audit.lun",
-        "examples/audit_pngs.lun",
-        "examples/list_zip.lun",
-        "examples/tour.lun",
-        "formats/zip.lun",
-    ];
-
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("fuzz");
     std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{e}"));
-    let input = dir.join("input");
+    let groups = seeds(&repo, &dir);
     let cases = std::env::var("LUNITTE_FUZZ")
         .ok()
         .and_then(|n| n.parse().ok())
         .unwrap_or(CASES);
-    // A seed that is refused undamaged would test little.
-    for (file, name, seed) in &formats {
-        std::fs::write(&input, seed).unwrap_or_else(|e| panic!("{e}"));
-        let spec = repo.join(format!("formats/{file}.lun"));
-        let done = Command::new(env!("CARGO_BIN_EXE_lunitte"))
-            .arg("inspect")
-            .arg(spec)
-            .arg(name)
-            .arg(&input)
-            .output()
-            .unwrap_or_else(|e| panic!("{e}"));
-        let out = String::from_utf8_lossy(&done.stdout);
-        assert!(done.status.success(), "seed of {name}: {out}");
-    }
     for case in 0..cases {
         let mut random = Random(case.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
-        let mut command = Command::new(env!("CARGO_BIN_EXE_lunitte"));
-        let mut data = if random.below(3) < 2 {
-            let (file, name, seed) = &formats[random.below(formats.len())];
-            let spec = repo.join(format!("formats/{file}.lun"));
-            command.arg("inspect").arg(spec).arg(name).arg(&input);
-            seed.clone()
-        } else {
-            command.arg("check").arg(&input);
-            read(sources[random.below(sources.len())])
-        };
+        // Each kind of input gets its share, however many seeds it has.
+        let group = &groups[random.below(groups.len())];
+        let seed = &group[random.below(group.len())];
+        let mut data = seed.data.clone();
         random.damage(&mut data);
-        std::fs::write(&input, &data).unwrap_or_else(|e| panic!("{e}"));
-        let done = command.output().unwrap_or_else(|e| panic!("{e}"));
+        let input = dir.join(seed.file);
+        write(&input, &data);
+        let done = Command::new(env!("CARGO_BIN_EXE_lunitte"))
+            .args(&seed.args)
+            .current_dir(&dir)
+            .output()
+            .unwrap_or_else(|e| panic!("{e}"));
         let said = String::from_utf8_lossy(&done.stderr);
         assert!(
             matches!(done.status.code(), Some(0..=2)) && !said.contains("panicked"),
-            "case {case}, kept in {}: {} {said}",
+            "case {case}, kept in {}, `{}`: {} {said}",
             input.display(),
+            seed.args.join(" "),
             done.status,
         );
+        // The manifest of one case is not that of the next.
+        let _ = std::fs::remove_file(dir.join("lunitte.toml"));
     }
 }

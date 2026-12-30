@@ -1,0 +1,4 @@
+annotation t(v: []u8);
+
+@t(1)
+struct S {}

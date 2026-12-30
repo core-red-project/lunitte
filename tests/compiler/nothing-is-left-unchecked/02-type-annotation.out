@@ -1,0 +1,3 @@
+--- stderr
+02-type-annotation.lun:2:5: type error: in `f`: `x` needs a type annotation
+--- exit 2

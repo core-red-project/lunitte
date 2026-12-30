@@ -1,0 +1,22 @@
+
+use std::File;
+
+format Good {
+    layout { n: u8, d: [n]u8 }
+    meta { first: layout.d[0], even: !(layout.n % 2 == 1), mask: ~layout.n & 7 }
+}
+format Short { layout { n: u8, d: [n]u8 } meta { tenth: layout.d[9] } }
+format Refused { sig @0 { b"XX" } layout { n: u8 } meta { n: layout.n } }
+
+fn main(args: []Path) -> void ! IoError, FormatError with cap::read(args[0]) {
+    let file = try File::open(args[0], OpenMode::ReadOnly);
+    defer file.close();
+    let good = try inspect file using Good;
+    emit good.meta;
+    let refused = inspect file { structure using Refused, meta using Refused };
+    emit (refused.structure.ok, refused.meta);
+    let short = inspect file { structure using Short, meta using Short };
+    emit (short.structure.ok, short.meta);
+    let typed = try inspect file using Short;
+    emit typed.meta;
+}

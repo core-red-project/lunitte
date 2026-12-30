@@ -1,0 +1,19 @@
+class Node { pub let value: u64; pub let mut next: Node?; }
+fn chain(n: u64, first: u64) -> Node {
+    let mut head = Node { value: first, next: None };
+    for i in 1..n { head = Node { value: i as u64, next: Some(head) }; }
+    return head;
+}
+fn ring(n: u64) -> Node {
+    let mut first = Node { value: 0, next: None };
+    let mut head = first;
+    for i in 1..n { head = Node { value: i as u64 % 2, next: Some(head) }; }
+    first.next = Some(head);
+    return head;
+}
+fn main() {
+    emit (chain(300, 0) == chain(300, 0), chain(300, 0) == chain(300, 1));
+    let one = ring(2);
+    emit (one == one, ring(2) == ring(2), ring(2) == ring(4), ring(2) == ring(3));
+    emit [chain(3, 0)] == [chain(3, 0)];
+}

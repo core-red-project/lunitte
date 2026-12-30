@@ -1,0 +1,4 @@
+file: tests/formats/mp4/valid/clip.mp4 (150 bytes)
+identity: format=Mp4 matched=true
+structure: ok=true
+meta.boxes: 3

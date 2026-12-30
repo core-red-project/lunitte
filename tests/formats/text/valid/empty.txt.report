@@ -1,0 +1,4 @@
+file: tests/formats/text/valid/empty.txt (0 bytes)
+identity: format=Text matched=false
+structure: ok=true
+meta.bytes: 0

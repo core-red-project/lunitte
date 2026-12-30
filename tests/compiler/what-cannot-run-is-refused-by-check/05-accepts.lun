@@ -1,0 +1,4 @@
+struct Kept {
+    report: InspectReport?,
+    metas: []Metadata
+}

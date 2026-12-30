@@ -203,14 +203,14 @@ impl Parser<'_> {
         self.expect(&TokenKind::LBrace, "`{`")?;
         let mut clauses = Vec::new();
         while !self.check(&TokenKind::RBrace) && !self.check(&TokenKind::Eof) {
-            let name = self.expect_ident_or_contextual()?;
+            let name = self.expect_ident()?;
             let mut using_format = None;
             let mut nested = Vec::new();
             if self.eat_kw(Keyword::Using) {
                 using_format = Some(self.expect_ident()?);
             } else if self.eat(&TokenKind::LBrace) {
                 while !self.check(&TokenKind::RBrace) && !self.check(&TokenKind::Eof) {
-                    nested.push(self.expect_ident_or_contextual()?);
+                    nested.push(self.expect_ident()?);
                     let _ = self.eat(&TokenKind::Comma);
                 }
                 self.expect(&TokenKind::RBrace, "`}`")?;
@@ -233,7 +233,7 @@ impl Parser<'_> {
         loop {
             self.nest()?;
             if self.eat(&TokenKind::Dot) {
-                let field = self.expect_ident_or_contextual()?;
+                let field = self.expect_ident()?;
                 expr = Expr::Field {
                     target: Box::new(expr),
                     field,
@@ -336,21 +336,8 @@ impl Parser<'_> {
                 self.advance();
                 Ok(Expr::Bool(false))
             }
-            TokenKind::Keyword(
-                kw @ (Keyword::Layout | Keyword::Sig | Keyword::Meta | Keyword::Chunk),
-            ) => {
-                self.advance();
-                let name = match kw {
-                    Keyword::Layout => "layout",
-                    Keyword::Sig => "sig",
-                    Keyword::Meta => "meta",
-                    Keyword::Chunk => "chunk",
-                    _ => unreachable!(),
-                };
-                Ok(Expr::Ident(name.to_owned()))
-            }
-            TokenKind::Ident(name) => {
-                self.advance();
+            _ if self.current_name().is_some() => {
+                let name = self.expect_ident()?;
                 if name == "_" {
                     return Ok(Expr::Wildcard);
                 }
@@ -417,7 +404,7 @@ impl Parser<'_> {
         self.expect(&TokenKind::LBrace, "`{`")?;
         let mut fields = Vec::new();
         while !self.check(&TokenKind::RBrace) && !self.check(&TokenKind::Eof) {
-            let field_name = self.expect_ident_or_contextual()?;
+            let field_name = self.expect_ident()?;
             let val = if self.eat(&TokenKind::Colon) {
                 Some(self.with_head(false, Self::parse_expr)?)
             } else {

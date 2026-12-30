@@ -1,0 +1,21 @@
+class Seven implements Codec<u32> {
+    pub fn decode(&self, input: &mut Cursor) -> u32 {
+        match input.read::<u16le>() { Ok(v) -> return v as u32, Err(_) -> return 0, }
+    }
+    pub fn encode(&self, value: u32, out: &mut Writer) -> void ! IoError {}
+}
+format F { layout { x: [2]u8 via Seven } }
+fn main(args: []Path) -> void ! IoError, ParseError, BoundsError with cap::read(args[0]) {
+    let file = try File::open(args[0], OpenMode::ReadOnly);
+    let mut c = file.binary().cursor();
+    emit try c.read::<F>();
+    match inspect file using F {
+        Ok(found) -> {
+            let mut a = found;
+            c = file.binary().cursor();
+            a = try c.read::<F>();
+            emit a;
+        },
+        Err(e) -> emit e,
+    }
+}

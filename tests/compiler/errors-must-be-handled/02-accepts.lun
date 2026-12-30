@@ -1,0 +1,14 @@
+enum E {
+    Bad
+}
+
+fn g() -> u8 ! E {
+    return Err(E::Bad);
+}
+
+fn f() -> u8 {
+    match g() {
+        Ok(v) -> return v,
+        Err(e) -> return 0,
+    }
+}

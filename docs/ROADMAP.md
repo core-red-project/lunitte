@@ -87,6 +87,7 @@ Every part is reviewed again, one round each, and its decisions are recorded in
 | 7 | Formatter, language server, packages, WASM and CLI | Done: [ADR 0007](adr/0007-tooling.md) |
 | 8 | Specification, examples and documentation | Done: [ADR 0008](adr/0008-specification-examples-and-documentation.md) |
 | 9 | LLVM backend for `--release` | Done: [ADR 0009](adr/0009-llvm-backend-through-clang.md) |
+| 10 | Test infrastructure, format corpus and fuzzing | Done: [ADR 0010](adr/0010-test-infrastructure.md) |
 
 No shortcut marked in the code (`shortcut:`) outlives Foundation. Each is closed
 in its round, or reviewed there and replaced by a recorded decision. None is

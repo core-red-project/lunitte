@@ -1,0 +1,4 @@
+@target(method)
+annotation c;
+
+@c fn f() {}

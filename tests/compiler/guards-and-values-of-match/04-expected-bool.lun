@@ -1,0 +1,6 @@
+fn f() {
+    match 1 {
+        _ if 3 -> emit 1,
+        _ -> emit 2,
+    }
+}

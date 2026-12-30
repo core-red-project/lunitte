@@ -1,0 +1,12 @@
+(6, 63)
+137
+8
+b""
+(0, 13)
+{ a: 0, b: 13 }
+BoundsError::OutOfRange
+BoundsError::OutOfRange
+Header { magic: 89504e47, version: 3338 }
+true
+bad checksum
+--- exit 0

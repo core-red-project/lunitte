@@ -1,0 +1,3 @@
+--- stderr
+03-does-not-declare.lun:10:5: type error: `try` used in `f`, which does not declare `! Error`
+--- exit 2

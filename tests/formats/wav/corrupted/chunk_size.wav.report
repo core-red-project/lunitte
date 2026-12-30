@@ -1,0 +1,4 @@
+file: tests/formats/wav/corrupted/chunk_size.wav (54 bytes)
+identity: format=Wave matched=true
+structure: ok=false
+structure_error: at `chunks.body.data`: 4000 bytes at offset 44 do not fit in data of 54 bytes

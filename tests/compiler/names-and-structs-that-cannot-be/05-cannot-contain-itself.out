@@ -1,0 +1,4 @@
+--- stderr
+05-cannot-contain-itself.lun:1:1: type error: in `A`: a `struct` cannot contain itself: its size would be infinite; use a `class`
+05-cannot-contain-itself.lun:5:1: type error: in `B`: a `struct` cannot contain itself: its size would be infinite; use a `class`
+--- exit 2

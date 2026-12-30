@@ -1,0 +1,285 @@
+format F0 {
+    layout {
+        x: u8
+    }
+}
+
+format F1 {
+    layout {
+        a: F0,
+        b: F0
+    }
+}
+
+format F2 {
+    layout {
+        a: F1,
+        b: F1
+    }
+}
+
+format F3 {
+    layout {
+        a: F2,
+        b: F2
+    }
+}
+
+format F4 {
+    layout {
+        a: F3,
+        b: F3
+    }
+}
+
+format F5 {
+    layout {
+        a: F4,
+        b: F4
+    }
+}
+
+format F6 {
+    layout {
+        a: F5,
+        b: F5
+    }
+}
+
+format F7 {
+    layout {
+        a: F6,
+        b: F6
+    }
+}
+
+format F8 {
+    layout {
+        a: F7,
+        b: F7
+    }
+}
+
+format F9 {
+    layout {
+        a: F8,
+        b: F8
+    }
+}
+
+format F10 {
+    layout {
+        a: F9,
+        b: F9
+    }
+}
+
+format F11 {
+    layout {
+        a: F10,
+        b: F10
+    }
+}
+
+format F12 {
+    layout {
+        a: F11,
+        b: F11
+    }
+}
+
+format F13 {
+    layout {
+        a: F12,
+        b: F12
+    }
+}
+
+format F14 {
+    layout {
+        a: F13,
+        b: F13
+    }
+}
+
+format F15 {
+    layout {
+        a: F14,
+        b: F14
+    }
+}
+
+format F16 {
+    layout {
+        a: F15,
+        b: F15
+    }
+}
+
+format F17 {
+    layout {
+        a: F16,
+        b: F16
+    }
+}
+
+format F18 {
+    layout {
+        a: F17,
+        b: F17
+    }
+}
+
+format F19 {
+    layout {
+        a: F18,
+        b: F18
+    }
+}
+
+format F20 {
+    layout {
+        a: F19,
+        b: F19
+    }
+}
+
+format F21 {
+    layout {
+        a: F20,
+        b: F20
+    }
+}
+
+format F22 {
+    layout {
+        a: F21,
+        b: F21
+    }
+}
+
+format F23 {
+    layout {
+        a: F22,
+        b: F22
+    }
+}
+
+format F24 {
+    layout {
+        a: F23,
+        b: F23
+    }
+}
+
+format F25 {
+    layout {
+        a: F24,
+        b: F24
+    }
+}
+
+format F26 {
+    layout {
+        a: F25,
+        b: F25
+    }
+}
+
+format F27 {
+    layout {
+        a: F26,
+        b: F26
+    }
+}
+
+format F28 {
+    layout {
+        a: F27,
+        b: F27
+    }
+}
+
+format F29 {
+    layout {
+        a: F28,
+        b: F28
+    }
+}
+
+format F30 {
+    layout {
+        a: F29,
+        b: F29
+    }
+}
+
+format F31 {
+    layout {
+        a: F30,
+        b: F30
+    }
+}
+
+format F32 {
+    layout {
+        a: F31,
+        b: F31
+    }
+}
+
+format F33 {
+    layout {
+        a: F32,
+        b: F32
+    }
+}
+
+format F34 {
+    layout {
+        a: F33,
+        b: F33
+    }
+}
+
+format F35 {
+    layout {
+        a: F34,
+        b: F34
+    }
+}
+
+format F36 {
+    layout {
+        a: F35,
+        b: F35
+    }
+}
+
+format F37 {
+    layout {
+        a: F36,
+        b: F36
+    }
+}
+
+format F38 {
+    layout {
+        a: F37,
+        b: F37
+    }
+}
+
+format F39 {
+    layout {
+        a: F38,
+        b: F38
+    }
+}
+
+format F40 {
+    layout {
+        a: F39,
+        b: F39
+    }
+}

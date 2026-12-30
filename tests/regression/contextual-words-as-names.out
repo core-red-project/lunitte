@@ -1,0 +1,4 @@
+sig { meta: 1 }
+layout::chunk(2)
+Some(meta { layout: 1 })
+--- exit 0

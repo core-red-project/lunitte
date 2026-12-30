@@ -1,0 +1,5 @@
+format F {
+    layout {
+        a: [1]u8 via Nope
+    }
+}

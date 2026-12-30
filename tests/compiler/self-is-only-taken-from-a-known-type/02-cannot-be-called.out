@@ -1,0 +1,3 @@
+--- stderr
+02-cannot-be-called.lun:12:5: type error: in `f`: `same` takes a `Self`: it cannot be called on a `K` value
+--- exit 2

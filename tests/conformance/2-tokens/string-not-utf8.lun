@@ -1,0 +1,4 @@
+// §2: `\xHH` that is not UTF-8 is an error in a string.
+fn main() {
+emit "\xff";
+}

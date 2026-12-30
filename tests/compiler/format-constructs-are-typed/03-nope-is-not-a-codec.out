@@ -1,0 +1,3 @@
+--- stderr
+03-nope-is-not-a-codec.lun:1:1: type error: `Nope` is not a codec: one is a `format`, `Deflate`, `Zlib` or a class without fields or generics that implements `Codec<T>` for a plain `T`
+--- exit 2

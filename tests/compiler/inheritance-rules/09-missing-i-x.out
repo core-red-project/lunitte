@@ -1,0 +1,3 @@
+--- stderr
+09-missing-i-x.lun:5:1: type error: in `A`: missing `I::x`
+--- exit 2

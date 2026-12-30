@@ -1,0 +1,12 @@
+enum E {
+    A,
+    B(bool)
+}
+
+fn f(e: E) -> u8 {
+    match e {
+        E::A -> return 0,
+        B(true) -> return 1,
+        B(false) -> return 2,
+    }
+}

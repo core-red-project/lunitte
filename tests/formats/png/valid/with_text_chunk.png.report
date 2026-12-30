@@ -1,0 +1,6 @@
+file: tests/formats/png/valid/with_text_chunk.png (95 bytes)
+identity: format=Png matched=true
+structure: ok=true
+meta.bit_depth: 8
+meta.height: 2
+meta.width: 2

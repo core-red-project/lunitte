@@ -1,0 +1,10 @@
+enum E {
+    A,
+    B
+}
+
+fn f(e: E) {
+    match e {
+        Aa -> emit 1,
+    }
+}

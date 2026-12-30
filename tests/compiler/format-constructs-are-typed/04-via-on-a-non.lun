@@ -1,0 +1,5 @@
+format F {
+    layout {
+        n: u8 via Deflate
+    }
+}

@@ -1,0 +1,15 @@
+// §3.2: LIFO, and the arguments are evaluated when the scope is left.
+fn say(v: u64) {
+    emit v;
+}
+fn main() {
+    let mut n: u64 = 1;
+    defer say(n);
+    defer say(n + 10);
+    n = 5;
+    {
+        defer say(100);
+        emit "inside";
+    }
+    emit "end";
+}

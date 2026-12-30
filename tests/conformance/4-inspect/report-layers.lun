@@ -1,0 +1,15 @@
+// §4: each layer stands on its own; a `meta` key that cannot be computed is void.
+format T {
+    sig @0 { b"AB" } layout {
+        magic: [2]u8,
+        n: u8
+    }
+    meta {
+        count: layout.n
+    }
+}
+fn main(args: []Path) -> void ! IoError with cap::read(args[0]) {
+    let file = try File::open(args[0], OpenMode::ReadOnly);
+    let r = inspect file { identity, structure using T, meta using T };
+    emit (r.identity.matches(T), r.structure.ok, r.meta);
+}

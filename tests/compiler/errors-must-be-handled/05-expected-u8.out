@@ -1,0 +1,3 @@
+--- stderr
+05-expected-u8.lun:10:5: type error: in `f`: expected `u8`, found `u8 ! E` (handle the error with `try` or `match`)
+--- exit 2

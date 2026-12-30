@@ -1,0 +1,3 @@
+--- stderr
+negative-shift.lun:5:5: runtime error: shift by the width of the number or more
+--- exit 2

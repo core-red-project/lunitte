@@ -1,0 +1,4 @@
+1
+--- stderr
+overflow.lun:2:38: runtime error: arithmetic overflow
+--- exit 2

@@ -1,0 +1,28 @@
+
+use std::File;
+
+fn size(path: Path) -> u64 ! IoError, BoundsError with cap::read(path) {
+    let file = try File::open(path, OpenMode::ReadOnly);
+    defer file.close();
+    let mut n: u64 = 0;
+    for chunk in try file.stream(7) {
+        emit chunk;
+        n = n + chunk.len() as u64;
+    }
+    return n;
+}
+
+fn main(args: []Path) -> void ! IoError, BoundsError
+    with cap::read(args[0]), cap::write(args[0])
+{
+    emit try size(args[0]);
+    let mut file = try File::open(args[0], OpenMode::ReadWrite);
+    defer file.close();
+    let bytes = file.binary();
+    emit (bytes.len(), try bytes[2..6], try bytes[0..=1] == b"01");
+    try file.write_all_at(2 as Offset, b"XY");
+    try file.flush();
+    emit try bytes[0..8];
+    match bytes[10..40] { Ok(_) -> emit 1, Err(e) -> emit e, }
+    try file.write_all_at(19 as Offset, b"too long");
+}
