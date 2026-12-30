@@ -615,6 +615,8 @@ pub struct Site {
     /// Empty for the root file.
     pub module: String,
     pub span: Option<Span>,
+    /// The function it is in, as a traceback names it.
+    pub function: String,
 }
 
 #[derive(Debug, Default)]

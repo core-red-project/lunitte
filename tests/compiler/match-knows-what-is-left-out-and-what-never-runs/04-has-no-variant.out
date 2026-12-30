@@ -1,4 +1,12 @@
 --- stderr
-04-has-no-variant.lun:7:5: type error: in `f`: `E` has no variant `Aa`
-04-has-no-variant.lun:7:5: type error: in `f`: `match` on `E` does not cover every case
+error[E0602]: in `f`: `E` has no variant `Aa`
+  --> 04-has-no-variant.lun:7:5
+   |
+ 7 |     match e {
+   |     ^^^^^
+error[E0609]: in `f`: `match` on `E` does not cover every case
+  --> 04-has-no-variant.lun:7:5
+   |
+ 7 |     match e {
+   |     ^^^^^
 --- exit 2

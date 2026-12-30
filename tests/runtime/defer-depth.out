@@ -9,5 +9,17 @@
 1000
 0
 --- stderr
-defer-depth.lun:5:5: runtime error: stack overflow: calls nest too deeply
+defer-depth.lun:4:5: runtime error: stack overflow: calls nest too deeply
+  called from defer-depth.lun:4:5 in `down`
+  called from defer-depth.lun:4:5 in `down`
+  called from defer-depth.lun:4:5 in `down`
+  called from defer-depth.lun:4:5 in `down`
+  called from defer-depth.lun:4:5 in `down`
+  called from defer-depth.lun:4:5 in `down`
+  called from defer-depth.lun:4:5 in `down`
+  called from defer-depth.lun:4:5 in `down`
+  … 9988 more calls
+  called from defer-depth.lun:4:5 in `down`
+  called from defer-depth.lun:3:41 in `down`
+  called from defer-depth.lun:6:13 in `main`
 --- exit 2

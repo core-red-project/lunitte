@@ -1,3 +1,8 @@
 --- stderr
-let-is-read-only.lun:7:5: type error: cannot mutate immutable binding `s`
+error[E1005]: cannot mutate immutable binding `s`
+  --> let-is-read-only.lun:7:5
+   |
+ 7 |     s.n = 2;
+   |     ^
+   = help: declare it with `let mut s` to change it
 --- exit 2

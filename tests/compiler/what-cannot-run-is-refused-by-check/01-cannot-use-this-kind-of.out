@@ -1,3 +1,7 @@
 --- stderr
-01-cannot-use-this-kind-of.lun:1:1: type error: in `F`: a `format` cannot use this kind of expression
+error[E0703]: in `F`: a `format` cannot use this kind of expression
+  --> 01-cannot-use-this-kind-of.lun:1:1
+   |
+ 1 | format F {
+   | ^^^^^^
 --- exit 2

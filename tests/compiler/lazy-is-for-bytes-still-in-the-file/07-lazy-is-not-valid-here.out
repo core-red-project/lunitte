@@ -1,3 +1,7 @@
 --- stderr
-07-lazy-is-not-valid-here.lun:1:1: type error: in `a`: `@lazy` is not valid here
+error[E0402]: in `a`: `@lazy` is not valid here
+  --> 07-lazy-is-not-valid-here.lun:1:1
+   |
+ 1 | format F {
+   | ^^^^^^
 --- exit 2

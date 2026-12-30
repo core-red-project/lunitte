@@ -1,3 +1,7 @@
 --- stderr
-02-has-no-field-nope.lun:10:5: type error: in `f`: `format record` has no field `nope`
+error[E0508]: in `f`: `format record` has no field `nope`
+   --> 02-has-no-field-nope.lun:10:10
+    |
+ 10 |     emit v.nope;
+    |          ^^^^^^
 --- exit 2

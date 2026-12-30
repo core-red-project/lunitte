@@ -1,8 +1,8 @@
 //! `match` and patterns.
 
 use super::{
-    CmpOp, Decl, Expr, HashMap, Inst, IntTy, Lower, Reg, Result, Stmt, Term, Ty, Val, WideOp, ast,
-    int_of, variant_of,
+    CmpOp, Decl, Expr, ExprKind, HashMap, Inst, IntTy, Lower, Reg, Result, Stmt, Term, Ty, Val,
+    WideOp, ast, int_of, variant_of,
 };
 
 impl<'p> Lower<'p> {
@@ -78,12 +78,12 @@ impl<'p> Lower<'p> {
     /// Goes on if `value` matches `pattern`, binding its names, and to `no`
     /// otherwise.
     pub(super) fn pattern(&mut self, value: &Val, pattern: &'p Expr, no: u32) -> Result {
-        match pattern {
-            Expr::Wildcard => return Ok(()),
-            Expr::Ident(name) if self.facts.binds(pattern) => {
+        match &pattern.kind {
+            ExprKind::Wildcard => return Ok(()),
+            ExprKind::Ident(name) if self.facts.binds(pattern) => {
                 return self.bind(name, value.clone(), false);
             }
-            Expr::Range {
+            ExprKind::Range {
                 start,
                 end,
                 inclusive,
@@ -95,7 +95,7 @@ impl<'p> Lower<'p> {
                 self.require_order(below, value, &last, no);
                 return Ok(());
             }
-            Expr::Binary {
+            ExprKind::Binary {
                 op: ast::BinaryOp::BitOr,
                 left,
                 right,
@@ -109,11 +109,11 @@ impl<'p> Lower<'p> {
                 self.goto(yes);
                 return Ok(());
             }
-            Expr::Int(_)
-            | Expr::Bool(_)
-            | Expr::Str(_)
-            | Expr::Bytes(_)
-            | Expr::Unary {
+            ExprKind::Int(_)
+            | ExprKind::Bool(_)
+            | ExprKind::Str(_)
+            | ExprKind::Bytes(_)
+            | ExprKind::Unary {
                 op: ast::UnaryOp::Neg,
                 ..
             } => {
@@ -138,7 +138,7 @@ impl<'p> Lower<'p> {
                 self.require(c, no);
                 return Ok(());
             }
-            Expr::Tuple(items) => {
+            ExprKind::Tuple(items) => {
                 let Ty::Tuple(types) = value.ty.clone() else {
                     return Err(self.unsupported("this pattern"));
                 };
@@ -229,10 +229,10 @@ impl<'p> Lower<'p> {
 
     /// The `enum` a pattern over one of several errors names, if it names one.
     pub(super) fn error_of(&self, pattern: &Expr, errors: &[String]) -> Result<Ty> {
-        let path = match pattern {
-            Expr::Path(p) => Some(p),
-            Expr::Call { callee, .. } => match &**callee {
-                Expr::Path(p) => Some(p),
+        let path = match &pattern.kind {
+            ExprKind::Path(p) => Some(p),
+            ExprKind::Call { callee, .. } => match &callee.kind {
+                ExprKind::Path(p) => Some(p),
                 _ => None,
             },
             _ => None,

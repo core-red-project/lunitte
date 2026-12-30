@@ -21,8 +21,8 @@ use crate::ir::{BinOp, Block, CmpOp, Function, Inst, IntTy, Native, Program, Reg
 use crate::wide::WideOp;
 use lunitte_syntax::Span;
 use lunitte_syntax::ast::{
-    self, ClassDecl, Expr, FieldSpec, FnDecl, GenericParam, Item, Receiver, Stmt, StructDecl,
-    TypeExpr,
+    self, ClassDecl, Expr, ExprKind, FieldSpec, FnDecl, GenericParam, Item, Receiver, Stmt,
+    StructDecl, TypeExpr,
 };
 use lunitte_typecheck::{Facts, Type};
 use std::cell::RefCell;
@@ -31,6 +31,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 /// Something that cannot be compiled.
 #[derive(Debug, Clone)]
 pub struct LowerError {
+    pub code: &'static str,
     pub module: String,
     pub span: Option<Span>,
     pub message: String,
@@ -213,10 +214,10 @@ fn error_names(errors: &[TypeExpr]) -> Vec<String> {
 
 /// The variant a pattern names, and the patterns of what it carries.
 fn variant_of(pattern: &Expr) -> Option<(&str, &[Expr])> {
-    match pattern {
-        Expr::Ident(name) => Some((name, &[])),
-        Expr::Path(path) => Some((path.last()?, &[])),
-        Expr::Call { callee, args, .. } => Some((variant_of(callee)?.0, args)),
+    match &pattern.kind {
+        ExprKind::Ident(name) => Some((name, &[])),
+        ExprKind::Path(path) => Some((path.last()?, &[])),
+        ExprKind::Call { callee, args, .. } => Some((variant_of(callee)?.0, args)),
         _ => None,
     }
 }
@@ -285,6 +286,8 @@ struct Frame<'p> {
     /// What is being compiled, which says what class `super` starts above.
     decl: Option<&'p FnDecl>,
     module: String,
+    /// The name of what is being compiled, for tracebacks.
+    name: String,
     subst: Subst,
     refs: Vec<bool>,
     blocks: Vec<(Vec<Inst>, Option<Term>, Option<u32>)>,
@@ -417,6 +420,7 @@ fn lower_as(program: &ast::Program, facts: &Facts, roots: Roots) -> Result<(Prog
         .and_then(|t| lunitte_syntax::parse(&t).ok());
     let Some(prelude) = prelude else {
         return Err(LowerError {
+            code: "E0902",
             module: "std".to_owned(),
             span: None,
             message: "the standard library does not parse".to_owned(),
@@ -570,7 +574,7 @@ fn lower_with<'p>(
         }
         Roots::Main => {
             let Some((main, module)) = l.functions.get("main").cloned() else {
-                return Err(l.fail("there is no `fn main`"));
+                return Err(l.fail("E0905", "there is no `fn main`"));
             };
             l.grants(main)?;
             l.codecs(&used)?;
@@ -589,10 +593,13 @@ fn lower_with<'p>(
                     l.grants(decl)?;
                     let grants = std::mem::take(&mut l.out.grants);
                     let args = match test.args.first() {
-                        Some(Expr::Array(items)) => items
+                        Some(Expr {
+                            kind: ExprKind::Array(items),
+                            ..
+                        }) => items
                             .iter()
-                            .filter_map(|item| match item {
-                                Expr::Str(s) => Some(s.clone()),
+                            .filter_map(|item| match &item.kind {
+                                ExprKind::Str(s) => Some(s.clone()),
                                 _ => None,
                             })
                             .collect(),
@@ -691,8 +698,9 @@ impl<'p> Lower<'p> {
         }
     }
 
-    fn fail(&self, message: impl Into<String>) -> LowerError {
+    fn fail(&self, code: &'static str, message: impl Into<String>) -> LowerError {
         LowerError {
+            code,
             module: self.frame.module.clone(),
             span: self.frame.span,
             message: message.into(),
@@ -700,7 +708,7 @@ impl<'p> Lower<'p> {
     }
 
     fn unsupported(&self, what: &str) -> LowerError {
-        self.fail(format!("`lunitte` cannot compile {what} yet"))
+        self.fail("E0901", format!("`lunitte` cannot compile {what} yet"))
     }
 
     // Code.
@@ -757,6 +765,7 @@ impl<'p> Lower<'p> {
         self.out.sites.push(Site {
             module: self.frame.module.clone(),
             span,
+            function: self.frame.name.clone(),
         });
     }
 
@@ -811,6 +820,12 @@ impl<'p> Lower<'p> {
             boxed,
             decl: Some(p.decl),
             module: p.module.clone(),
+            name: match &p.this {
+                Some(Ty::Class(ty, _) | Ty::Struct(ty, _) | Ty::Enum(ty, _)) => {
+                    format!("{ty}.{}", p.decl.name)
+                }
+                _ => p.decl.name.clone(),
+            },
             subst: p.subst.clone(),
             blocks: vec![(Vec::new(), None, None)],
             scopes: vec![HashMap::new()],

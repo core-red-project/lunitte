@@ -1,3 +1,7 @@
 --- stderr
-03-cannot-annotate-a-struct.lun:4:1: type error: in `S`: `@c` cannot annotate a struct
+error[E0404]: in `S`: `@c` cannot annotate a struct
+  --> 03-cannot-annotate-a-struct.lun:4:1
+   |
+ 4 | @c struct S {}
+   | ^
 --- exit 2

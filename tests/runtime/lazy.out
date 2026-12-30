@@ -6,5 +6,5 @@
 (11, "hel")
 12
 --- stderr
-lazy.lun:36:5: runtime error: IoError: resource modified during inspection
+lazy.lun:37:5: runtime error: IoError: resource modified during inspection
 --- exit 2

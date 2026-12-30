@@ -66,7 +66,7 @@ fn field_annotations_are_checked() {
 }
 
 #[test]
-fn errors_point_at_their_statement() {
+fn errors_point_at_their_expression() {
     let src =
         "struct S { a: Nope }\nfn f() -> void {\n  let x = 1;\n  if true {\n    emit y;\n  }\n}";
     let program = lex(src).ok().and_then(|t| parse(&t).ok());
@@ -77,7 +77,7 @@ fn errors_point_at_their_statement() {
         .iter()
         .filter_map(|d| d.span.map(|s| &src[s.start..s.end]))
         .collect();
-    assert_eq!(at, ["struct", "emit"], "{errors:?}");
+    assert_eq!(at, ["struct", "y"], "{errors:?}");
 }
 
 #[test]

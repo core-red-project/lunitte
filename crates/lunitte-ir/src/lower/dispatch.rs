@@ -20,7 +20,7 @@ impl<'p> Lower<'p> {
             return Ok(*id);
         }
         if self.instances.len() >= MAX_INSTANCES {
-            return Err(self.fail("generic code is instantiated without end"));
+            return Err(self.fail("E0904", "generic code is instantiated without end"));
         }
         let id = self.out.functions.len() as u32;
         self.out.functions.push(Function::default());

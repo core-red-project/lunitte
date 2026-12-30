@@ -11,6 +11,7 @@ use std::fmt;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LinkError {
+    pub code: &'static str,
     /// The module the error is in, empty for the root file.
     pub module: String,
     pub span: Option<Span>,
@@ -93,6 +94,7 @@ pub fn link_packages(
     while let Some(from) = pending.pop_front() {
         for (path, alias, span) in uses(&modules[from].program) {
             let fail = |module: &str, span: Option<Span>, message: String| LinkError {
+                code: "E0202",
                 module: module.to_owned(),
                 span,
                 message,
@@ -119,10 +121,14 @@ pub fn link_packages(
                 let label = candidate.join("::");
                 let source = read(candidate).map_err(|e| fail(&here, Some(span), e))?;
                 let Some(source) = source else { continue };
-                let tokens =
-                    lex(&source).map_err(|e| fail(&label, Some(e.span), e.message.clone()))?;
-                let program =
-                    parse(&tokens).map_err(|e| fail(&label, Some(e.span), e.message.clone()))?;
+                let tokens = lex(&source).map_err(|e| LinkError {
+                    code: e.code,
+                    ..fail(&label, Some(e.span), e.message.clone())
+                })?;
+                let program = parse(&tokens).map_err(|e| LinkError {
+                    code: e.code,
+                    ..fail(&label, Some(e.span), e.message.clone())
+                })?;
                 let of = modules.len();
                 modules.push(Module { label, program });
                 loaded.insert(candidate.to_vec(), of);
@@ -169,6 +175,7 @@ pub fn link_packages(
         }
     }
     flatten(&mut out.items).map_err(|e| LinkError {
+        code: "E0203",
         module: String::new(),
         span: None,
         message: e.message,
@@ -206,6 +213,7 @@ fn resolve_names(modules: &mut [Module], imports: &[Import]) -> Result<(), LinkE
         for import in imports.iter().filter(|i| i.from == at) {
             let alias = &import.alias;
             let fail = |message: String| LinkError {
+                code: "E0204",
                 module: module.label.clone(),
                 span: Some(import.span),
                 message,
@@ -238,6 +246,7 @@ fn resolve_names(modules: &mut [Module], imports: &[Import]) -> Result<(), LinkE
             let mut resolver = Resolver::new(&scope, &declared, &namespaces);
             resolver.item(item);
             let fail = |message: String| LinkError {
+                code: "E0205",
                 module: module.label.clone(),
                 span: Some(*span),
                 message,
@@ -290,6 +299,7 @@ fn check_exports(modules: &[Module], own: &[Names], imports: &[Import]) -> Resul
             signature(item, *exported, &public, &mut shown);
             if let Some(name) = shown.iter().find(|n| private.contains(n.as_str())) {
                 return Err(LinkError {
+                    code: "E0206",
                     module: module.label.clone(),
                     span: Some(*span),
                     message: format!("`{name}` is private and part of a `pub` signature"),
@@ -422,6 +432,7 @@ fn resolve(
     seen: &mut Vec<String>,
 ) -> Result<FormatDecl, ParseSyntaxError> {
     let error = |message: String| ParseSyntaxError {
+        code: "E0201",
         message,
         span: format.span,
     };

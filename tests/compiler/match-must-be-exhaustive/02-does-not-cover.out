@@ -1,3 +1,7 @@
 --- stderr
-02-does-not-cover.lun:7:5: type error: in `f`: `match` on `E` does not cover every case
+error[E0609]: in `f`: `match` on `E` does not cover every case
+  --> 02-does-not-cover.lun:7:5
+   |
+ 7 |     match e {
+   |     ^^^^^
 --- exit 2

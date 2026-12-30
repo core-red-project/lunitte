@@ -12,7 +12,8 @@ format Outer {
     layout { size: u8, @lazy inner: [size]u8 }
 }
 
-fn main(args: []Path) -> void ! IoError, FormatError, BoundsError, ParseError with cap::read(args[0]), cap::write(args[0]) {
+fn main(args: []Path) -> void ! IoError, FormatError, BoundsError, ParseError
+    with cap::read(args[0]), cap::write(args[0]) {
     let mut file = try File::open(args[0], OpenMode::ReadWrite);
     let b = try inspect file using Blob;
     emit (b.data.len(), b.meta.body.len(), b.meta.length, b.data);

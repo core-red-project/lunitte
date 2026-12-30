@@ -1,3 +1,7 @@
 --- stderr
-06-cannot-contain-itself.lun:5:1: type error: in `N`: a `struct` cannot contain itself: its size would be infinite; use a `class`
+error[E0324]: in `N`: a `struct` cannot contain itself: its size would be infinite; use a `class`
+  --> 06-cannot-contain-itself.lun:5:1
+   |
+ 5 | struct N {
+   | ^^^^^^
 --- exit 2

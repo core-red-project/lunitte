@@ -1,3 +1,7 @@
 --- stderr
-02-does-not-implement-ord.lun:11:5: type error: in `f`: `S` does not implement `Ord`
+error[E0523]: in `f`: `S` does not implement `Ord`
+   --> 02-does-not-implement-ord.lun:11:12
+    |
+ 11 |     return max(s, s);
+    |            ^^^^^^^^^
 --- exit 2

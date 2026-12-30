@@ -1,3 +1,7 @@
 --- stderr
-02-unknown-annotation.lun:1:1: type error: in `S`: unknown annotation `@nope`
+error[E0403]: in `S`: unknown annotation `@nope`
+  --> 02-unknown-annotation.lun:1:1
+   |
+ 1 | @nope struct S {}
+   | ^
 --- exit 2

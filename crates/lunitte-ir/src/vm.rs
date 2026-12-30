@@ -17,8 +17,40 @@ pub const MAX_FRAMES: usize = 10_000;
 pub struct Trap {
     pub message: String,
     pub site: u32,
+    /// The sites of the calls it happened under, the innermost first.
+    pub calls: Vec<u32>,
     /// `main` returned an error: `message` shows it.
     pub uncaught: bool,
+}
+
+/// One line of a traceback: the call at `place`, made by `function`. Empty
+/// for a call the compiler wrote, which has no function to name.
+#[must_use]
+pub fn called_from(place: &str, function: &str) -> String {
+    if function.is_empty() {
+        return String::new();
+    }
+    format!(
+        "  called from {} in `{function}`",
+        place.trim_end_matches(':')
+    )
+}
+
+/// The lines under a trap, leaving out the middle of a deep recursion.
+#[must_use]
+pub fn traceback(calls: &[&str]) -> String {
+    const FIRST: usize = 8;
+    const LAST: usize = 3;
+    let calls: Vec<&str> = calls.iter().copied().filter(|c| !c.is_empty()).collect();
+    let line = |call: &&str| format!("\n{call}");
+    if calls.len() <= FIRST + LAST + 1 {
+        return calls.iter().map(line).collect();
+    }
+    let (first, last) = (&calls[..FIRST], &calls[calls.len() - LAST..]);
+    let left = calls.len() - FIRST - LAST;
+    let first: String = first.iter().map(line).collect();
+    let last: String = last.iter().map(line).collect();
+    format!("{first}\n  … {left} more calls{last}")
 }
 
 /// The result of an operation on integers, or why there is none. Compiled code
@@ -137,6 +169,8 @@ fn compare(op: CmpOp, signed: bool, a: u64, b: u64) -> bool {
 
 struct Frame {
     function: u32,
+    /// Where it was called from.
+    site: u32,
     block: u32,
     at: usize,
     base: usize,
@@ -147,6 +181,7 @@ fn exceeded(message: &str) -> Trap {
     Trap {
         message: message.to_owned(),
         site: 0,
+        calls: Vec::new(),
         uncaught: true,
     }
 }
@@ -225,6 +260,7 @@ impl<'a> Vm<'a> {
         let spare = if self.trapped.is_some() { 64 } else { 0 };
         if self.frames.len() >= MAX_FRAMES + spare {
             return Err(Trap {
+                calls: Vec::new(),
                 uncaught: false,
                 message: "stack overflow: calls nest too deeply".to_owned(),
                 site,
@@ -235,6 +271,7 @@ impl<'a> Vm<'a> {
             .extend_from_slice(&self.code[function as usize].start);
         self.frames.push(Frame {
             function,
+            site,
             block: 0,
             at: 0,
             base,
@@ -340,6 +377,7 @@ impl<'a> Vm<'a> {
                         let trap = Trap {
                             message: "no `match` arm applies".to_owned(),
                             site: *site,
+                            calls: Vec::new(),
                             uncaught: false,
                         };
                         if let Some(frame) = self.frames.last_mut() {
@@ -361,7 +399,9 @@ impl<'a> Vm<'a> {
     }
 
     /// Goes to where the pending `defer`s are run. The first trap is reported.
-    fn unwind(&mut self, trap: Trap) -> Result<(), Trap> {
+    fn unwind(&mut self, mut trap: Trap) -> Result<(), Trap> {
+        // The first call is the one the program started with.
+        trap.calls = self.frames.iter().skip(1).rev().map(|f| f.site).collect();
         if !self.program.unwinds || trap.uncaught {
             return Err(trap);
         }
@@ -394,6 +434,7 @@ impl<'a> Vm<'a> {
         let trap = |message: &str, site: &u32| Trap {
             message: message.to_owned(),
             site: *site,
+            calls: Vec::new(),
             uncaught: false,
         };
         match inst {
@@ -569,6 +610,7 @@ impl<'a> Vm<'a> {
                 return Err(Trap {
                     message,
                     site: 0,
+                    calls: Vec::new(),
                     uncaught: true,
                 });
             }
@@ -615,6 +657,7 @@ impl<'a> Vm<'a> {
             .ok_or_else(|| Trap {
                 message: format!("index {index} is out of bounds"),
                 site,
+                calls: Vec::new(),
                 uncaught: false,
             })
     }

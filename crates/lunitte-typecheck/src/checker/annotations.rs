@@ -1,8 +1,8 @@
 //! Where each annotation may go and what it takes.
 
 use super::{
-    Annotation, AnnotationDecl, Bounds, Checker, Expr, FieldDecl, FieldSpec, FnDecl, Item,
-    LayoutField, Sig, Type, reflect,
+    Annotation, AnnotationDecl, Bounds, Checker, Expr, ExprKind, FieldDecl, FieldSpec, FnDecl,
+    Item, LayoutField, Sig, Type, reflect,
 };
 
 impl Checker {
@@ -16,7 +16,7 @@ impl Checker {
         for (at, a) in list.iter().enumerate() {
             // Reflection would only ever see the first.
             if list[..at].iter().any(|b| b.name == a.name) {
-                self.report(context, format!("`@{}` is written twice", a.name));
+                self.report("E0401", context, format!("`@{}` is written twice", a.name));
             }
             let builtin = matches!(
                 a.name.as_str(),
@@ -25,20 +25,24 @@ impl Checker {
             if builtin {
                 let args_ok = a.names.iter().all(Option::is_none)
                     && match a.name.as_str() {
-                        "deprecated" => matches!(a.args.as_slice(), [] | [Expr::Str(_)]),
+                        "deprecated" => matches!(a.args.as_slice(), [] | [Expr { kind: ExprKind::Str(_), .. }]),
                         "endian" => a.args.len() == 1,
                         _ => a.args.is_empty(),
                     }
                     // The arguments of `@test` are read by `test_rules`.
                     || a.name == "test";
                 if !allowed.contains(&a.name.as_str()) || !args_ok {
-                    self.report(context, format!("`@{}` is not valid here", a.name));
+                    self.report("E0402", context, format!("`@{}` is not valid here", a.name));
                 }
                 continue;
             }
             self.used(&a.name, None);
             let Some(params) = self.table.annotations.get(&a.name).cloned() else {
-                self.report(context, format!("unknown annotation `@{}`", a.name));
+                self.report(
+                    "E0403",
+                    context,
+                    format!("unknown annotation `@{}`", a.name),
+                );
                 continue;
             };
             if self
@@ -47,7 +51,11 @@ impl Checker {
                 .get(&a.name)
                 .is_some_and(|kinds| !kinds.iter().any(|k| k == kind))
             {
-                self.report(context, format!("`@{}` cannot annotate a {kind}", a.name));
+                self.report(
+                    "E0404",
+                    context,
+                    format!("`@{}` cannot annotate a {kind}", a.name),
+                );
             }
             let fits = reflect::bind(&params, a).is_some_and(|values| {
                 values
@@ -56,12 +64,16 @@ impl Checker {
                     .all(|(v, p)| self.fits(v, &p.ty, 0))
             });
             if !fits {
-                self.report(context, format!("wrong arguments for `@{}`", a.name));
+                self.report(
+                    "E0405",
+                    context,
+                    format!("wrong arguments for `@{}`", a.name),
+                );
             }
             let values = reflect::bind(&params, a).unwrap_or_default();
             for (value, p) in values.iter().zip(&params) {
                 for name in self.unknown_types(value, &p.ty) {
-                    self.report(context, format!("`{name}` is not a type"));
+                    self.report("E0406", context, format!("`{name}` is not a type"));
                 }
             }
         }
@@ -72,10 +84,14 @@ impl Checker {
         for p in params.unwrap_or_default() {
             let Some(value) = &p.default else { continue };
             if !self.fits(value, &p.ty, 0) {
-                self.report(annotation, format!("wrong default for `{}`", p.name));
+                self.report(
+                    "E0407",
+                    annotation,
+                    format!("wrong default for `{}`", p.name),
+                );
             }
             for name in self.unknown_types(value, &p.ty) {
-                self.report(annotation, format!("`{name}` is not a type"));
+                self.report("E0406", annotation, format!("`{name}` is not a type"));
             }
         }
     }
@@ -88,20 +104,33 @@ impl Checker {
         };
         let given = match (test.args.as_slice(), test.names.as_slice()) {
             ([], _) => Some(&[] as &[Expr]),
-            ([Expr::Array(items)], [Some(name)]) if name == "args" => Some(items.as_slice()),
+            (
+                [
+                    Expr {
+                        kind: ExprKind::Array(items),
+                        ..
+                    },
+                ],
+                [Some(name)],
+            ) if name == "args" => Some(items.as_slice()),
             _ => None,
         };
         let Some(given) = given else {
-            self.report(&d.name, "write `@test` or `@test(args: [\"file\", ..])`");
+            self.report(
+                "E0408",
+                &d.name,
+                "write `@test` or `@test(args: [\"file\", ..])`",
+            );
             return;
         };
         for path in given {
-            let inside = matches!(path, Expr::Str(p) if !p.is_empty()
+            let inside = matches!(&path.kind, ExprKind::Str(p) if !p.is_empty()
                 && !p.starts_with(['/', '\\'])
                 && !p.contains(':')
                 && p.split(['/', '\\']).all(|part| part != ".."));
             if !inside {
                 self.report(
+                    "E0409",
                     &d.name,
                     "the files of a test are named in quotes, relative and without `..`",
                 );
@@ -109,6 +138,7 @@ impl Checker {
         }
         if d.params.is_empty() != given.is_empty() {
             self.report(
+                "E0410",
                 &d.name,
                 "a test takes `args: []Path` exactly when `@test` names them",
             );
@@ -135,19 +165,26 @@ impl Checker {
             return;
         };
         if found.next().is_some() {
-            self.report(&decl.name, "`@target` is written twice");
+            self.report("E0411", &decl.name, "`@target` is written twice");
         }
         let kinds: Vec<String> = target
             .args
             .iter()
             .zip(&target.names)
             .filter_map(|(arg, name)| match (arg, name) {
-                (Expr::Ident(kind), None) if KINDS.contains(&kind.as_str()) => Some(kind.clone()),
+                (
+                    Expr {
+                        kind: ExprKind::Ident(kind),
+                        ..
+                    },
+                    None,
+                ) if KINDS.contains(&kind.as_str()) => Some(kind.clone()),
                 _ => None,
             })
             .collect();
         if kinds.is_empty() || kinds.len() != target.args.len() {
             self.report(
+                "E0412",
                 &decl.name,
                 format!("`@target` takes some of {}", KINDS.join(", ")),
             );
@@ -206,7 +243,7 @@ impl Checker {
         let name = name.clone();
         for (ty, scope) in found {
             for message in self.table.unmet(&ty, &scope) {
-                self.report(&name, message);
+                self.report("E0413", &name, message);
             }
         }
     }

@@ -1,5 +1,13 @@
 // Signatures of the standard library. Bodiless methods are provided by the runtime.
-enum IoError { NotFound, PermissionDenied, UnexpectedEof, ConcurrentModification, ClosedResource, Corrupted, Other }
+enum IoError {
+    NotFound,
+    PermissionDenied,
+    UnexpectedEof,
+    ConcurrentModification,
+    ClosedResource,
+    Corrupted,
+    Other
+}
 enum BoundsError { OutOfRange }
 enum ParseError { UnexpectedTag, InvalidLength, Truncated, LimitExceeded }
 enum IntegrityError { ChecksumMismatch }

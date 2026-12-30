@@ -3,7 +3,7 @@
 use super::{BYTE, Lower, Result, Subst, Ty, U64, Val, error_names, without_meta};
 use crate::decode::Wire;
 use crate::ir::{BinOp, CmpOp, Inst, IntTy, Native, Scan};
-use lunitte_syntax::ast::{Expr, FnDecl, Receiver, TypeExpr};
+use lunitte_syntax::ast::{Expr, ExprKind, FnDecl, Receiver, TypeExpr};
 use lunitte_typecheck::Reflect;
 use std::collections::BTreeSet;
 
@@ -92,10 +92,10 @@ impl<'p> Lower<'p> {
     pub(super) fn wire(&mut self, written: &'p TypeExpr) -> Result<(u32, Option<u32>)> {
         let (mut ty, mut lengths, mut length) = (written, Vec::new(), None);
         while let TypeExpr::Array { len, elem } = ty {
-            match &**len {
-                Expr::Int(n) => lengths.push(Some(*n)),
-                other if lengths.is_empty() => {
-                    length = Some(self.position(other)?.regs[0]);
+            match &len.kind {
+                ExprKind::Int(n) => lengths.push(Some(*n)),
+                _ if lengths.is_empty() => {
+                    length = Some(self.position(len)?.regs[0]);
                     lengths.push(None);
                 }
                 _ => return Err(self.unsupported("this array length")),
@@ -135,7 +135,17 @@ impl<'p> Lower<'p> {
         args: &'p [Expr],
     ) -> Result<Val> {
         let file = self.value_of(target)?;
-        if let (Ty::File, "matches", [Expr::Ident(format)]) = (&file.ty, name, args) {
+        if let (
+            Ty::File,
+            "matches",
+            [
+                Expr {
+                    kind: ExprKind::Ident(format),
+                    ..
+                },
+            ],
+        ) = (&file.ty, name, args)
+        {
             let format = self.format_id(format)?;
             return self.native(Native::Matches(format), file.regs, &Ty::Bool);
         }
@@ -239,7 +249,7 @@ impl<'p> Lower<'p> {
             let mut val = self.expr(arg)?;
             // The callee cannot reach a local of this function, but it can
             // change a list held by an object while it reads it.
-            if matches!(arg, Expr::Field { .. } | Expr::Index { .. }) {
+            if matches!(&arg.kind, ExprKind::Field { .. } | ExprKind::Index { .. }) {
                 val = self.cloned(val)?;
             }
             into.extend(val.regs);
@@ -262,9 +272,9 @@ impl<'p> Lower<'p> {
         }
         // A call that yields an `enum` may name one of its variants.
         if let (Some(name), Ok(ty @ Ty::Enum(..))) = (
-            match callee {
-                Expr::Ident(n) if !self.functions.contains_key(n) && n != "Some" => Some(n),
-                Expr::Path(p) => p.last(),
+            match &callee.kind {
+                ExprKind::Ident(n) if !self.functions.contains_key(n) && n != "Some" => Some(n),
+                ExprKind::Path(p) => p.last(),
                 _ => None,
             },
             self.type_of(whole),
@@ -272,8 +282,8 @@ impl<'p> Lower<'p> {
         {
             return self.construct(ty, name, args);
         }
-        match callee {
-            Expr::Ident(name) => match (name.as_str(), args) {
+        match &callee.kind {
+            ExprKind::Ident(name) => match (name.as_str(), args) {
                 ("Some", [value]) => {
                     let val = self.owned(value)?;
                     let inner = val.ty.clone();
@@ -308,7 +318,8 @@ impl<'p> Lower<'p> {
                     Ok(out)
                 }
             },
-            Expr::Path(path) if matches!(path.as_slice(), [t, f] if t == "File" && f == "open") => {
+            ExprKind::Path(path) if matches!(path.as_slice(), [t, f] if t == "File" && f == "open") =>
+            {
                 let [path, mode] = args else {
                     return Err(self.unsupported("this call"));
                 };
@@ -319,10 +330,10 @@ impl<'p> Lower<'p> {
                 let ty = Ty::Fallible(Box::new(Ty::File), vec!["IoError".to_owned()]);
                 self.native(Native::Open, vec![path, which], &ty)
             }
-            Expr::Path(path) if matches!(path.as_slice(), [t, f] if t == "Digest" && f == "sha256") => {
+            ExprKind::Path(path) if matches!(path.as_slice(), [t, f] if t == "Digest" && f == "sha256") => {
                 self.native(Native::Sha256, Vec::new(), &Ty::Digest)
             }
-            Expr::Path(path)
+            ExprKind::Path(path)
                 if matches!(path.as_slice(), [t, f]
                     if (t == "Directory" || t == "Archive") && f == "open") =>
             {
@@ -338,7 +349,7 @@ impl<'p> Lower<'p> {
                 let ty = Ty::Fallible(Box::new(ty), vec!["IoError".to_owned()]);
                 self.native(op, vec![from], &ty)
             }
-            Expr::Path(path) => {
+            ExprKind::Path(path) => {
                 // `Type::function(...)`.
                 let Some((method, owner)) = path.split_last() else {
                     return Err(self.unsupported("this call"));
@@ -364,7 +375,7 @@ impl<'p> Lower<'p> {
                 });
                 Ok(out)
             }
-            Expr::Field { target, field } => {
+            ExprKind::Field { target, field } => {
                 self.method_call(whole, target, field, turbofish, args)
             }
             _ => Err(self.unsupported("this call")),
@@ -432,7 +443,7 @@ impl<'p> Lower<'p> {
         turbofish: &'p [TypeExpr],
         args: &'p [Expr],
     ) -> Result<Val> {
-        let is_super = matches!(target, Expr::Ident(n) if n == "super");
+        let is_super = matches!(&target.kind, ExprKind::Ident(n) if n == "super");
         let mut ty = if is_super {
             self.base_of_current()?
         } else {
@@ -477,7 +488,17 @@ impl<'p> Lower<'p> {
                 _ => Err(self.unsupported(&format!("the method `{name}` of lists"))),
             };
         }
-        if let (Ty::Identity, "matches", [Expr::Ident(format)]) = (&ty, name, args) {
+        if let (
+            Ty::Identity,
+            "matches",
+            [
+                Expr {
+                    kind: ExprKind::Ident(format),
+                    ..
+                },
+            ],
+        ) = (&ty, name, args)
+        {
             let identity = self.value_of(target)?;
             let format = self.format_id(format)?;
             return self.native(Native::Matches(format), vec![identity.regs[1]], &Ty::Bool);
@@ -530,7 +551,7 @@ impl<'p> Lower<'p> {
         let subst = self.bindings_of(decl, own.unwrap_or_default(), whole, turbofish, args)?;
         self.arguments(args, &mut regs)?;
         // For `a < b` the whole is the `bool`, not what `compare` returns.
-        let ret = if through_table && !matches!(whole, Expr::Binary { .. }) {
+        let ret = if through_table && !matches!(&whole.kind, ExprKind::Binary { .. }) {
             self.type_of(whole)?
         } else {
             let mut with_self = subst.clone();

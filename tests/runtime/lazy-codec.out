@@ -1,3 +1,4 @@
 --- stderr
 lazy-codec.lun:5:9: runtime error: in codec `Peeks`: a `@lazy` field cannot be read from the input of a codec
+  called from lazy-codec.lun:17:5 in `main`
 --- exit 2

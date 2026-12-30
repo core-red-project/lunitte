@@ -8,15 +8,20 @@ macro_rules! say {
     }};
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+mod doctor;
 mod formatting;
 mod inspecting;
+mod linting;
 mod program;
+mod report;
 mod testing;
 use formatting::run_fmt;
 use inspecting::run_inspect;
 use program::{
-    Analysed, Loaded, Source, analyse, link, load, locate, lowers, module_file, project,
+    Analysed, Loaded, Source, analyse, link, load, locate, lowers, module_file, project, warned,
 };
+use report::Problem;
 use testing::test_command;
 #[cfg_attr(target_arch = "wasm32", path = "build_wasm.rs")]
 mod build;
@@ -29,6 +34,7 @@ use lunitte_formats::{FormatRegistry, Value, inspect_with, quad_to_f64};
 use lunitte_host_native::NativeHost;
 use lunitte_ir::codecs::UserCodecs;
 use lunitte_ir::limits::{Limits, MEMORY_EXCEEDED, MEMORY_VARIABLE, TIME_EXCEEDED, TIME_VARIABLE};
+use lunitte_ir::vm::{called_from, traceback};
 use lunitte_syntax::{Item, Program, Span};
 use lunitte_typecheck::Facts;
 use packages::{MANIFEST, Manifest, Mode, Project};
@@ -37,6 +43,7 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::time::Instant;
 
 const EXIT_INVALID: u8 = 1;
 const EXIT_ERROR: u8 = 2;
@@ -47,6 +54,10 @@ fn main() -> ExitCode {
         print_usage();
         return ExitCode::from(EXIT_ERROR);
     };
+
+    let mut args: Vec<String> = args.collect();
+    report::flags(&cmd, &mut args);
+    let args = args.into_iter();
 
     match cmd.as_str() {
         "--version" | "-V" => {
@@ -70,8 +81,10 @@ fn main() -> ExitCode {
             }
             run_fmt(&paths, !flags.is_empty())
         }
+        "doctor" => doctor_command(args.count()),
         "test" => test_command(args.collect()),
         "check" => one_file("check", args, run_check),
+        "lint" => one_file("lint", args, linting::run_lint),
         "build" => {
             let (release, rest): (Vec<_>, Vec<_>) = args.partition(|a| a == "--release");
             let release = !release.is_empty();
@@ -115,6 +128,21 @@ fn one_file(
         eprintln!("error: usage: lunitte {command} <file>");
         ExitCode::from(EXIT_ERROR)
     }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn doctor_command(arguments: usize) -> ExitCode {
+    if arguments > 0 {
+        eprintln!("error: usage: lunitte doctor [--json]");
+        return ExitCode::from(EXIT_ERROR);
+    }
+    doctor::run_doctor()
+}
+
+#[cfg(target_arch = "wasm32")]
+fn doctor_command(_: usize) -> ExitCode {
+    eprintln!("error: there is no toolchain to look at on WebAssembly");
+    ExitCode::from(EXIT_ERROR)
 }
 
 fn fetch_command(command: &str, mut args: Vec<String>, mode: Mode) -> ExitCode {
@@ -171,7 +199,8 @@ fn run_lex(path: &str) -> ExitCode {
             ExitCode::SUCCESS
         }
         Err(err) => {
-            eprintln!("lex error in `{path}`: {err}");
+            let problem = Problem::new(String::new(), Some(err.span), err.code, err.message);
+            eprint!("{}", problem.show(path));
             ExitCode::from(EXIT_ERROR)
         }
     }
@@ -208,18 +237,22 @@ fn run_parse(path: &str) -> ExitCode {
     let tokens = match lunitte_syntax::lex(&source) {
         Ok(t) => t,
         Err(err) => {
-            eprintln!("lex error in `{path}`: {err}");
+            let problem = Problem::new(String::new(), Some(err.span), err.code, err.message);
+            eprint!("{}", problem.show(path));
             return ExitCode::from(EXIT_ERROR);
         }
     };
 
-    match lunitte_syntax::parse(&tokens) {
+    match lunitte_syntax::parse_all(&tokens) {
         Ok(program) => {
             say!("ok: {path} ({} top-level items)", program.items.len());
             ExitCode::SUCCESS
         }
-        Err(err) => {
-            eprintln!("parse error in `{path}`: {err}");
+        Err(errors) => {
+            for err in errors {
+                let problem = Problem::new(String::new(), Some(err.span), err.code, err.message);
+                eprint!("{}", problem.show(path));
+            }
             ExitCode::from(EXIT_ERROR)
         }
     }
@@ -230,9 +263,11 @@ fn run_check(path: &str) -> ExitCode {
         Ok(loaded) => loaded,
         Err(code) => return code,
     };
-    if let Err(p) = lowers(&loaded.program, &loaded.facts) {
-        let place = locate(&loaded.target.entry, &p.module, p.span);
-        eprintln!("{place} {}: {}", p.label, p.message);
+    let start = Instant::now();
+    let lowered = lowers(&loaded.program, &loaded.facts);
+    report::step(start, || "checked that it compiles".to_owned());
+    if let Err(p) = lowered {
+        eprint!("{}", p.show(&loaded.target.entry));
         return ExitCode::from(EXIT_ERROR);
     }
     say!("ok: {path} passed type, capability, and format checks");
@@ -276,15 +311,24 @@ fn run_program(path: &str, args: Vec<String>) -> ExitCode {
     // Errors are placed in the file the program starts from, which `path` only
     // names when it is not a directory.
     let path = loaded.target.entry.as_str();
+    let start = Instant::now();
     let program = match lunitte_ir::lower(&loaded.program, &loaded.facts) {
-        Ok(program) => program,
+        Ok(program) => {
+            report::step(start, || {
+                format!("compiled {} functions", program.functions.len())
+            });
+            program
+        }
         Err(err) => {
-            let place = locate(path, &err.module, err.span);
-            eprintln!("{place} error: {}", err.message);
+            let problem = Problem::new(err.module, err.span, err.code, err.message);
+            eprint!("{}", problem.show(path));
             return ExitCode::from(EXIT_ERROR);
         }
     };
-    match execute(path, &program, args) {
+    let start = Instant::now();
+    let done = execute(path, &program, args);
+    report::step(start, || "ran `main`".to_owned());
+    match done {
         Ok(()) => ExitCode::SUCCESS,
         Err(Failed::Stopped) => ExitCode::from(EXIT_ERROR),
         Err(Failed::Uncaught(message)) => {
@@ -335,9 +379,20 @@ fn execute(path: &str, program: &lunitte_ir::ir::Program, args: Vec<String>) -> 
         Err(trap) => {
             let site = &program.sites[trap.site as usize];
             let place = locate(path, &site.module, site.span);
+            let calls: Vec<String> = trap
+                .calls
+                .iter()
+                .map(|at| {
+                    let site = &program.sites[*at as usize];
+                    let place = locate(path, &site.module, site.span);
+                    called_from(&place, &site.function)
+                })
+                .collect();
+            let calls: Vec<&str> = calls.iter().map(String::as_str).collect();
             Err(Failed::At(format!(
-                "{place} runtime error: {}",
-                trap.message
+                "{place} runtime error: {}{}",
+                trap.message,
+                traceback(&calls)
             )))
         }
     }
@@ -378,12 +433,17 @@ fn print_usage() {
     say!("  lunitte fetch [dir]                        Download a project's dependencies");
     say!("  lunitte update [dir]                       Move dependencies to their newest commit");
     say!("  lunitte check <file>                       Run static checks");
+    say!("  lunitte doctor                             Check the toolchain and the project");
+    say!("  lunitte lint <file|dir>                    Report likely mistakes");
     say!("  lunitte run <file> [args...]               Run `main`");
     say!("  lunitte test <file|dir>                    Run the `@test` functions");
     say!("  lunitte build <file|dir> [-o <out>]        Compile to an executable");
     say!("                [--release]                  Optimized by LLVM; needs clang");
     say!("  lunitte inspect <spec> <format> <target>   Inspect a file using a format");
     say!("  lunitte --version                          Print version information");
+    say!("");
+    say!("--json writes each diagnostic and each test result as an object on a line.");
+    say!("--verbose says on standard error what was done and how long it took.");
     say!("");
     say!("Limits of `run` and `test`: --max-memory <size> (as in 64M) and --timeout <seconds>,");
     say!("before the file in `run`. A built program reads {MEMORY_VARIABLE} and {TIME_VARIABLE}.");

@@ -1,3 +1,7 @@
 --- stderr
-04-not-an-interface.lun:1:1: type error: in `T`: bound `u8` is not an interface
+error[E0311]: in `T`: bound `u8` is not an interface
+  --> 04-not-an-interface.lun:1:1
+   |
+ 1 | fn f<T: u8>(x: T) -> void {}
+   | ^^
 --- exit 2

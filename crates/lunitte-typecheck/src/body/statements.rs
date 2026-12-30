@@ -1,7 +1,7 @@
 //! Statements and what may be written to.
 
 use super::{
-    BTreeMap, Block, Body, DefKind, Expr, Stmt, Type, TypeError, UnaryOp, Visibility,
+    BTreeMap, Block, Body, DefKind, Expr, ExprKind, Stmt, Type, TypeError, UnaryOp, Visibility,
     holds_nothing_to_show, root, settle, without_meta,
 };
 
@@ -9,9 +9,17 @@ impl Body<'_> {
     pub(super) fn block(&mut self, block: &Block) {
         self.scopes.push(BTreeMap::new());
         let outer = self.checker.at;
+        let mut left = false;
         for (i, stmt) in block.stmts.iter().enumerate() {
-            self.checker.locate(block.spans.get(i).copied().or(outer));
+            let span = block.spans.get(i).copied().or(outer);
+            self.checker.locate(span);
+            // Only the first of them is said.
+            if left {
+                let message = "nothing reaches this statement".to_owned();
+                self.checker.lint("W0103", span, message);
+            }
             self.stmt(stmt);
+            left = !left && self.exits(stmt, true);
         }
         self.checker.locate(outer);
         self.scopes.pop();
@@ -27,20 +35,25 @@ impl Body<'_> {
         if matches!(expected, Type::Record(_)) && matches!(found, Type::Record(_)) {
             let meta = |t: &Type| without_meta(t.clone()) != *t;
             if meta(expected) != meta(found) {
-                self.report(
+                self.report("E0540", 
                     "what a cursor reads has no `meta`: it cannot be held with what `inspect` gives",
                 );
                 return;
             }
         }
-        self.report(format!("expected `{expected}`, found `{found}`{hint}"));
+        self.report(
+            "E0541",
+            format!("expected `{expected}`, found `{found}`{hint}"),
+        );
     }
 
     /// Checks `expr` against a required type.
     pub(super) fn expect(&mut self, expr: &Expr, expected: &Type) {
         let found = self.expr(expr, Some(expected));
         if !self.checker.table.assignable(&found, expected) {
+            let outer = self.point_at(expr);
             self.mismatch(expected, &found);
+            self.checker.locate(outer);
         }
     }
 
@@ -55,7 +68,7 @@ impl Body<'_> {
         match ty {
             Type::Ref(true, inner)
                 if scalar(inner)
-                    && !matches!(value, Expr::Unary { op, .. }
+                    && !matches!(&value.kind, ExprKind::Unary { op, .. }
                     if matches!(op, UnaryOp::Ref | UnaryOp::RefMut)) =>
             {
                 let found = self.expr(value, Some(inner));
@@ -93,17 +106,18 @@ impl Body<'_> {
                         Type::Int(None) => Type::Int(Some("i64")),
                         Type::Float(None) => Type::Float(Some("f64")),
                         found @ (Type::Void | Type::Fallible(..)) => {
-                            self.report(format!(
-                                "cannot bind `{name}` to `{found}`; use `try` or `match`"
-                            ));
+                            self.report(
+                                "E0542",
+                                format!("cannot bind `{name}` to `{found}`; use `try` or `match`"),
+                            );
                             Type::Unknown
                         }
                         Type::Optional(inner) if *inner == Type::Unknown => {
-                            self.report(format!("`{name}` needs a type annotation"));
+                            self.report("E0543", format!("`{name}` needs a type annotation"));
                             Type::Unknown
                         }
                         found if found.is_partial() && self.checker.errors.len() == before => {
-                            self.report(format!("`{name}` needs a type annotation"));
+                            self.report("E0543", format!("`{name}` needs a type annotation"));
                             Type::Unknown
                         }
                         found => found,
@@ -114,10 +128,10 @@ impl Body<'_> {
             Stmt::Assign { target, value } => {
                 let ty = self.expr(target, None);
                 if !matches!(
-                    target,
-                    Expr::Ident(_) | Expr::Field { .. } | Expr::Index { .. }
+                    &target.kind,
+                    ExprKind::Ident(_) | ExprKind::Field { .. } | ExprKind::Index { .. }
                 ) {
-                    self.report("cannot assign to this expression");
+                    self.report("E0544", "cannot assign to this expression");
                 } else if !self.assignable_place(target) {
                     self.checker
                         .errors
@@ -125,7 +139,10 @@ impl Body<'_> {
                 }
                 if self.is_capability_root(&root(target)) {
                     let name = root(target);
-                    self.report(format!("`{name}` is a capability target and cannot change"));
+                    self.report(
+                        "E0545",
+                        format!("`{name}` is a capability target and cannot change"),
+                    );
                 }
                 self.assign(target, &ty, value);
             }
@@ -135,13 +152,13 @@ impl Body<'_> {
             }
             Stmt::Expr(expr) => {
                 if let found @ Type::Fallible(..) = self.expr(expr, None) {
-                    self.report(format!("unhandled error from `{found}`"));
+                    self.report("E0546", format!("unhandled error from `{found}`"));
                 }
             }
             Stmt::Emit(expr) => {
                 let found = self.expr(expr, None);
                 if holds_nothing_to_show(&found) {
-                    self.report(format!("cannot emit `{found}`"));
+                    self.report("E0547", format!("cannot emit `{found}`"));
                 }
             }
             Stmt::Return(value) => self.ret_stmt(value.as_ref()),
@@ -150,7 +167,7 @@ impl Body<'_> {
                 if let Some(broken) = self.loops.last_mut() {
                     *broken |= matches!(stmt, Stmt::Break);
                 } else {
-                    self.report("`break` and `continue` only work inside a loop");
+                    self.report("E0548", "`break` and `continue` only work inside a loop");
                 }
             }
             Stmt::If {
@@ -168,7 +185,7 @@ impl Body<'_> {
                 self.expect(cond, &Type::Bool);
                 self.loops.push(false);
                 self.block(body);
-                if self.loops.pop() == Some(false) && *cond == Expr::Bool(true) {
+                if self.loops.pop() == Some(false) && *cond == Expr::from(ExprKind::Bool(true)) {
                     self.endless.insert(std::ptr::from_ref(body));
                 }
             }
@@ -210,8 +227,8 @@ impl Body<'_> {
             }
             return;
         };
-        if let Expr::Call { callee, args, .. } = value
-            && let Expr::Ident(n) = &**callee
+        if let ExprKind::Call { callee, args, .. } = &value.kind
+            && let ExprKind::Ident(n) = &callee.kind
             && (n == "Err" || n == "Ok")
             && let [arg] = args.as_slice()
         {
@@ -225,7 +242,10 @@ impl Body<'_> {
                     _ => false,
                 };
                 if !listed && found != Type::Unknown {
-                    self.report(format!("`{found}` is not in the `!` list of this function"));
+                    self.report(
+                        "E0549",
+                        format!("`{found}` is not in the `!` list of this function"),
+                    );
                 }
             }
             return;
@@ -234,11 +254,11 @@ impl Body<'_> {
     }
 
     pub(super) fn iterate(&mut self, iter: &Expr, wanted: Option<&Type>) -> Type {
-        let (inner, tried) = match iter {
-            Expr::Try(inner) => (&**inner, true),
-            other => (other, false),
+        let (inner, tried) = match &iter.kind {
+            ExprKind::Try(inner) => (&**inner, true),
+            _ => (iter, false),
         };
-        if let Expr::Range { start, end, .. } = inner {
+        if let ExprKind::Range { start, end, .. } = &inner.kind {
             return settle(self.bounds(start, end, wanted));
         }
         let mut found = self.expr(inner, None);
@@ -257,13 +277,16 @@ impl Body<'_> {
                 if tried {
                     self.propagate(&["IoError".to_owned()]);
                 } else {
-                    self.report("reading a stream can fail: iterate with `for … in try`");
+                    self.report(
+                        "E0550",
+                        "reading a stream can fail: iterate with `for … in try`",
+                    );
                 }
                 Type::Slice(Box::new(Type::Int(Some("u8"))))
             }
             Type::Unknown => Type::Unknown,
             _ => {
-                self.report(format!("cannot iterate over `{found}`"));
+                self.report("E0551", format!("cannot iterate over `{found}`"));
                 Type::Unknown
             }
         }
@@ -278,19 +301,24 @@ impl Body<'_> {
         }
         for error in errors {
             if !self.errors.contains(error) {
-                self.report(format!(
-                    "`try` can raise `{error}`, which is not in the `!` list"
-                ));
+                self.report(
+                    "E0552",
+                    format!("`try` can raise `{error}`, which is not in the `!` list"),
+                );
             }
         }
     }
 
     pub(super) fn assignable_place(&mut self, expr: &Expr) -> bool {
-        match expr {
-            Expr::Ident(name) => self
-                .lookup(name)
-                .is_some_and(|(t, mutable)| *mutable || matches!(t, Type::Ref(true, _))),
-            Expr::Field { target, field } => {
+        match &expr.kind {
+            ExprKind::Ident(name) => {
+                if let Some(found) = self.declaration(name) {
+                    found.changed = true;
+                }
+                self.lookup(name)
+                    .is_some_and(|(t, mutable)| *mutable || matches!(t, Type::Ref(true, _)))
+            }
+            ExprKind::Field { target, field } => {
                 let owner = self.expr(target, None);
                 let field_mutable = self
                     .checker
@@ -299,7 +327,7 @@ impl Body<'_> {
                     .is_none_or(|(_, f)| f.mutable);
                 field_mutable && self.through(target, &owner)
             }
-            Expr::Index { target, .. } => {
+            ExprKind::Index { target, .. } => {
                 let owner = self.expr(target, None);
                 self.through(target, &owner)
             }
@@ -311,9 +339,14 @@ impl Body<'_> {
     pub(super) fn through(&mut self, expr: &Expr, ty: &Type) -> bool {
         match ty {
             Type::Ref(mutable, _) => *mutable,
-            _ => match expr {
-                Expr::Ident(name) => self.lookup(name).is_some_and(|(_, m)| *m),
-                Expr::Field { .. } | Expr::Index { .. } => self.assignable_place(expr),
+            _ => match &expr.kind {
+                ExprKind::Ident(name) => {
+                    if let Some(found) = self.declaration(name) {
+                        found.changed = true;
+                    }
+                    self.lookup(name).is_some_and(|(_, m)| *m)
+                }
+                ExprKind::Field { .. } | ExprKind::Index { .. } => self.assignable_place(expr),
                 // A freshly returned value has no other observer.
                 _ => true,
             },
@@ -353,7 +386,7 @@ impl Body<'_> {
             _ => true,
         };
         if !allowed {
-            self.report(format!("`{owner}.{member}` is not visible here"));
+            self.report("E0553", format!("`{owner}.{member}` is not visible here"));
         }
     }
 

@@ -15,7 +15,13 @@ fn pick(o: u8?) -> u8 {
     return v + 1;
 }
 fn main() {
-    for s in [Shape::Dot, Shape::Line(4), Shape::Line(40), Shape::Box(3, 3), Shape::Box(2, 5)] { emit area(s); }
+    for s in [
+        Shape::Dot,
+        Shape::Line(4),
+        Shape::Line(40),
+        Shape::Box(3, 3),
+        Shape::Box(2, 5)
+    ] { emit area(s); }
     emit pick(Some(7)); emit pick(Some(2)); emit pick(None);
     let name = match 2 { 1 -> "one", 2 -> "two", _ -> "many", };
     emit name;

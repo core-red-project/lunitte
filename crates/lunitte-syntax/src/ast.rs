@@ -355,9 +355,39 @@ pub struct InspectClause {
     pub nested: Vec<String>,
 }
 
-/// Expression node.
+/// Expression node: what it is, and the source it was written in.
+#[derive(Clone)]
+pub struct Expr {
+    pub kind: ExprKind,
+    /// Empty for an expression no source wrote.
+    pub span: Span,
+}
+
+/// Two expressions are equal when they are written alike, wherever that is.
+impl PartialEq for Expr {
+    fn eq(&self, other: &Self) -> bool {
+        self.kind == other.kind
+    }
+}
+
+impl Eq for Expr {}
+
+impl std::fmt::Debug for Expr {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.kind.fmt(f)
+    }
+}
+
+impl From<ExprKind> for Expr {
+    fn from(kind: ExprKind) -> Self {
+        let span = Span { start: 0, end: 0 };
+        Self { kind, span }
+    }
+}
+
+/// What an expression is.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Expr {
+pub enum ExprKind {
     Int(u64),
     Float(String),
     Str(String),
@@ -367,57 +397,57 @@ pub enum Expr {
     Wildcard,
     Path(Vec<String>),
     Field {
-        target: Box<Self>,
+        target: Box<Expr>,
         field: String,
     },
     Call {
-        callee: Box<Self>,
+        callee: Box<Expr>,
         turbofish: Vec<TypeExpr>,
-        args: Vec<Self>,
+        args: Vec<Expr>,
     },
     Index {
-        target: Box<Self>,
-        index: Box<Self>,
+        target: Box<Expr>,
+        index: Box<Expr>,
     },
     Range {
-        start: Box<Self>,
-        end: Box<Self>,
+        start: Box<Expr>,
+        end: Box<Expr>,
         inclusive: bool,
     },
-    Try(Box<Self>),
+    Try(Box<Expr>),
     As {
-        expr: Box<Self>,
+        expr: Box<Expr>,
         ty: TypeExpr,
     },
     Binary {
         op: BinaryOp,
-        left: Box<Self>,
-        right: Box<Self>,
+        left: Box<Expr>,
+        right: Box<Expr>,
     },
-    Tuple(Vec<Self>),
-    Array(Vec<Self>),
+    Tuple(Vec<Expr>),
+    Array(Vec<Expr>),
     StructLit {
         name: Option<String>,
-        fields: Vec<(String, Option<Self>)>,
+        fields: Vec<(String, Option<Expr>)>,
     },
     Unary {
         op: UnaryOp,
-        expr: Box<Self>,
+        expr: Box<Expr>,
     },
     /// `@name(..)` given as an argument of another annotation.
     Annotation(Box<Annotation>),
     /// A `match` whose arms give a value.
     Match {
-        scrutinee: Box<Self>,
+        scrutinee: Box<Expr>,
         arms: Vec<MatchArm>,
     },
     /// `inspect file using Format`, which yields a typed value.
     InspectAs {
-        target: Box<Self>,
+        target: Box<Expr>,
         format: String,
     },
     Inspect {
-        target: Box<Self>,
+        target: Box<Expr>,
         clauses: Vec<InspectClause>,
     },
 }

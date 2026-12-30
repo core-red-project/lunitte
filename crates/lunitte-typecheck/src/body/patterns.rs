@@ -1,41 +1,41 @@
 //! `match` and patterns.
 
 use super::{
-    BTreeMap, BinaryOp, Body, Expr, MatchArm, Pat, Shape, Stmt, Type, UnaryOp, integer, is_bare,
-    settle, useful,
+    BTreeMap, BinaryOp, Body, Expr, ExprKind, MatchArm, Pat, Shape, Stmt, Type, UnaryOp, integer,
+    is_bare, settle, useful,
 };
 
 impl Body<'_> {
     /// Checks a pattern against `ty`, binding the names it introduces.
     pub(super) fn pattern(&mut self, pattern: &Expr, ty: &Type) -> Pat {
-        match pattern {
-            Expr::Int(_)
-            | Expr::Str(_)
-            | Expr::Bytes(_)
-            | Expr::Unary {
+        match &pattern.kind {
+            ExprKind::Int(_)
+            | ExprKind::Str(_)
+            | ExprKind::Bytes(_)
+            | ExprKind::Unary {
                 op: UnaryOp::Neg, ..
             } => return self.literal_pattern(pattern, ty),
-            Expr::Range {
+            ExprKind::Range {
                 start,
                 end,
                 inclusive,
             } => return self.range_pattern(start, end, *inclusive, ty),
-            Expr::Binary {
+            ExprKind::Binary {
                 op: BinaryOp::BitOr,
                 left,
                 right,
             } => return self.or_pattern(left, right, ty),
             _ => {}
         }
-        let (name, qualifier, args): (&str, Option<&str>, &[Expr]) = match pattern {
-            Expr::Wildcard => return Pat::Wild,
-            Expr::Ident(n) => (n, None, &[]),
-            Expr::Path(p) if p.len() == 2 => (&p[1], Some(&p[0]), &[]),
-            Expr::Bool(b) => (if *b { "true" } else { "false" }, None, &[]),
-            Expr::Tuple(items) => ("()", None, items),
-            Expr::Call { callee, args, .. } => match &**callee {
-                Expr::Ident(n) => (n, None, args),
-                Expr::Path(p) if p.len() == 2 => (&p[1], Some(&p[0]), args),
+        let (name, qualifier, args): (&str, Option<&str>, &[Expr]) = match &pattern.kind {
+            ExprKind::Wildcard => return Pat::Wild,
+            ExprKind::Ident(n) => (n, None, &[]),
+            ExprKind::Path(p) if p.len() == 2 => (&p[1], Some(&p[0]), &[]),
+            ExprKind::Bool(b) => (if *b { "true" } else { "false" }, None, &[]),
+            ExprKind::Tuple(items) => ("()", None, items),
+            ExprKind::Call { callee, args, .. } => match &callee.kind {
+                ExprKind::Ident(n) => (n.as_str(), None, args),
+                ExprKind::Path(p) if p.len() == 2 => (&p[1], Some(&p[0]), args),
                 _ => ("?", None, args),
             },
             _ => ("?", None, &[]),
@@ -52,7 +52,7 @@ impl Body<'_> {
         let owner_ok = qualifier.is_none_or(|q| matches!(ty.peeled(), Type::Named(n, _) if n == q));
         if owner_ok && let Some((_, types)) = ctors.iter().find(|c| c.0 == name) {
             if types.len() != args.len() {
-                self.report(format!("`{name}` holds {} values", types.len()));
+                self.report("E0601", format!("`{name}` holds {} values", types.len()));
                 return Pat::Wild;
             }
             let sub = args
@@ -62,20 +62,20 @@ impl Body<'_> {
                 .collect();
             return Pat::Ctor(name.to_owned(), sub);
         }
-        if let Expr::Ident(n) = pattern {
+        if let ExprKind::Ident(n) = &pattern.kind {
             // A misspelled variant would otherwise match everything.
             if !ctors.is_empty() && n.starts_with(char::is_uppercase) {
-                self.report(format!("`{ty}` has no variant `{n}`"));
+                self.report("E0602", format!("`{ty}` has no variant `{n}`"));
             }
             if self.scopes.last().is_some_and(|s| s.contains_key(n)) {
-                self.report(format!("`{n}` is bound twice in one pattern"));
+                self.report("E0603", format!("`{n}` is bound twice in one pattern"));
             }
             self.checker.facts.bind(pattern);
             self.bind(n, ty.clone(), false);
             return Pat::Wild;
         }
         if *ty != Type::Unknown {
-            self.report(format!("pattern does not match `{ty}`"));
+            self.report("E0604", format!("pattern does not match `{ty}`"));
         }
         Pat::Wild
     }
@@ -85,12 +85,12 @@ impl Body<'_> {
         let fits = match ty {
             Type::Unknown => true,
             Type::Int(_) => number.is_some(),
-            Type::Str => matches!(pattern, Expr::Str(_)),
-            Type::Slice(_) | Type::Array(_) => matches!(pattern, Expr::Bytes(_)),
+            Type::Str => matches!(&pattern.kind, ExprKind::Str(_)),
+            Type::Slice(_) | Type::Array(_) => matches!(&pattern.kind, ExprKind::Bytes(_)),
             _ => false,
         };
         if !fits {
-            self.report(format!("pattern does not match `{ty}`"));
+            self.report("E0604", format!("pattern does not match `{ty}`"));
             return Pat::Wild;
         }
         self.expect(pattern, ty);
@@ -105,18 +105,18 @@ impl Body<'_> {
         ty: &Type,
     ) -> Pat {
         let (Some(lo), Some(hi)) = (integer(start), integer(end)) else {
-            self.report("a range pattern takes two integer literals");
+            self.report("E0605", "a range pattern takes two integer literals");
             return Pat::Wild;
         };
         if !matches!(ty, Type::Int(_) | Type::Unknown) {
-            self.report(format!("pattern does not match `{ty}`"));
+            self.report("E0604", format!("pattern does not match `{ty}`"));
             return Pat::Wild;
         }
         self.expect(start, ty);
         self.expect(end, ty);
         let hi = if inclusive { hi } else { hi - 1 };
         if lo > hi {
-            self.report("this range holds no value");
+            self.report("E0606", "this range holds no value");
             return Pat::Wild;
         }
         Pat::Int(lo, hi)
@@ -127,7 +127,7 @@ impl Body<'_> {
         let before = bound(self);
         let both = vec![self.pattern(left, ty), self.pattern(right, ty)];
         if bound(self) != before {
-            self.report("the alternatives of `|` cannot bind names");
+            self.report("E0607", "the alternatives of `|` cannot bind names");
         }
         Pat::Or(both)
     }
@@ -193,7 +193,10 @@ impl Body<'_> {
                 body => {
                     self.stmt(body);
                     if value && !self.exits(body, true) {
-                        self.report("each arm of a `match` used as a value gives one, or leaves");
+                        self.report(
+                            "E0608",
+                            "each arm of a `match` used as a value gives one, or leaves",
+                        );
                     }
                 }
             }
@@ -210,8 +213,10 @@ impl Body<'_> {
             if !useful(&covered, &row, std::slice::from_ref(&ty), &|t| {
                 self.shape(t)
             }) {
-                self.checker
-                    .warning(format!("arm {} of this `match` can never run", number + 1));
+                self.checker.warning(
+                    "W0002",
+                    format!("arm {} of this `match` can never run", number + 1),
+                );
             }
             if arm.guard.is_none() {
                 covered.push(row);
@@ -220,7 +225,10 @@ impl Body<'_> {
         if useful(&covered, &[Pat::Wild], std::slice::from_ref(&ty), &|t| {
             self.shape(t)
         }) {
-            self.report(format!("`match` on `{ty}` does not cover every case"));
+            self.report(
+                "E0609",
+                format!("`match` on `{ty}` does not cover every case"),
+            );
         }
         result
     }

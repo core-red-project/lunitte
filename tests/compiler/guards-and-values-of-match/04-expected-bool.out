@@ -1,3 +1,7 @@
 --- stderr
-04-expected-bool.lun:2:5: type error: in `f`: expected `bool`, found `integer`
+error[E0541]: in `f`: expected `bool`, found `integer`
+  --> 04-expected-bool.lun:3:14
+   |
+ 3 |         _ if 3 -> emit 1,
+   |              ^
 --- exit 2

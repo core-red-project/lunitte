@@ -1,3 +1,9 @@
 --- stderr
-05-cap-read-p.lun:4:5: type error: function `f` missing capability `cap::read(p)`
+error[E1006]: function `f` missing capability `cap::read(p)`
+  --> 05-cap-read-p.lun:4:5
+   |
+ 4 |     g(p);
+   |     ^^^^
+   = note: a function touches only what its signature declares
+   = help: add `with cap::read(p)` to `f`
 --- exit 2

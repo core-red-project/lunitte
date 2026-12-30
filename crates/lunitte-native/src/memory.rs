@@ -67,12 +67,15 @@ impl Code<'_, '_> {
     pub(super) fn stop(&mut self, site: Value, trap: i64, index: Option<Value>) {
         let trap = self.int(trap);
         let index = index.unwrap_or(trap);
+        let (depth, from) = self.frame.unwrap_or((trap, trap));
         if !self.program.unwinds {
             // The runtime does not return from it.
+            self.call(self.walk, &[depth, from]);
             self.rt("lir_trap", &[site, trap, index]);
             self.dead();
             return;
         }
+        self.call(self.walk, &[depth, from]);
         self.rt("lir_raise", &[site, trap, index]);
         self.escape();
     }

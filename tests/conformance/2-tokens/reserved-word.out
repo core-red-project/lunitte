@@ -1,3 +1,12 @@
 --- stderr
-reserved-word.lun:3:5: parse error: expected a name, found keyword `using`
+error[E0104]: expected a name, found keyword `using`
+  --> reserved-word.lun:3:5
+   |
+ 3 | let using = 1;
+   |     ^^^^^
+error[E0106]: expected an expression, found keyword `using`
+  --> reserved-word.lun:4:6
+   |
+ 4 | emit using;
+   |      ^^^^^
 --- exit 2

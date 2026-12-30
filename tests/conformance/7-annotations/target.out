@@ -1,3 +1,7 @@
 --- stderr
-target.lun:4:1: type error: in `S`: `@only` cannot annotate a struct
+error[E0404]: in `S`: `@only` cannot annotate a struct
+  --> target.lun:4:1
+   |
+ 4 | @only(1)
+   | ^
 --- exit 2

@@ -2,7 +2,7 @@
 
 use super::{
     BinarySession, CapSet, EXIT_ERROR, EXIT_INVALID, ExitCode, FormatRegistry, HostAdapter, Item,
-    NativeHost, OpenMode, UserCodecs, Value, Write, inspect_with, load, locate, quad_to_f64,
+    NativeHost, OpenMode, Problem, UserCodecs, Value, Write, inspect_with, load, quad_to_f64,
 };
 
 pub(super) fn run_inspect(spec_path: &str, format_name: &str, target_path: &str) -> ExitCode {
@@ -13,8 +13,8 @@ pub(super) fn run_inspect(spec_path: &str, format_name: &str, target_path: &str)
     let lowered = match lunitte_ir::lower_codecs(&program, &facts) {
         Ok(lowered) => lowered,
         Err(err) => {
-            let place = locate(spec_path, &err.module, err.span);
-            eprintln!("{place} error: {}", err.message);
+            let problem = Problem::new(err.module, err.span, err.code, err.message);
+            eprint!("{}", problem.show(spec_path));
             return ExitCode::from(EXIT_ERROR);
         }
     };

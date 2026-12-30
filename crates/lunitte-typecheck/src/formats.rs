@@ -3,7 +3,9 @@
 use crate::checker::TypeError;
 use crate::types::{Record, Type};
 use lunitte_core::PrimitiveType;
-use lunitte_syntax::ast::{BinaryOp, Expr, FieldSpec, FormatDecl, LayoutField, TypeExpr, UnaryOp};
+use lunitte_syntax::ast::{
+    BinaryOp, Expr, ExprKind, FieldSpec, FormatDecl, LayoutField, TypeExpr, UnaryOp,
+};
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
@@ -59,9 +61,21 @@ pub(crate) fn check_format<'a>(
     codecs: &'a Codecs,
     errors: &'a mut Vec<TypeError>,
 ) {
-    let literal_offset = |o: &Option<Expr>| matches!(o, None | Some(Expr::Int(_)));
+    let literal_offset = |o: &Option<Expr>| {
+        matches!(
+            o,
+            None | Some(Expr {
+                kind: ExprKind::Int(_),
+                ..
+            })
+        )
+    };
     let bad_sig = fmt_decl.sig.as_ref().is_some_and(|sig| {
-        !literal_offset(&sig.offset) || !sig.patterns.iter().all(|p| matches!(p, Expr::Bytes(_)))
+        !literal_offset(&sig.offset)
+            || !sig
+                .patterns
+                .iter()
+                .all(|p| matches!(&p.kind, ExprKind::Bytes(_)))
     });
     let bad_layout = fmt_decl
         .layout
@@ -89,6 +103,7 @@ pub(crate) fn check_format<'a>(
     for (key, expr) in &fmt_decl.meta {
         if !keys.insert(key) {
             check.errors.push(TypeError::Invalid {
+                code: "E0701",
                 context: fmt_decl.name.clone(),
                 message: format!("two keys of `meta` are named `{key}`"),
             });
@@ -107,6 +122,7 @@ impl<'a> FormatCheck<'a> {
             self.spec(&field.spec);
             if lazy(field) && !is_byte_array(&field.spec) {
                 self.errors.push(TypeError::Invalid {
+                    code: "E0702",
                     context: self.format.to_owned(),
                     message: format!("`@lazy` needs a `[n]u8` field, not `{}`", field.name),
                 });
@@ -132,12 +148,13 @@ impl<'a> FormatCheck<'a> {
                     self.errors
                         .push(TypeError::InvalidVerifyAlgorithm(verify.algorithm.clone()));
                 }
-                let covered = match &verify.covers {
-                    Expr::Range { start, end, .. } => vec![&**start, &**end],
-                    one => vec![one],
+                let covered = match &verify.covers.kind {
+                    ExprKind::Range { start, end, .. } => vec![&**start, &**end],
+                    _ => vec![&verify.covers],
                 };
                 for expr in covered {
-                    if !matches!(expr, Expr::Ident(n) if fields.iter().any(|f| &f.name == n)) {
+                    if !matches!(&expr.kind, ExprKind::Ident(n) if fields.iter().any(|f| f.name == *n))
+                    {
                         self.errors.push(TypeError::UnknownField {
                             format: self.format.to_owned(),
                             name: "covers".to_owned(),
@@ -162,7 +179,7 @@ impl<'a> FormatCheck<'a> {
                 until,
             } => {
                 self.spec(inner);
-                if matches!(until, Expr::Ident(n) if n == "end") {
+                if matches!(&until.kind, ExprKind::Ident(n) if n == "end") {
                     return;
                 }
                 let chunk_binding = match &**inner {
@@ -216,23 +233,32 @@ impl<'a> FormatCheck<'a> {
 
     /// Only the root of `a.b.c` is resolved here.
     fn expr(&mut self, expr: &Expr) {
-        match expr {
-            Expr::Call { callee, args, .. } => {
-                let name = match &**callee {
-                    Expr::Ident(n) => n.as_str(),
+        match &expr.kind {
+            ExprKind::Call { callee, args, .. } => {
+                let name = match &callee.kind {
+                    ExprKind::Ident(n) => n.as_str(),
                     _ => "",
                 };
                 match (name, args.as_slice()) {
                     ("len", [arg]) => self.expr(arg),
                     // The condition sees the element's fields, checked at run time.
                     ("find", [list, _]) => self.expr(list),
-                    ("find_last", [Expr::Bytes(_)]) | ("peek", []) => {}
+                    (
+                        "find_last",
+                        [
+                            Expr {
+                                kind: ExprKind::Bytes(_),
+                                ..
+                            },
+                        ],
+                    )
+                    | ("peek", []) => {}
                     _ => self
                         .errors
                         .push(TypeError::UnsupportedCall(format!("{name}(..)"))),
                 }
             }
-            Expr::Ident(name) => {
+            ExprKind::Ident(name) => {
                 if name != "self" && name != "remaining" && !self.names.contains(&name.as_str()) {
                     self.errors.push(TypeError::UnknownField {
                         format: self.format.to_owned(),
@@ -240,22 +266,23 @@ impl<'a> FormatCheck<'a> {
                     });
                 }
             }
-            Expr::Field { target, .. } => self.expr(target),
-            Expr::Index { target, index } => {
+            ExprKind::Field { target, .. } => self.expr(target),
+            ExprKind::Index { target, index } => {
                 self.expr(target);
                 self.expr(index);
             }
-            Expr::As { expr, .. } => self.expr(expr),
-            Expr::Binary { op, left, right } if *op != BinaryOp::Same => {
+            ExprKind::As { expr, .. } => self.expr(expr),
+            ExprKind::Binary { op, left, right } if *op != BinaryOp::Same => {
                 self.expr(left);
                 self.expr(right);
             }
-            Expr::Unary { op, expr } if !matches!(op, UnaryOp::Ref | UnaryOp::RefMut) => {
+            ExprKind::Unary { op, expr } if !matches!(op, UnaryOp::Ref | UnaryOp::RefMut) => {
                 self.expr(expr);
             }
-            Expr::Int(_) | Expr::Bytes(_) | Expr::Str(_) | Expr::Bool(_) => {}
+            ExprKind::Int(_) | ExprKind::Bytes(_) | ExprKind::Str(_) | ExprKind::Bool(_) => {}
             // What the engine cannot evaluate is refused here, not on a file.
             _ => self.errors.push(TypeError::Invalid {
+                code: "E0703",
                 context: self.format.to_owned(),
                 message: "a `format` cannot use this kind of expression".to_owned(),
             }),
@@ -298,7 +325,10 @@ fn record_fields(fields: &[LayoutField], formats: &Formats, memo: &mut Memo) -> 
         };
         if let Some(mark) = field.annotations.iter().find(|a| a.name == "deprecated") {
             let why = match mark.args.first() {
-                Some(Expr::Str(why)) => Some(why.clone()),
+                Some(Expr {
+                    kind: ExprKind::Str(why),
+                    ..
+                }) => Some(why.clone()),
                 _ => None,
             };
             out.deprecated.insert(field.name.clone(), why);
@@ -311,8 +341,8 @@ fn record_fields(fields: &[LayoutField], formats: &Formats, memo: &mut Memo) -> 
 /// A computed field takes the type of what it names; other expressions are
 /// integers or booleans.
 fn value_type(expr: &Expr, earlier: &[(String, Type)]) -> Type {
-    match expr {
-        Expr::Ident(name) => earlier
+    match &expr.kind {
+        ExprKind::Ident(name) => earlier
             .iter()
             .find(|f| &f.0 == name)
             .map_or(Type::Int(Some("u64")), |f| f.1.clone()),
@@ -468,30 +498,30 @@ fn element(list: Type) -> Type {
 }
 
 fn meta_type(expr: &Expr, layout: &Type) -> Type {
-    match expr {
-        Expr::Field { target, field } => match meta_type(target, layout) {
+    match &expr.kind {
+        ExprKind::Field { target, field } => match meta_type(target, layout) {
             Type::Record(fields) => fields
                 .iter()
                 .find(|(n, _)| n == field)
                 .map_or(Type::Unknown, |(_, t)| t.clone()),
             _ => Type::Unknown,
         },
-        Expr::Ident(name) if name == "layout" => layout.clone(),
-        Expr::Index { target, .. } => element(meta_type(target, layout)),
-        Expr::Call { callee, args, .. }
-            if matches!(&**callee, Expr::Ident(n) if n == "find") && !args.is_empty() =>
+        ExprKind::Ident(name) if name == "layout" => layout.clone(),
+        ExprKind::Index { target, .. } => element(meta_type(target, layout)),
+        ExprKind::Call { callee, args, .. }
+            if matches!(&callee.kind, ExprKind::Ident(n) if n == "find") && !args.is_empty() =>
         {
             element(meta_type(&args[0], layout))
         }
-        Expr::Int(_) => Type::Int(Some("u64")),
-        Expr::Call { callee, .. } if matches!(&**callee, Expr::Ident(n) if n == "len") => {
+        ExprKind::Int(_) => Type::Int(Some("u64")),
+        ExprKind::Call { callee, .. } if matches!(&callee.kind, ExprKind::Ident(n) if n == "len") => {
             Type::Int(Some("usize"))
         }
-        Expr::Bool(_) => Type::Bool,
-        Expr::Str(_) => Type::Str,
-        Expr::Bytes(_) => Type::Slice(Box::new(Type::Int(Some("u8")))),
-        Expr::As { expr, .. } | Expr::Unary { expr, .. } => meta_type(expr, layout),
-        Expr::Binary { op, left, .. } => match op {
+        ExprKind::Bool(_) => Type::Bool,
+        ExprKind::Str(_) => Type::Str,
+        ExprKind::Bytes(_) => Type::Slice(Box::new(Type::Int(Some("u8")))),
+        ExprKind::As { expr, .. } | ExprKind::Unary { expr, .. } => meta_type(expr, layout),
+        ExprKind::Binary { op, left, .. } => match op {
             BinaryOp::Add
             | BinaryOp::Sub
             | BinaryOp::Mul

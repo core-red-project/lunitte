@@ -1,7 +1,10 @@
 struct P { n: u32, s: str }
 struct H { r: &u32, q: &P }
 fn main() {
-    let mut n: u32 = 1; let mut p = P { n: 2, s: "x" }; emit &n; let t = (&n, 2); emit t; let h = H { r: &n, q: &p };
+    let mut n: u32 = 1; let mut p = P {
+        n: 2,
+        s: "x"
+    }; emit &n; let t = (&n, 2); emit t; let h = H { r: &n, q: &p };
     n = 7; p.s = "y"; emit t; emit h;
     let mut l: []u32 = [10, 20]; let ps = [P { n: 1, s: "a" }, P { n: 2, s: "b" }];
     emit [&l[1], &n]; emit &ps[1]; emit (&ps[1].s, &l[0]); emit h == H { r: &n, q: &p };

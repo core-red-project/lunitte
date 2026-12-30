@@ -29,6 +29,8 @@ impl Code<'_, '_> {
         self.b.switch_to_block(failed);
         let at = self.int(i64::from(site));
         let unwinds = self.int(i64::from(self.program.unwinds));
+        let (depth, from) = self.frame.unwrap_or((at, at));
+        self.call(self.walk, &[depth, from]);
         self.rt("lir_io_trap", &[at, unwinds]);
         if self.program.unwinds {
             self.escape();

@@ -1,3 +1,7 @@
 --- stderr
-01-capability-target.lun:2:5: type error: in `f`: `p` is a capability target and cannot be rebound
+error[E0503]: in `f`: `p` is a capability target and cannot be rebound
+  --> 01-capability-target.lun:2:5
+   |
+ 2 |     let p = q;
+   |     ^^^
 --- exit 2

@@ -1,3 +1,7 @@
 --- stderr
-08-gives-one.lun:2:5: type error: in `f`: each arm of a `match` used as a value gives one, or leaves
+error[E0608]: in `f`: each arm of a `match` used as a value gives one, or leaves
+  --> 08-gives-one.lun:2:13
+   |
+ 2 |     let x = match 1 {
+   |             ^^^^^^^^^
 --- exit 2

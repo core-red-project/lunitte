@@ -1,8 +1,8 @@
 //! `format` declarations.
 
 use super::{
-    Annotation, Expr, FieldSpec, FormatDecl, Keyword, LayoutBlock, LayoutField, ParseSyntaxError,
-    Parser, PrimitiveType, SigBlock, Span, TokenKind, TypeExpr, VerifyClause,
+    Annotation, Expr, ExprKind, FieldSpec, FormatDecl, Keyword, LayoutBlock, LayoutField,
+    ParseSyntaxError, Parser, PrimitiveType, SigBlock, Span, TokenKind, TypeExpr, VerifyClause,
 };
 
 /// `@endian` gives unsuffixed multi-byte types in a format their byte order.
@@ -48,10 +48,22 @@ impl Parser<'_> {
             return Ok(());
         }
         let order = match annotation.args.as_slice() {
-            [Expr::Ident(order)] if order == "little" => "le",
-            [Expr::Ident(order)] if order == "big" => "be",
+            [
+                Expr {
+                    kind: ExprKind::Ident(order),
+                    ..
+                },
+            ] if order == "little" => "le",
+            [
+                Expr {
+                    kind: ExprKind::Ident(order),
+                    ..
+                },
+            ] if order == "big" => "be",
             _ => {
-                return Err(self.error_here("expected `@endian(little)` or `(big)`".to_owned()));
+                return Err(
+                    self.error_here("E0107", "expected `@endian(little)` or `(big)`".to_owned())
+                );
             }
         };
         if let Some(layout) = &mut decl.layout {
@@ -108,7 +120,11 @@ impl Parser<'_> {
                         }
                         self.expect(&TokenKind::RBracket, "`]`")?;
                     }
-                    _ => return Err(self.error_here(format!("unknown format property `{key}`"))),
+                    _ => {
+                        return Err(
+                            self.error_here("E0108", format!("unknown format property `{key}`"))
+                        );
+                    }
                 }
                 let _ = self.eat(&TokenKind::Comma);
             }
@@ -236,7 +252,9 @@ impl Parser<'_> {
                 .strip_prefix('u')
                 .and_then(|w| w.parse::<u8>().ok())
                 .filter(|w| (1..=64).contains(w))
-                .ok_or_else(|| self.error_here(format!("expected `u1`..`u64`, found `{ty}`")))?;
+                .ok_or_else(|| {
+                    self.error_here("E0109", format!("expected `u1`..`u64`, found `{ty}`"))
+                })?;
             fields.push((name, width));
             if !self.eat(&TokenKind::Comma) {
                 self.expect(&TokenKind::RBrace, "`}`")?;
@@ -245,9 +263,12 @@ impl Parser<'_> {
         }
         let total: u32 = fields.iter().map(|f| u32::from(f.1)).sum();
         if total == 0 || total > 64 || !total.is_multiple_of(8) {
-            return Err(self.error_here(format!(
-                "`bits` must add up to a whole number of bytes, at most 64 bits (got {total})"
-            )));
+            return Err(self.error_here(
+                "E0110",
+                format!(
+                    "`bits` must add up to a whole number of bytes, at most 64 bits (got {total})"
+                ),
+            ));
         }
         Ok(FieldSpec::Bits { lsb_first, fields })
     }
@@ -257,10 +278,8 @@ impl Parser<'_> {
         self.expect(&TokenKind::LBrace, "`{`")?;
         let mut arms = Vec::new();
         while !self.eat(&TokenKind::RBrace) {
-            let pattern = match self.parse_expr()? {
-                Expr::Wildcard => None,
-                pattern => Some(pattern),
-            };
+            let pattern = self.parse_expr()?;
+            let pattern = (pattern.kind != ExprKind::Wildcard).then_some(pattern);
             self.expect(&TokenKind::Arrow, "`->`")?;
             arms.push((pattern, self.parse_field_spec()?));
             if !self.eat(&TokenKind::Comma) {
@@ -371,18 +390,26 @@ impl Parser<'_> {
             let index = declared.iter().position(|f| f.name == name)?;
             Some(declared.remove(index))
         };
-        let data = take("data")
-            .unwrap_or_else(|| field("data", array(Expr::Ident("len".to_owned())), None));
+        let data = take("data").unwrap_or_else(|| {
+            field(
+                "data",
+                array(Expr::from(ExprKind::Ident("len".to_owned()))),
+                None,
+            )
+        });
         let crc = take("crc").unwrap_or_else(|| field("crc", typed("u32be"), None));
         if let Some(extra) = declared.first() {
-            return Err(self.error_here(format!(
-                "a chunk only declares `data` and `crc`, found `{}`",
-                extra.name
-            )));
+            return Err(self.error_here(
+                "E0111",
+                format!(
+                    "a chunk only declares `data` and `crc`, found `{}`",
+                    extra.name
+                ),
+            ));
         }
         Ok(vec![
             field("len", typed("u32be"), None),
-            field("kind", array(Expr::Int(4)), tag),
+            field("kind", array(Expr::from(ExprKind::Int(4))), tag),
             data,
             crc,
         ])

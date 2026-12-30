@@ -1,4 +1,12 @@
 --- stderr
-04-cannot-combine.lun:2:5: type error: in `f`: operator Add cannot combine `u8` and `u16`
-04-cannot-combine.lun:2:5: type error: in `f`: expected `u16`, found `u8`
+error[E0519]: in `f`: operator Add cannot combine `u8` and `u16`
+  --> 04-cannot-combine.lun:2:12
+   |
+ 2 |     return a + b;
+   |            ^^^^^
+error[E0541]: in `f`: expected `u16`, found `u8`
+  --> 04-cannot-combine.lun:2:12
+   |
+ 2 |     return a + b;
+   |            ^^^^^
 --- exit 2

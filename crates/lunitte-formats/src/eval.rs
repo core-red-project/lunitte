@@ -12,7 +12,9 @@ use lunitte_core::{
     BoundsError, ByteCount, Endianness, HostAdapter, Length, LunitteError, Offset, ParseError,
     PrimitiveType, TextEncoding,
 };
-use lunitte_syntax::ast::{BinaryOp, Expr, FieldSpec, FormatDecl, LayoutField, TypeExpr, UnaryOp};
+use lunitte_syntax::ast::{
+    BinaryOp, Expr, ExprKind, FieldSpec, FormatDecl, LayoutField, TypeExpr, UnaryOp,
+};
 use read::find;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -296,7 +298,10 @@ fn spec_error(message: impl Into<String>) -> LunitteError {
 fn const_offset(expr: Option<&Expr>) -> Result<u64, LunitteError> {
     match expr {
         None => Ok(0),
-        Some(Expr::Int(v)) => Ok(*v),
+        Some(Expr {
+            kind: ExprKind::Int(v),
+            ..
+        }) => Ok(*v),
         Some(_) => Err(spec_error(
             "`sig` and `layout` offsets must be integer literals",
         )),
@@ -334,7 +339,7 @@ impl Evaluator<'_> {
         };
         let offset = const_offset(sig.offset.as_ref())?;
         for pattern in &sig.patterns {
-            let Expr::Bytes(expected) = pattern else {
+            let ExprKind::Bytes(expected) = &pattern.kind else {
                 return Err(spec_error("`sig` patterns must be byte literals"));
             };
             match self

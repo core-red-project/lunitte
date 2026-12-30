@@ -1,3 +1,7 @@
 --- stderr
-05-takes-some-of.lun:1:1: type error: in `c`: `@target` takes some of annotation, class, enum, field, format, function, interface, method, param, struct, variant
+error[E0412]: in `c`: `@target` takes some of annotation, class, enum, field, format, function, interface, method, param, struct, variant
+  --> 05-takes-some-of.lun:1:1
+   |
+ 1 | @target(nothing)
+   | ^
 --- exit 2

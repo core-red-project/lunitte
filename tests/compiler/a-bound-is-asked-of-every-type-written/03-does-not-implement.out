@@ -1,3 +1,7 @@
 --- stderr
-03-does-not-implement.lun:8:5: type error: in `f`: `bool` does not implement `N`
+error[E0504]: in `f`: `bool` does not implement `N`
+  --> 03-does-not-implement.lun:8:5
+   |
+ 8 |     let y: B<bool>? = None;
+   |     ^^^
 --- exit 2

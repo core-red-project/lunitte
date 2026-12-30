@@ -1,3 +1,7 @@
 --- stderr
-02-expected.lun:2:5: type error: in `f`: expected `(u32, str)`, found `(u32, integer)`
+error[E0541]: in `f`: expected `(u32, str)`, found `(u32, integer)`
+  --> 02-expected.lun:2:12
+   |
+ 2 |     return (1, 2);
+   |            ^^^^^^
 --- exit 2

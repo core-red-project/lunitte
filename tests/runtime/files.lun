@@ -1,4 +1,3 @@
-
 use std::File;
 
 fn size(path: Path) -> u64 ! IoError, BoundsError with cap::read(path) {

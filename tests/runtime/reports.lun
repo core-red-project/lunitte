@@ -1,4 +1,3 @@
-
 use std::File;
 
 format Sized { layout { n: u8, d: [n]u8 } meta { n: layout.n, tenth: layout.d[9] } }

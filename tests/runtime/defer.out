@@ -17,5 +17,9 @@ unwinding
 unwinding
 [3]
 --- stderr
-defer.lun:37:9: runtime error: arithmetic overflow
+defer.lun:36:9: runtime error: arithmetic overflow
+  called from defer.lun:39:5 in `crash`
+  called from defer.lun:39:5 in `crash`
+  called from defer.lun:39:5 in `crash`
+  called from defer.lun:45:5 in `main`
 --- exit 2

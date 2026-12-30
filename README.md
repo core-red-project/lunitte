@@ -105,11 +105,13 @@ lunitte build examples/list_zip.lun -o list_zip
 lunitte lex <file>
 lunitte parse <file>
 lunitte check <file>
+lunitte lint <file|dir>
 lunitte run [limits] <file> [args...]
 lunitte test <file|dir> [--native] [limits]
 lunitte build <file|dir> [-o <output>] [--release]
 lunitte inspect <spec> <format> <target>
 lunitte fmt <file|dir>... [--check]
+lunitte doctor
 lunitte lsp
 lunitte fetch [dir]
 lunitte update [dir]
@@ -120,6 +122,22 @@ usage, spec or i/o error. `run` exits with 0, 1 on an uncaught error, and 2 on a
 runtime error or when the program does not compile. The limits are
 `--max-memory 64M` and `--timeout 2.5`; a built program reads them from
 `LUNITTE_MAX_MEMORY` and `LUNITTE_TIMEOUT`.
+
+### Diagnostics
+
+```text
+error[E1004]: undefined identifier `x`
+  --> main.lun:1:18
+   |
+ 1 | fn main() { emit x; }
+   |                  ^
+```
+
+Every one has a [code](spec/DIAGNOSTICS.md). `run` and `build` name the calls a
+runtime error happened under. `--json` writes diagnostics and test results one
+object per line, for other tools and CI; `--verbose` says what was done and how
+long it took. `lunitte lint` reports likely mistakes, and `lunitte doctor` checks
+that this machine and project can build and run.
 
 ### Annotations
 

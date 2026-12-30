@@ -1,3 +1,7 @@
 --- stderr
-05-is-built-in.lun:1:1: type error: in `S`: `Eq` is built in and cannot be implemented
+error[E0322]: in `S`: `Eq` is built in and cannot be implemented
+  --> 05-is-built-in.lun:1:1
+   |
+ 1 | struct S {}
+   | ^^^^^^
 --- exit 2

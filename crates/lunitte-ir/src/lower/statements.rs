@@ -1,8 +1,8 @@
 //! Statements, loops, `defer` and the ways out of a function.
 
 use super::{
-    BYTE, BinOp, CmpOp, Deferred, Expr, HashMap, Inst, IntTy, Local, Lower, Native, Reg, Result,
-    Stmt, Term, Ty, Type, Val, WideOp, ast, handle, int_of,
+    BYTE, BinOp, CmpOp, Deferred, Expr, ExprKind, HashMap, Inst, IntTy, Local, Lower, Native, Reg,
+    Result, Stmt, Term, Ty, Type, Val, WideOp, ast, handle, int_of,
 };
 
 impl<'p> Lower<'p> {
@@ -262,7 +262,7 @@ impl<'p> Lower<'p> {
             }
             Stmt::Break | Stmt::Continue => {
                 let Some(&(next, out, depth)) = self.frame.loops.last() else {
-                    return Err(self.fail("`break` outside a loop"));
+                    return Err(self.fail("E0909", "`break` outside a loop"));
                 };
                 let to = if matches!(stmt, Stmt::Break) {
                     out
@@ -284,11 +284,11 @@ impl<'p> Lower<'p> {
                     Some(ty) => Some(self.written(ty, &self.frame.subst)?),
                     None => None,
                 };
-                if let Expr::Range {
+                if let ExprKind::Range {
                     start,
                     end,
                     inclusive,
-                } = iter
+                } = &iter.kind
                 {
                     self.for_range(binding, wanted, start, end, *inclusive, body)?;
                 } else {
@@ -306,8 +306,14 @@ impl<'p> Lower<'p> {
             return self.ret_values(Vec::new());
         };
         if self.frame.fallible
-            && let Expr::Call { callee, args, .. } = value
-            && let (Expr::Ident(name), [arg]) = (&**callee, args.as_slice())
+            && let ExprKind::Call { callee, args, .. } = &value.kind
+            && let (
+                Expr {
+                    kind: ExprKind::Ident(name),
+                    ..
+                },
+                [arg],
+            ) = (&**callee, args.as_slice())
         {
             match name.as_str() {
                 "Ok" => {
@@ -430,9 +436,9 @@ impl<'p> Lower<'p> {
         body: &'p ast::Block,
     ) -> Result {
         // `for … in try stream`: it is reading each part that can fail.
-        let iter = match iter {
-            Expr::Try(inner) if self.type_of(inner)? == Ty::Stream => &**inner,
-            other => other,
+        let iter = match &iter.kind {
+            ExprKind::Try(inner) if self.type_of(inner)? == Ty::Stream => &**inner,
+            _ => iter,
         };
         let list = self.value_of(iter)?;
         if list.ty == Ty::Stream {
@@ -445,14 +451,14 @@ impl<'p> Lower<'p> {
         };
         let held = self.reg(true);
         // A list the body can change is walked as it was.
-        let changes = matches!(iter, Expr::Field { .. } | Expr::Index { .. })
-            || matches!(iter, Expr::Ident(n) if self.local(n).is_some_and(|l| l.mutable));
+        let changes = matches!(&iter.kind, ExprKind::Field { .. } | ExprKind::Index { .. })
+            || matches!(&iter.kind, ExprKind::Ident(n) if self.local(n).is_some_and(|l| l.mutable));
         // Where the copy went, to drop it if the body turns out not to name the
         // list: only a local nothing refers to has no other way in.
         let copy = (self.frame.at, self.frame.blocks[self.frame.at].0.len());
         // What the body reads is the register of the local, not of `list`.
-        let alone = match iter {
-            Expr::Ident(n) => self.local(n).filter(|l| !l.boxed).map(|l| l.val.regs[0]),
+        let alone = match &iter.kind {
+            ExprKind::Ident(n) => self.local(n).filter(|l| !l.boxed).map(|l| l.val.regs[0]),
             _ => None,
         };
         if changes {

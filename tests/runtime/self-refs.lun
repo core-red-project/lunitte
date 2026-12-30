@@ -3,7 +3,14 @@ struct Line { a: Pt, label: str }
 struct Pt { x: u32 }
 fn bump(x: &mut u32) { x = x + 1; }
 impl P {
-    fn go(&mut self) { bump(&mut self.n); emit self; bump(&mut self.m); emit self.n; self.n = 40; emit self; }
+    fn go(&mut self) {
+        bump(&mut self.n);
+        emit self;
+        bump(&mut self.m);
+        emit self.n;
+        self.n = 40;
+        emit self;
+    }
     fn get(&mut self) -> &mut u32 { return &mut self.n; }
     fn peek(&self) -> &u32 { return &self.m; }
     fn twice(&mut self) { self.go(); let r = self.get(); r = r + 1; self.go(); }

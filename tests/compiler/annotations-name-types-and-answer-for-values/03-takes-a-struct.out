@@ -1,3 +1,7 @@
 --- stderr
-03-takes-a-struct.lun:4:5: type error: in `f`: `v::of` takes a `struct`, `enum`, `class` or interface value, not `integer`
+error[E0808]: in `f`: `v::of` takes a `struct`, `enum`, `class` or interface value, not `integer`
+  --> 03-takes-a-struct.lun:4:13
+   |
+ 4 |     let x = v::of(1);
+   |             ^^^^^^^^
 --- exit 2

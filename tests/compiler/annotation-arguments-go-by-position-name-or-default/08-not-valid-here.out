@@ -1,3 +1,7 @@
 --- stderr
-08-not-valid-here.lun:1:1: type error: in `x`: `@test` is not valid here
+error[E0402]: in `x`: `@test` is not valid here
+  --> 08-not-valid-here.lun:1:1
+   |
+ 1 | fn f(@test x: u8) {}
+   | ^^
 --- exit 2

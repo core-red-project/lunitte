@@ -1,4 +1,16 @@
 1
 --- stderr
 depth.lun:1:26: runtime error: stack overflow: calls nest too deeply
+  called from depth.lun:1:26 in `down`
+  called from depth.lun:1:26 in `down`
+  called from depth.lun:1:26 in `down`
+  called from depth.lun:1:26 in `down`
+  called from depth.lun:1:26 in `down`
+  called from depth.lun:1:26 in `down`
+  called from depth.lun:1:26 in `down`
+  called from depth.lun:1:26 in `down`
+  … 9988 more calls
+  called from depth.lun:1:26 in `down`
+  called from depth.lun:1:26 in `down`
+  called from depth.lun:2:21 in `main`
 --- exit 2

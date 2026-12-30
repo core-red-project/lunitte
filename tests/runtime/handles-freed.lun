@@ -21,7 +21,8 @@ fn keep(path: Path) -> Kept ! IoError, FormatError, ParseError, BoundsError with
     return Kept { digest: digest_of(try blob.data[0..2]), cursor: cursor, body: blob.data };
 }
 
-fn main(args: []Path) -> void ! IoError, FormatError, ParseError, BoundsError with cap::read(args[0]) {
+fn main(args: []Path) -> void ! IoError, FormatError, ParseError, BoundsError
+    with cap::read(args[0]) {
     let mut kept = try keep(args[0]);
     let archive_of = try File::open(args[0], OpenMode::ReadOnly);
     let mut sizes: []usize = [];

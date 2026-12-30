@@ -7,10 +7,10 @@ mod expr;
 mod format;
 mod items;
 use crate::ast::{
-    Annotation, AnnotationDecl, BinaryOp, Block, ClassDecl, EnumDecl, Expr, FieldDecl, FieldSpec,
-    FnDecl, FormatDecl, GenericParam, ImplDecl, InspectClause, InterfaceDecl, Item, LayoutBlock,
-    LayoutField, MatchArm, Param, Program, Receiver, SigBlock, Stmt, StructDecl, TypeExpr, UnaryOp,
-    VerifyClause, Visibility,
+    Annotation, AnnotationDecl, BinaryOp, Block, ClassDecl, EnumDecl, Expr, ExprKind, FieldDecl,
+    FieldSpec, FnDecl, FormatDecl, GenericParam, ImplDecl, InspectClause, InterfaceDecl, Item,
+    LayoutBlock, LayoutField, MatchArm, Param, Program, Receiver, SigBlock, Stmt, StructDecl,
+    TypeExpr, UnaryOp, VerifyClause, Visibility,
 };
 use crate::token::{Keyword, Span, Token, TokenKind};
 use lunitte_core::PrimitiveType;
@@ -19,6 +19,7 @@ use std::fmt;
 /// Error returned when parsing invalid Lunitte syntax.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParseSyntaxError {
+    pub code: &'static str,
     pub message: String,
     pub span: Span,
 }
@@ -33,8 +34,15 @@ impl fmt::Display for ParseSyntaxError {
     }
 }
 
-/// Parses a slice of tokens into a `Program` AST.
+/// Parses a slice of tokens into a `Program` AST. Of what is wrong, only the
+/// first error is returned.
 pub fn parse(tokens: &[Token]) -> Result<Program, ParseSyntaxError> {
+    parse_all(tokens).map_err(|mut errors| errors.remove(0))
+}
+
+/// Like [`parse`], returning every error: after one, parsing goes on at the
+/// next statement or declaration.
+pub fn parse_all(tokens: &[Token]) -> Result<Program, Vec<ParseSyntaxError>> {
     let mut parser = Parser {
         tokens,
         pos: 0,
@@ -42,6 +50,7 @@ pub fn parse(tokens: &[Token]) -> Result<Program, ParseSyntaxError> {
         exported: false,
         head: false,
         within: Within::Code,
+        errors: Vec::new(),
     };
     parser.parse_program()
 }
@@ -67,7 +76,12 @@ struct Parser<'a> {
     /// struct literal.
     head: bool,
     within: Within,
+    /// What was wrong so far, in the order it was found.
+    errors: Vec<ParseSyntaxError>,
 }
+
+/// Past this many, what follows is noise.
+const MAX_ERRORS: usize = 20;
 
 /// Deeper than this would overflow the stack of a pass over the tree.
 const MAX_DEPTH: usize = 256;
@@ -91,9 +105,19 @@ impl Parser<'_> {
     fn nest(&mut self) -> Result<(), ParseSyntaxError> {
         self.depth += 1;
         if self.depth > MAX_DEPTH {
-            return Err(self.error_here("this nests too deeply".to_owned()));
+            return Err(self.error_here("E0101", "this nests too deeply".to_owned()));
         }
         Ok(())
+    }
+
+    /// The expression that began at `start` and ends with the last token taken.
+    fn node(&self, start: usize, kind: ExprKind) -> Expr {
+        let last = self.tokens.get(self.pos.saturating_sub(1));
+        let end = last.map_or(start, |token| token.span.end.max(start));
+        Expr {
+            kind,
+            span: Span { start, end },
+        }
     }
 
     fn advance(&mut self) -> Token {
@@ -146,7 +170,10 @@ impl Parser<'_> {
         if self.check(kind) {
             Ok(self.advance())
         } else {
-            Err(self.error_here(format!("expected {label}, found {}", self.current().kind)))
+            Err(self.error_here(
+                "E0102",
+                format!("expected {label}, found {}", self.current().kind),
+            ))
         }
     }
 
@@ -154,7 +181,7 @@ impl Parser<'_> {
         if self.check_kw(kw) {
             Ok(self.advance())
         } else {
-            Err(self.error_here(format!("expected `{label}`")))
+            Err(self.error_here("E0103", format!("expected `{label}`")))
         }
     }
 
@@ -174,7 +201,7 @@ impl Parser<'_> {
     fn expect_ident(&mut self) -> Result<String, ParseSyntaxError> {
         let Some(name) = self.current_name() else {
             let found = &self.current().kind;
-            return Err(self.error_here(format!("expected a name, found {found}")));
+            return Err(self.error_here("E0104", format!("expected a name, found {found}")));
         };
         self.advance();
         Ok(name)
@@ -187,12 +214,13 @@ impl Parser<'_> {
                 self.advance();
                 Ok(out)
             }
-            _ => Err(self.error_here("expected string literal".to_owned())),
+            _ => Err(self.error_here("E0105", "expected string literal".to_owned())),
         }
     }
 
-    fn error_here(&self, message: String) -> ParseSyntaxError {
+    fn error_here(&self, code: &'static str, message: String) -> ParseSyntaxError {
         ParseSyntaxError {
+            code,
             message,
             span: self.current().span,
         }
@@ -274,11 +302,117 @@ impl Parser<'_> {
         let mut stmts = Vec::new();
         let mut spans = Vec::new();
         while !self.check(&TokenKind::RBrace) && !self.check(&TokenKind::Eof) {
-            spans.push(self.current().span);
-            stmts.push(self.parse_stmt()?);
+            let (from, span) = (self.pos, self.current().span);
+            let state = (self.depth, self.head, self.within);
+            match self.parse_stmt() {
+                Ok(stmt) => {
+                    spans.push(span);
+                    stmts.push(stmt);
+                }
+                Err(error) => {
+                    (self.depth, self.head, self.within) = state;
+                    self.record(error)?;
+                    self.skip_statement(from);
+                }
+            }
         }
         self.expect(&TokenKind::RBrace, "`}`")?;
         Ok(Block { stmts, spans })
+    }
+
+    /// Keeps `error` and lets parsing go on, unless there are too many.
+    fn record(&mut self, error: ParseSyntaxError) -> Result<(), ParseSyntaxError> {
+        if self.errors.len() >= MAX_ERRORS {
+            return Err(error);
+        }
+        // What is left over of one mistake is not another.
+        if self
+            .errors
+            .last()
+            .is_none_or(|last| last.span != error.span)
+        {
+            self.errors.push(error);
+        }
+        Ok(())
+    }
+
+    /// How many braces are open between the tokens `from` and here.
+    fn open_braces(&self, from: usize) -> usize {
+        self.tokens[from..self.pos]
+            .iter()
+            .fold(0_usize, |open, token| match token.kind {
+                TokenKind::LBrace => open + 1,
+                TokenKind::RBrace => open.saturating_sub(1),
+                _ => open,
+            })
+    }
+
+    /// Goes past the statement that began at `from`: to after its `;` or its
+    /// block, or to what starts another.
+    fn skip_statement(&mut self, from: usize) {
+        let mut open = self.open_braces(from);
+        while !self.check(&TokenKind::Eof) {
+            let starts = matches!(
+                self.current().kind,
+                TokenKind::Keyword(
+                    Keyword::Let | Keyword::Return | Keyword::Emit | Keyword::For | Keyword::Defer
+                )
+            );
+            if open == 0 && starts && self.pos > from {
+                return;
+            }
+            match self.current().kind {
+                TokenKind::LBrace => open += 1,
+                TokenKind::RBrace if open == 0 => return,
+                TokenKind::RBrace => {
+                    open -= 1;
+                    if open == 0 {
+                        self.advance();
+                        return;
+                    }
+                }
+                TokenKind::Semi if open == 0 => {
+                    self.advance();
+                    return;
+                }
+                _ => {}
+            }
+            self.advance();
+        }
+    }
+
+    /// Goes past the declaration that began at `from`, to where another starts.
+    fn skip_item(&mut self, from: usize) {
+        let mut open = self.open_braces(from);
+        while !self.check(&TokenKind::Eof) {
+            let starts = match &self.current().kind {
+                TokenKind::Keyword(k) => matches!(k, Keyword::Fn | Keyword::Format),
+                TokenKind::At => true,
+                TokenKind::Ident(word) => [
+                    "abstract",
+                    "annotation",
+                    "class",
+                    "enum",
+                    "impl",
+                    "interface",
+                    "open",
+                    "pub",
+                    "struct",
+                    "use",
+                ]
+                .contains(&word.as_str()),
+                _ => false,
+            } || self.check_kw(Keyword::Struct);
+            if open == 0 && starts && self.pos > from {
+                return;
+            }
+            match self.current().kind {
+                TokenKind::LBrace => open += 1,
+                TokenKind::RBrace => open = open.saturating_sub(1),
+                _ => {}
+            }
+            self.advance();
+        }
     }
 
     fn parse_stmt(&mut self) -> Result<Stmt, ParseSyntaxError> {

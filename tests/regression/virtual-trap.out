@@ -1,4 +1,5 @@
 deferred
 --- stderr
 virtual-trap.lun:6:9: runtime error: division by zero
+  called from virtual-trap.lun:15:5 in `main`
 --- exit 2

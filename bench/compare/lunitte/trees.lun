@@ -1,5 +1,7 @@
 class Node { pub let left: Node?; pub let right: Node?; }
-fn make(d: u64) -> Node? { if d == 0 { return None; } return Some(Node { left: make(d - 1), right: make(d - 1) }); }
+fn make(d: u64) -> Node? {
+    if d == 0 { return None; } return Some(Node { left: make(d - 1), right: make(d - 1) });
+}
 fn count(t: Node?) -> u64 {
     match t {
         Some(n) -> { return count(n.left) + count(n.right); },

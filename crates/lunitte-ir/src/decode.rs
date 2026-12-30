@@ -3,7 +3,7 @@
 
 use crate::heap::{Heap, Kind};
 use lunitte_formats::Value;
-use lunitte_syntax::ast::{Expr, TypeExpr};
+use lunitte_syntax::ast::{Expr, ExprKind, TypeExpr};
 
 /// How to hold a decoded value.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -138,7 +138,7 @@ impl Wire {
             .iter()
             .rev()
             .fold(TypeExpr::Path(path), |elem, len| TypeExpr::Array {
-                len: Box::new(Expr::Int(len.unwrap_or(length))),
+                len: Box::new(Expr::from(ExprKind::Int(len.unwrap_or(length)))),
                 elem: Box::new(elem),
             })
     }

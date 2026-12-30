@@ -2,8 +2,8 @@
 //! the module's references to match. Root declarations keep their names.
 
 use crate::ast::{
-    Annotation, Block, Expr, FieldDecl, FieldSpec, FnDecl, FormatDecl, GenericParam, Item,
-    LayoutField, MatchArm, Stmt, TypeExpr,
+    Annotation, Block, Expr, ExprKind, FieldDecl, FieldSpec, FnDecl, FormatDecl, GenericParam,
+    Item, LayoutField, MatchArm, Stmt, TypeExpr,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -363,38 +363,38 @@ impl<'a> Resolver<'a> {
 
     /// A pattern binds its names; only paths refer to declarations.
     fn pattern(&mut self, pattern: &mut Expr) {
-        match pattern {
-            Expr::Ident(name) => self.locals.push(name.clone()),
-            Expr::Path(path) => self.path(path),
-            Expr::Call { callee, args, .. } => {
-                if let Expr::Path(_) = &**callee {
+        match &mut pattern.kind {
+            ExprKind::Ident(name) => self.locals.push(name.clone()),
+            ExprKind::Path(path) => self.path(path),
+            ExprKind::Call { callee, args, .. } => {
+                if let ExprKind::Path(_) = callee.kind {
                     self.pattern(callee);
                 }
                 for a in args {
                     self.pattern(a);
                 }
             }
-            Expr::Tuple(items) => items.iter_mut().for_each(|a| self.pattern(a)),
-            Expr::Binary { left, right, .. } => {
+            ExprKind::Tuple(items) => items.iter_mut().for_each(|a| self.pattern(a)),
+            ExprKind::Binary { left, right, .. } => {
                 self.pattern(left);
                 self.pattern(right);
             }
-            other => self.expr(other),
+            _ => self.expr(pattern),
         }
     }
 
     fn expr(&mut self, expr: &mut Expr) {
-        match expr {
-            Expr::Ident(name) => self.name(name),
-            Expr::Path(path) => {
+        match &mut expr.kind {
+            ExprKind::Ident(name) => self.name(name),
+            ExprKind::Path(path) => {
                 self.path(path);
                 // `module::item` names it, as a plain name would.
                 if let [name] = path.as_slice() {
-                    *expr = Expr::Ident(name.clone());
+                    *expr = Expr::from(ExprKind::Ident(name.clone()));
                 }
             }
-            Expr::Field { target, .. } => self.expr(target),
-            Expr::Call {
+            ExprKind::Field { target, .. } => self.expr(target),
+            ExprKind::Call {
                 callee,
                 turbofish,
                 args,
@@ -407,25 +407,29 @@ impl<'a> Resolver<'a> {
                     self.expr(a);
                 }
             }
-            Expr::Index { target, index } => {
+            ExprKind::Index { target, index } => {
                 self.expr(target);
                 self.expr(index);
             }
-            Expr::Range { start, end, .. } => {
+            ExprKind::Range { start, end, .. } => {
                 self.expr(start);
                 self.expr(end);
             }
-            Expr::Binary { left, right, .. } => {
+            ExprKind::Binary { left, right, .. } => {
                 self.expr(left);
                 self.expr(right);
             }
-            Expr::Try(inner) | Expr::Unary { expr: inner, .. } => self.expr(inner),
-            Expr::As { expr, ty } => {
+            ExprKind::Try(inner) | ExprKind::Unary { expr: inner, .. } => self.expr(inner),
+            ExprKind::As { expr, ty } => {
                 self.expr(expr);
                 self.ty(ty);
             }
-            Expr::Tuple(items) | Expr::Array(items) => items.iter_mut().for_each(|a| self.expr(a)),
-            Expr::StructLit { name, fields } => {
+            ExprKind::Tuple(items) | ExprKind::Array(items) => {
+                for a in items {
+                    self.expr(a);
+                }
+            }
+            ExprKind::StructLit { name, fields } => {
                 if let Some(name) = name {
                     let mut path: Vec<String> = name.split("::").map(str::to_owned).collect();
                     self.path(&mut path);
@@ -441,28 +445,28 @@ impl<'a> Resolver<'a> {
                     let mut read = field.clone();
                     self.name(&mut read);
                     if read != *field {
-                        *value = Some(Expr::Ident(read));
+                        *value = Some(Expr::from(ExprKind::Ident(read)));
                     }
                 }
             }
-            Expr::Match { scrutinee, arms } => self.arms(scrutinee, arms),
-            Expr::Annotation(a) => self.annotations(std::slice::from_mut(&mut **a)),
-            Expr::InspectAs { target, format } => {
+            ExprKind::Match { scrutinee, arms } => self.arms(scrutinee, arms),
+            ExprKind::Annotation(a) => self.annotations(std::slice::from_mut(&mut **a)),
+            ExprKind::InspectAs { target, format } => {
                 self.expr(target);
                 self.name(format);
             }
-            Expr::Inspect { target, clauses } => {
+            ExprKind::Inspect { target, clauses } => {
                 self.expr(target);
                 for format in clauses.iter_mut().filter_map(|c| c.using_format.as_mut()) {
                     self.name(format);
                 }
             }
-            Expr::Int(_)
-            | Expr::Float(_)
-            | Expr::Str(_)
-            | Expr::Bytes(_)
-            | Expr::Bool(_)
-            | Expr::Wildcard => {}
+            ExprKind::Int(_)
+            | ExprKind::Float(_)
+            | ExprKind::Str(_)
+            | ExprKind::Bytes(_)
+            | ExprKind::Bool(_)
+            | ExprKind::Wildcard => {}
         }
     }
 }

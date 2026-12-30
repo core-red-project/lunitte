@@ -12,5 +12,5 @@ pub use ast::{FnDecl, FormatDecl, Item, Program};
 pub use fmt::format;
 pub use lexer::{LexError, lex};
 pub use link::{LinkError, Qualifier, Reader, link, link_packages};
-pub use parser::{ParseSyntaxError, parse};
+pub use parser::{ParseSyntaxError, parse, parse_all};
 pub use token::{Keyword, Span, Token, TokenKind};

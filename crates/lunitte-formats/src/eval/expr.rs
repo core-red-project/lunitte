@@ -1,15 +1,15 @@
 //! Expressions inside a `format`.
 
 use super::{
-    Arc, BinaryOp, Evaluator, Expr, INLINE_BYTES, Length, LunitteError, Offset, ParseError,
-    TypeExpr, UnaryOp, Value, find, is_u8, length, spec_error,
+    Arc, BinaryOp, Evaluator, Expr, ExprKind, INLINE_BYTES, Length, LunitteError, Offset,
+    ParseError, TypeExpr, UnaryOp, Value, find, is_u8, length, spec_error,
 };
 
 /// `a.b` as written, for messages.
 pub(super) fn path_of(expr: &Expr) -> String {
-    match expr {
-        Expr::Ident(name) => name.clone(),
-        Expr::Field { target, field } => format!("{}.{field}", path_of(target)),
+    match &expr.kind {
+        ExprKind::Ident(name) => name.clone(),
+        ExprKind::Field { target, field } => format!("{}.{field}", path_of(target)),
         _ => "?".to_owned(),
     }
 }
@@ -17,9 +17,9 @@ pub(super) fn path_of(expr: &Expr) -> String {
 impl Evaluator<'_> {
     /// Resolves `a.b.c` without cloning the intermediate structs.
     pub(super) fn lookup(&self, expr: &Expr) -> Option<&Value> {
-        match expr {
-            Expr::Ident(name) => self.scopes.iter().rev().find_map(|s| find(s, name)),
-            Expr::Field { target, field } => self.lookup(target)?.field(field),
+        match &expr.kind {
+            ExprKind::Ident(name) => self.scopes.iter().rev().find_map(|s| find(s, name)),
+            ExprKind::Field { target, field } => self.lookup(target)?.field(field),
             _ => None,
         }
     }
@@ -57,16 +57,16 @@ impl Evaluator<'_> {
     // One arm per expression form.
     #[allow(clippy::too_many_lines)]
     pub(super) fn expr(&mut self, expr: &Expr) -> Result<Value, LunitteError> {
-        match expr {
-            Expr::Int(v) => Ok(Value::Int(i128::from(*v))),
-            Expr::Bytes(b) => Ok(Value::Bytes(Arc::new(b.clone()))),
-            Expr::Str(s) => Ok(Value::Str(Arc::new(s.clone()))),
-            Expr::Bool(b) => Ok(Value::Bool(*b)),
-            Expr::Ident(name) if name == "self" => Ok(Value::Int(i128::from(
+        match &expr.kind {
+            ExprKind::Int(v) => Ok(Value::Int(i128::from(*v))),
+            ExprKind::Bytes(b) => Ok(Value::Bytes(Arc::new(b.clone()))),
+            ExprKind::Str(s) => Ok(Value::Str(Arc::new(s.clone()))),
+            ExprKind::Bool(b) => Ok(Value::Bool(*b)),
+            ExprKind::Ident(name) if name == "self" => Ok(Value::Int(i128::from(
                 self.starts.last().copied().unwrap_or(0),
             ))),
-            Expr::Call { callee, args, .. }
-                if matches!(&**callee, Expr::Ident(n) if n == "len") && args.len() == 1 =>
+            ExprKind::Call { callee, args, .. }
+                if matches!(&callee.kind, ExprKind::Ident(n) if n == "len") && args.len() == 1 =>
             {
                 // A field is measured where it is: a long list is not copied.
                 let len = match self.lookup(&args[0]) {
@@ -76,18 +76,24 @@ impl Evaluator<'_> {
                 let len = len.ok_or_else(|| spec_error("`len` needs bytes, text, or a list"))?;
                 Ok(Value::Int(i128::from(len)))
             }
-            Expr::Call { callee, args, .. } if matches!(&**callee, Expr::Ident(n) if n == "find_last") =>
+            ExprKind::Call { callee, args, .. } if matches!(&callee.kind, ExprKind::Ident(n) if n == "find_last") =>
             {
-                let [Expr::Bytes(needle)] = args.as_slice() else {
+                let [
+                    Expr {
+                        kind: ExprKind::Bytes(needle),
+                        ..
+                    },
+                ] = args.as_slice()
+                else {
                     return Err(spec_error("use `find_last(b\"...\")`"));
                 };
                 Ok(Value::Int(i128::from(self.find_last(needle)?)))
             }
             // Bytes left in the current region, unless a field has that name.
-            Expr::Ident(name) if name == "remaining" && self.lookup(expr).is_none() => {
+            ExprKind::Ident(name) if name == "remaining" && self.lookup(expr).is_none() => {
                 Ok(Value::Int(i128::from(self.limit.saturating_sub(self.pos))))
             }
-            Expr::Index { target, index } => {
+            ExprKind::Index { target, index } => {
                 let index = usize::try_from(self.integer(index)?)
                     .map_err(|_| ParseError::ConstraintFailed)?;
                 let item = match self.expr(target)? {
@@ -110,22 +116,22 @@ impl Evaluator<'_> {
                 };
                 Ok(item)
             }
-            Expr::Field { target, field } if self.lookup(expr).is_none() => self
+            ExprKind::Field { target, field } if self.lookup(expr).is_none() => self
                 .expr(target)?
                 .field(field)
                 .cloned()
                 .ok_or_else(|| ParseError::ConstraintFailed.into()),
-            Expr::Call { callee, args, .. }
-                if matches!(&**callee, Expr::Ident(n) if n == "find") && args.len() == 2 =>
+            ExprKind::Call { callee, args, .. }
+                if matches!(&callee.kind, ExprKind::Ident(n) if n == "find") && args.len() == 2 =>
             {
                 self.find(&args[0], &args[1])
             }
-            Expr::Ident(_) | Expr::Field { .. } => self
+            ExprKind::Ident(_) | ExprKind::Field { .. } => self
                 .lookup(expr)
                 .cloned()
                 .ok_or_else(|| spec_error(format!("unknown field `{}`", path_of(expr)))),
-            Expr::As { expr, .. } => self.expr(expr),
-            Expr::Unary { op, expr } => match (op, self.expr(expr)?) {
+            ExprKind::As { expr, .. } => self.expr(expr),
+            ExprKind::Unary { op, expr } => match (op, self.expr(expr)?) {
                 (UnaryOp::Not, Value::Bool(v)) => Ok(Value::Bool(!v)),
                 (UnaryOp::BitNot, Value::Int(v)) => Ok(Value::Int(!v)),
                 (UnaryOp::Neg, Value::Int(v)) => v
@@ -134,7 +140,7 @@ impl Evaluator<'_> {
                     .ok_or_else(|| ParseError::InvalidValue.into()),
                 _ => Err(spec_error("`!` needs a boolean, `-` and `~` an integer")),
             },
-            Expr::Binary { op, left, right } => {
+            ExprKind::Binary { op, left, right } => {
                 let (left, right) = (self.expr(left)?, self.expr(right)?);
                 let math = |f: fn(i128, i128) -> Option<i128>| match (&left, &right) {
                     (Value::Int(a), Value::Int(b)) => f(*a, *b)
@@ -177,11 +183,11 @@ impl Evaluator<'_> {
                 }
             }
             // `peek::<[N]u8>()` looks ahead; past the end it matches nothing.
-            Expr::Call {
+            ExprKind::Call {
                 callee,
                 turbofish,
                 args,
-            } if matches!(&**callee, Expr::Ident(n) if n == "peek") && args.is_empty() => {
+            } if matches!(&callee.kind, ExprKind::Ident(n) if n == "peek") && args.is_empty() => {
                 let Some(TypeExpr::Array { len, elem }) = turbofish.first() else {
                     return Err(spec_error("use `peek::<[N]u8>()`"));
                 };

@@ -48,7 +48,7 @@ assert.equal(header[0], 0x89, "the caller's bytes are left alone");
 
 const bad = await lunitte(['check', 'bad.lun'], { 'bad.lun': text('fn main() { emit x; }') });
 assert.equal(bad.code, 2);
-assert.match(bad.err, /bad\.lun:1:\d+: type error/);
+assert.match(bad.err, /^error\[E1004\]: .*\n  --> bad\.lun:1:\d+\n/);
 
 const inspected = await lunitte(['inspect', 'text.lun', 'Text', 'a.txt'], {
   'text.lun': await readFile(new URL('../formats/text.lun', import.meta.url)),

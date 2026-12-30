@@ -1,8 +1,8 @@
 //! Reading, linking and checking a program.
 
 use super::{
-    EXIT_ERROR, ExitCode, Facts, Item, MANIFEST, Manifest, Mode, Path, PathBuf, Program, Project,
-    Span, fs, io, packages, position,
+    EXIT_ERROR, ExitCode, Facts, Item, MANIFEST, Manifest, Mode, Path, PathBuf, Problem, Program,
+    Project, Span, fs, io, packages, position,
 };
 
 // `build`, which WebAssembly lacks, is what reads `name` and `sources`.
@@ -105,6 +105,15 @@ pub(super) struct Loaded {
     pub(super) sources: Vec<Source>,
 }
 
+pub(super) fn warned(warning: &lunitte_typecheck::Warning) -> Problem {
+    Problem::new(
+        warning.module.clone(),
+        warning.span,
+        warning.code,
+        warning.message.clone(),
+    )
+}
+
 pub(super) fn load(path: &str) -> Result<Loaded, ExitCode> {
     let fail = ExitCode::from(EXIT_ERROR);
     let target = target(path).map_err(|message| {
@@ -116,17 +125,20 @@ pub(super) fn load(path: &str) -> Result<Loaded, ExitCode> {
         eprintln!("error: could not read `{path}`");
         return Err(fail);
     };
+    let start = std::time::Instant::now();
     let (sources, analysed) = analyse(path, source, &|file| fs::read_to_string(file));
+    super::report::step(start, || {
+        let files: Vec<&str> = sources.iter().map(|s| s.path.as_str()).collect();
+        format!("parsed and type checked {}", files.join(", "))
+    });
     let (program, facts) = analysed.map_err(|problems| {
         for p in problems {
-            let place = locate(path, &p.module, p.span);
-            eprintln!("{place} {}: {}", p.label, p.message);
+            eprint!("{}", p.show(path));
         }
         fail
     })?;
     for warning in &facts.warnings {
-        let place = locate(path, &warning.module, warning.span);
-        eprintln!("{place} warning: {}", warning.message);
+        eprint!("{}", warned(warning).show(path));
     }
     Ok(Loaded {
         target,
@@ -134,15 +146,6 @@ pub(super) fn load(path: &str) -> Result<Loaded, ExitCode> {
         facts,
         sources,
     })
-}
-
-/// Something wrong with a program, before it runs.
-pub(super) struct Problem {
-    /// The module it is in, empty for the root file.
-    pub(super) module: String,
-    pub(super) span: Option<Span>,
-    pub(super) label: &'static str,
-    pub(super) message: String,
 }
 
 pub(super) type Analysed = Result<(Program, Facts), Vec<Problem>>;
@@ -176,10 +179,12 @@ pub(super) fn analyse_into(
         diagnostics
             .into_iter()
             .map(|d| Problem {
-                label: "type error",
+                code: d.error.code(),
                 message: d.error.to_string(),
                 module: d.module,
                 span: d.span,
+                note: d.note,
+                help: d.help,
             })
             .collect::<Vec<_>>()
     })?;
@@ -193,20 +198,17 @@ pub(super) fn link(
     read: &dyn Fn(&Path) -> io::Result<String>,
     sources: &mut Vec<Source>,
 ) -> Result<Program, Vec<Problem>> {
-    let one = |label, span, message| {
-        vec![Problem {
-            module: String::new(),
-            span,
-            label,
-            message,
-        }]
-    };
-    let tokens = lunitte_syntax::lex(&sources[0].text)
-        .map_err(|e| one("lex error", Some(e.span), e.message))?;
-    let program =
-        lunitte_syntax::parse(&tokens).map_err(|e| one("parse error", Some(e.span), e.message))?;
+    let one = |code, span, message| vec![Problem::new(String::new(), span, code, message)];
+    let tokens =
+        lunitte_syntax::lex(&sources[0].text).map_err(|e| one(e.code, Some(e.span), e.message))?;
+    let program = lunitte_syntax::parse_all(&tokens).map_err(|errors| {
+        errors
+            .into_iter()
+            .map(|e| Problem::new(String::new(), Some(e.span), e.code, e.message))
+            .collect::<Vec<_>>()
+    })?;
     let packages =
-        Project::open(root, Mode::Offline).map_err(|message| one("error", None, message))?;
+        Project::open(root, Mode::Offline).map_err(|message| one("E0207", None, message))?;
     let mut find = |module: &[String]| {
         let file = packages.file(module);
         match read(&file) {
@@ -225,18 +227,11 @@ pub(super) fn link(
     lunitte_syntax::link_packages(program, name, &mut find, &|from, path| {
         packages.qualify(from, path)
     })
-    .map_err(|e| {
-        vec![Problem {
-            module: e.module,
-            span: e.span,
-            label: "error",
-            message: e.message,
-        }]
-    })
+    .map_err(|e| vec![Problem::new(e.module, e.span, e.code, e.message)])
 }
 
 /// What cannot be compiled, which is found now and not by `run`.
-pub(super) fn lowers(program: &Program, facts: &Facts) -> Result<(), Problem> {
+pub(super) fn lowers(program: &Program, facts: &Facts) -> Result<(), Box<Problem>> {
     let main =
         program.items.iter().zip(&program.modules).any(
             |(item, module)| matches!(item, Item::Fn(f) if f.name == "main" && module.is_empty()),
@@ -250,10 +245,5 @@ pub(super) fn lowers(program: &Program, facts: &Facts) -> Result<(), Problem> {
     root.and_then(|()| lunitte_ir::lower_tests(program, facts).map(drop))
         // Last, so that what a root reaches is reported as `run` would.
         .and_then(|()| lunitte_ir::lower_all(program, facts))
-        .map_err(|e| Problem {
-            module: e.module,
-            span: e.span,
-            label: "error",
-            message: e.message,
-        })
+        .map_err(|e| Box::new(Problem::new(e.module, e.span, e.code, e.message)))
 }

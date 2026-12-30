@@ -1,6 +1,7 @@
 //! `lunitte build`: the code of the program, and its link with the runtime.
 
-use crate::{EXIT_ERROR, Loaded, load, locate};
+use crate::{EXIT_ERROR, Loaded, Problem, load, locate};
+use lunitte_ir::vm::called_from;
 use lunitte_syntax::Item;
 use std::env;
 use std::fs;
@@ -29,7 +30,7 @@ fn format_sources(loaded: &Loaded) -> String {
 }
 
 /// The runtime's library: where `LUNITTE_RT` says, or next to this executable.
-fn runtime_library() -> PathBuf {
+pub(crate) fn runtime_library() -> PathBuf {
     env::var_os("LUNITTE_RT").map_or_else(
         || {
             let here = env::current_exe().unwrap_or_default();
@@ -74,7 +75,10 @@ fn link_executable(code: &Path, output: &Path, backend: &Backend) -> Result<(), 
         command.args(["-Wl,--gc-sections", "-lgcc_s", "-lutil", "-lrt"]);
         command.args(["-lpthread", "-lm", "-ldl", "-lc"]);
     }
-    let done = command.status().map_err(|e| {
+    let start = std::time::Instant::now();
+    let done = command.status();
+    crate::report::step(start, || format!("ran {command:?}"));
+    let done = done.map_err(|e| {
         let name = linker.to_string_lossy();
         match backend {
             Backend::Cranelift => format!("cannot run `{name}`: {e}"),
@@ -112,6 +116,11 @@ fn data_of(loaded: &Loaded, program: &lunitte_ir::ir::Program) -> Vec<u8> {
             .iter()
             .map(|s| locate(entry, &s.module, s.span))
             .collect(),
+        callers: program
+            .sites
+            .iter()
+            .map(|s| called_from(&locate(entry, &s.module, s.span), &s.function))
+            .collect(),
         tests: program.tests.iter().map(|t| t.1.clone()).collect(),
     }
     .encode()
@@ -121,7 +130,7 @@ fn data_of(loaded: &Loaded, program: &lunitte_ir::ir::Program) -> Vec<u8> {
 fn compile(loaded: &Loaded, output: &Path, backend: &Backend) -> Result<(), String> {
     let entry = &loaded.target.entry;
     let program = lunitte_ir::lower(&loaded.program, &loaded.facts)
-        .map_err(|e| format!("{} error: {}", locate(entry, &e.module, e.span), e.message))?;
+        .map_err(|e| Problem::new(e.module, e.span, e.code, e.message).show(entry))?;
     let data = data_of(loaded, &program);
     let file = match backend {
         Backend::Cranelift => {

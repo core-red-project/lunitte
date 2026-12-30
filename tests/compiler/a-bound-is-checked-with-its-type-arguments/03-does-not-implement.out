@@ -1,3 +1,7 @@
 --- stderr
-03-does-not-implement.lun:8:5: type error: in `f`: `i64` does not implement `N`
+error[E0523]: in `f`: `i64` does not implement `N`
+  --> 03-does-not-implement.lun:8:13
+   |
+ 8 |     let b = B { v: 1 };
+   |             ^^^^^^^^^^
 --- exit 2

@@ -1,3 +1,7 @@
 --- stderr
-02-does-not-match.lun:5:1: type error: in `A`: `x` does not match `I::x`
+error[E0331]: in `A`: `x` does not match `I::x`
+  --> 02-does-not-match.lun:5:1
+   |
+ 5 | class A implements I {
+   | ^^^^^
 --- exit 2

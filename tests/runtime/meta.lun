@@ -1,4 +1,3 @@
-
 use std::File;
 
 format Good {

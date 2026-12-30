@@ -1,23 +1,38 @@
 //! Items: imports, annotations, types and functions.
 
 use super::{
-    Annotation, AnnotationDecl, ClassDecl, EnumDecl, Expr, FieldDecl, FnDecl, GenericParam,
-    ImplDecl, InterfaceDecl, Item, Keyword, Param, ParseSyntaxError, Parser, Program, Receiver,
-    Span, StructDecl, TokenKind, TypeExpr, Visibility, Within,
+    Annotation, AnnotationDecl, ClassDecl, EnumDecl, Expr, ExprKind, FieldDecl, FnDecl,
+    GenericParam, ImplDecl, InterfaceDecl, Item, Keyword, Param, ParseSyntaxError, Parser, Program,
+    Receiver, Span, StructDecl, TokenKind, TypeExpr, Visibility, Within,
 };
 
 impl Parser<'_> {
-    pub(super) fn parse_program(&mut self) -> Result<Program, ParseSyntaxError> {
+    pub(super) fn parse_program(&mut self) -> Result<Program, Vec<ParseSyntaxError>> {
         let mut items = Vec::new();
         let mut spans = Vec::new();
         let mut exported = Vec::new();
         while !self.check(&TokenKind::Eof) {
-            let span = self.current().span;
-            self.parse_item(&mut items)?;
-            spans.resize(items.len(), span);
-            exported.resize(items.len(), self.exported);
+            let (from, span) = (self.pos, self.current().span);
+            match self.parse_item(&mut items) {
+                Ok(()) => {
+                    spans.resize(items.len(), span);
+                    exported.resize(items.len(), self.exported);
+                }
+                Err(error) => {
+                    (self.depth, self.head, self.within) = (0, false, Within::Code);
+                    if let Err(last) = self.record(error) {
+                        self.errors.push(last);
+                        break;
+                    }
+                    self.skip_item(from);
+                }
+            }
         }
-        crate::link::flatten(&mut items)?;
+        if !self.errors.is_empty() {
+            self.errors.sort_by_key(|error| error.span.start);
+            return Err(std::mem::take(&mut self.errors));
+        }
+        crate::link::flatten(&mut items).map_err(|error| vec![error])?;
         let modules = vec![String::new(); items.len()];
         Ok(Program {
             items,
@@ -51,14 +66,16 @@ impl Parser<'_> {
             return Ok(());
         }
         if open || is_abstract {
-            return Err(self.error_here("`open` and `abstract` apply to classes".to_owned()));
+            return Err(
+                self.error_here("E0112", "`open` and `abstract` apply to classes".to_owned())
+            );
         }
 
         if visibility == Visibility::Protected {
-            return Err(self.error_here("`protected` applies to members".to_owned()));
+            return Err(self.error_here("E0113", "`protected` applies to members".to_owned()));
         }
         if visibility == Visibility::Public && (self.is_word("impl") || self.is_word("use")) {
-            return Err(self.error_here("`pub` applies to declarations".to_owned()));
+            return Err(self.error_here("E0114", "`pub` applies to declarations".to_owned()));
         }
         if self.check_kw(Keyword::Fn) {
             let mut decl = self.parse_fn_decl()?;
@@ -113,7 +130,7 @@ impl Parser<'_> {
                 annotations,
             }));
         } else if !annotations.is_empty() && !self.is_word("annotation") {
-            return Err(self.error_here("an annotation needs a declaration".to_owned()));
+            return Err(self.error_here("E0115", "an annotation needs a declaration".to_owned()));
         } else if self.eat_word("impl") {
             let generics = self.parse_generics()?;
             let first = self.parse_type_expr()?;
@@ -163,10 +180,10 @@ impl Parser<'_> {
                 annotations,
             }));
         } else {
-            return Err(self.error_here(format!(
-                "expected a declaration, found {}",
-                self.current().kind
-            )));
+            return Err(self.error_here(
+                "E0116",
+                format!("expected a declaration, found {}", self.current().kind),
+            ));
         }
         Ok(())
     }
@@ -240,8 +257,9 @@ impl Parser<'_> {
                     _ => None,
                 };
                 args.push(if let Some(word) = word {
+                    let start = self.current().span.start;
                     self.advance();
-                    Expr::Ident(word.to_owned())
+                    self.node(start, ExprKind::Ident(word.to_owned()))
                 } else {
                     self.parse_argument()?
                 });
@@ -497,7 +515,7 @@ impl Parser<'_> {
         let mut bits = Vec::new();
         for (index, stop) in [TokenKind::Comma, TokenKind::Gt].iter().enumerate() {
             let TokenKind::Int(n) = self.current().kind else {
-                return Err(self.error_here(format!("expected bit count {index}")));
+                return Err(self.error_here("E0117", format!("expected bit count {index}")));
             };
             self.advance();
             self.expect(stop, "`,` or `>`")?;

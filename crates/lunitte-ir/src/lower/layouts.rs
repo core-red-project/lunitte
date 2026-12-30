@@ -196,6 +196,7 @@ impl<'p> Lower<'p> {
     pub(super) fn words(&self, ty: &Ty, out: &mut Vec<bool>, depth: usize) -> Result {
         if depth > 32 {
             return Err(self.fail(
+                "E0907",
                 "a type nests too deeply: does a generic function call itself with a larger type?",
             ));
         }
@@ -405,6 +406,7 @@ impl<'p> Lower<'p> {
         self.out.sites.push(Site {
             module: String::new(),
             span: None,
+            function: String::new(),
         });
         let mut code = Vec::new();
         if behind {

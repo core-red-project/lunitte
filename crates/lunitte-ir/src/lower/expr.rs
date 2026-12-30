@@ -3,7 +3,7 @@
 use super::{BYTE, Lower, Result, Ty, Val, int_of, list_of, signature};
 use crate::ir::{BinOp, CmpOp, Inst, IntTy, Native, Term};
 use crate::wide::WideOp;
-use lunitte_syntax::ast::{Expr, FnDecl};
+use lunitte_syntax::ast::{Expr, ExprKind, FnDecl};
 
 impl<'p> Lower<'p> {
     /// The value of `expr`, wrapped in `Some` as often as its context asks.
@@ -212,13 +212,13 @@ impl<'p> Lower<'p> {
     }
 
     pub(super) fn raw(&mut self, expr: &'p Expr) -> Result<Val> {
-        match expr {
-            Expr::Int(v) => {
+        match &expr.kind {
+            ExprKind::Int(v) => {
                 let ty = self.type_of(expr)?;
                 Ok(self.number(ty, *v, false))
             }
-            Expr::Bool(b) => Ok(self.one(Ty::Bool, u64::from(*b))),
-            Expr::Float(text) => {
+            ExprKind::Bool(b) => Ok(self.one(Ty::Bool, u64::from(*b))),
+            ExprKind::Float(text) => {
                 let ty = self.type_of(expr)?;
                 let Ok(mut v) = text.replace('_', "").parse::<f64>() else {
                     return Err(self.unsupported("this number"));
@@ -228,9 +228,9 @@ impl<'p> Lower<'p> {
                 }
                 Ok(self.one(ty, v.to_bits()))
             }
-            Expr::Str(s) => Ok(self.literal_bytes(s.as_bytes(), Ty::Str)),
-            Expr::Bytes(b) => Ok(self.literal_bytes(b, Ty::Bytes)),
-            Expr::Ident(name) => {
+            ExprKind::Str(s) => Ok(self.literal_bytes(s.as_bytes(), Ty::Str)),
+            ExprKind::Bytes(b) => Ok(self.literal_bytes(b, Ty::Bytes)),
+            ExprKind::Ident(name) => {
                 if let Some(local) = self.local(name).cloned() {
                     return self.read_local(&local);
                 }
@@ -240,11 +240,11 @@ impl<'p> Lower<'p> {
                     _ => Err(self.unsupported(&format!("`{name}` as a value"))),
                 }
             }
-            Expr::Path(path) => match (path.last(), self.type_of(expr)?) {
+            ExprKind::Path(path) => match (path.last(), self.type_of(expr)?) {
                 (Some(name), ty @ Ty::Enum(..)) => self.construct(ty, name, &[]),
                 _ => Err(self.unsupported("this path")),
             },
-            Expr::Field { target, field } => {
+            ExprKind::Field { target, field } => {
                 let owner = self.value_of(target)?;
                 if owner.ty == Ty::Identity && field == "sig" {
                     return Ok(Val {
@@ -294,13 +294,13 @@ impl<'p> Lower<'p> {
                     _ => out,
                 })
             }
-            Expr::Inspect { target, clauses } => self.inspect_clauses(target, clauses),
-            Expr::Index { target, index } => {
-                if let Expr::Range {
+            ExprKind::Inspect { target, clauses } => self.inspect_clauses(target, clauses),
+            ExprKind::Index { target, index } => {
+                if let ExprKind::Range {
                     start,
                     end,
                     inclusive,
-                } = &**index
+                } = &index.kind
                 {
                     return self.read(target, start, end, *inclusive);
                 }
@@ -322,7 +322,7 @@ impl<'p> Lower<'p> {
                 });
                 Ok(out)
             }
-            Expr::As { expr: inner, .. } => {
+            ExprKind::As { expr: inner, .. } => {
                 let to = self.type_of(expr)?;
                 let from = self.value_of(inner)?;
                 if to == Ty::Quad
@@ -356,7 +356,7 @@ impl<'p> Lower<'p> {
                 });
                 Ok(out)
             }
-            Expr::InspectAs { target, format } => {
+            ExprKind::InspectAs { target, format } => {
                 let file = self.expr(target)?;
                 let ty = self.type_of(expr)?;
                 let Ty::Fallible(value, _) = &ty else {
@@ -366,13 +366,13 @@ impl<'p> Lower<'p> {
                 let form = self.form_id(value)?;
                 self.native(Native::Inspect { format, form }, file.regs, &ty)
             }
-            Expr::Match { scrutinee, arms } => {
+            ExprKind::Match { scrutinee, arms } => {
                 let ty = self.type_of(expr)?;
                 let out = self.regs(&ty)?;
                 self.match_arms(scrutinee, arms, Some(&out))?;
                 Ok(out)
             }
-            Expr::Try(inner) => {
+            ExprKind::Try(inner) => {
                 let val = self.expr(inner)?;
                 let Ty::Fallible(ok, _) = val.ty else {
                     return Err(self.unsupported("this `try`"));
@@ -390,9 +390,9 @@ impl<'p> Lower<'p> {
                     regs: val.regs[1..].to_vec(),
                 })
             }
-            Expr::Binary { op, left, right } => self.binary(expr, *op, left, right),
-            Expr::Unary { op, expr: inner } => self.unary(expr, *op, inner),
-            Expr::Tuple(items) => {
+            ExprKind::Binary { op, left, right } => self.binary(expr, *op, left, right),
+            ExprKind::Unary { op, expr: inner } => self.unary(expr, *op, inner),
+            ExprKind::Tuple(items) => {
                 let mut types = Vec::new();
                 let mut regs = Vec::new();
                 for item in items {
@@ -405,7 +405,7 @@ impl<'p> Lower<'p> {
                     regs,
                 })
             }
-            Expr::Array(items) => {
+            ExprKind::Array(items) => {
                 let ty = self.type_of(expr)?;
                 let item = match &ty {
                     Ty::Bytes => BYTE,
@@ -427,7 +427,7 @@ impl<'p> Lower<'p> {
                 }
                 Ok(out)
             }
-            Expr::StructLit { fields, .. } => {
+            ExprKind::StructLit { fields, .. } => {
                 let ty = self.type_of(expr)?;
                 let mut given = Vec::new();
                 for (name, value) in fields {
@@ -467,7 +467,7 @@ impl<'p> Lower<'p> {
                     _ => Err(self.unsupported("this literal")),
                 }
             }
-            Expr::Call {
+            ExprKind::Call {
                 callee,
                 turbofish,
                 args,
@@ -479,19 +479,49 @@ impl<'p> Lower<'p> {
     /// An argument of an annotation: a literal, a list or another annotation.
     pub(super) fn literal(&mut self, value: &Expr, wanted: &Ty) -> Result<Val> {
         Ok(match (value, wanted) {
-            (Expr::Int(v), _) => self.number(wanted.clone(), *v, false),
-            (Expr::Bool(b), _) => self.one(Ty::Bool, u64::from(*b)),
-            (Expr::Unary { expr, .. }, _) => match **expr {
+            (
+                Expr {
+                    kind: ExprKind::Int(v),
+                    ..
+                },
+                _,
+            ) => self.number(wanted.clone(), *v, false),
+            (
+                Expr {
+                    kind: ExprKind::Bool(b),
+                    ..
+                },
+                _,
+            ) => self.one(Ty::Bool, u64::from(*b)),
+            (
+                Expr {
+                    kind: ExprKind::Unary { expr, .. },
+                    ..
+                },
+                _,
+            ) => match expr.kind {
                 // The checker lets only a negated integer through.
-                Expr::Int(v) => self.number(wanted.clone(), v, true),
+                ExprKind::Int(v) => self.number(wanted.clone(), v, true),
                 _ => return Err(self.unsupported("this annotation argument")),
             },
-            (Expr::Str(s), _) => self.literal_bytes(s.as_bytes(), Ty::Str),
-            (Expr::Array(items), Ty::Bytes) => {
+            (
+                Expr {
+                    kind: ExprKind::Str(s),
+                    ..
+                },
+                _,
+            ) => self.literal_bytes(s.as_bytes(), Ty::Str),
+            (
+                Expr {
+                    kind: ExprKind::Array(items),
+                    ..
+                },
+                Ty::Bytes,
+            ) => {
                 let bytes: Option<Vec<u8>> = items
                     .iter()
-                    .map(|item| match item {
-                        Expr::Int(v) => u8::try_from(*v).ok(),
+                    .map(|item| match &item.kind {
+                        ExprKind::Int(v) => u8::try_from(*v).ok(),
                         _ => None,
                     })
                     .collect();
@@ -500,7 +530,13 @@ impl<'p> Lower<'p> {
                 };
                 self.literal_bytes(&bytes, Ty::Bytes)
             }
-            (Expr::Array(items), Ty::List(item)) => {
+            (
+                Expr {
+                    kind: ExprKind::Array(items),
+                    ..
+                },
+                Ty::List(item),
+            ) => {
                 let layout = self.list_layout(item)?;
                 let out = self.result(wanted.clone(), true);
                 self.emit(Inst::NewList(out.regs[0], layout));
@@ -510,7 +546,13 @@ impl<'p> Lower<'p> {
                 }
                 out
             }
-            (Expr::Annotation(a), _) => self.annotation(wanted, a.args.iter())?,
+            (
+                Expr {
+                    kind: ExprKind::Annotation(a),
+                    ..
+                },
+                _,
+            ) => self.annotation(wanted, a.args.iter())?,
             _ => return Err(self.unsupported("this annotation argument")),
         })
     }

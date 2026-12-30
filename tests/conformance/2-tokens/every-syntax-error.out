@@ -1,0 +1,32 @@
+--- stderr
+error[E0102]: expected `:`, found `u8`
+  --> every-syntax-error.lun:3:7
+   |
+ 3 |     n u8
+   |       ^^
+error[E0106]: expected an expression, found `;`
+  --> every-syntax-error.lun:7:13
+   |
+ 7 |     let a = ;
+   |             ^
+error[E0102]: expected `;`, found keyword `emit`
+  --> every-syntax-error.lun:9:5
+   |
+ 9 |     emit a;
+   |     ^^^^
+error[E0106]: expected an expression, found `;`
+   --> every-syntax-error.lun:11:21
+    |
+ 11 |         let c = (1, ;
+    |                     ^
+error[E0104]: expected a name, found `{`
+   --> every-syntax-error.lun:15:7
+    |
+ 15 | fn f( {}
+    |       ^
+error[E0106]: expected an expression, found `;`
+   --> every-syntax-error.lun:18:13
+    |
+ 18 |     emit 1 +;
+    |             ^
+--- exit 2

@@ -2,5 +2,5 @@ Kept { report: { path: void, identity: void, structure: { ok: true, err: void },
 (true, false)
 true
 --- stderr
-reports.lun:24:5: runtime error: there is no `structure` here
+reports.lun:23:5: runtime error: there is no `structure` here
 --- exit 2

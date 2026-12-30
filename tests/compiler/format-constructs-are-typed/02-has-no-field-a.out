@@ -1,3 +1,7 @@
 --- stderr
-02-has-no-field-a.lun:27:5: type error: in `f`: `format record` has no field `a`
+error[E0508]: in `f`: `format record` has no field `a`
+   --> 02-has-no-field-a.lun:27:10
+    |
+ 27 |     emit v.body.a;
+    |          ^^^^^^^^
 --- exit 2

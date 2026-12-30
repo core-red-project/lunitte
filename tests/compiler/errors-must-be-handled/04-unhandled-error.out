@@ -1,3 +1,7 @@
 --- stderr
-04-unhandled-error.lun:10:5: type error: in `f`: unhandled error from `u8 ! E`
+error[E0546]: in `f`: unhandled error from `u8 ! E`
+   --> 04-unhandled-error.lun:10:5
+    |
+ 10 |     g();
+    |     ^
 --- exit 2

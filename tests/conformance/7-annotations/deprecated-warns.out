@@ -1,3 +1,7 @@
 --- stderr
-deprecated-warns.lun:5:5: warning: `f` is deprecated: use g
+warning[W0001]: `f` is deprecated: use g
+  --> deprecated-warns.lun:5:5
+   |
+ 5 |     f();
+   |     ^^^
 --- exit 0

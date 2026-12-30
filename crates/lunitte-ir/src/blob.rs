@@ -13,6 +13,8 @@ pub struct Data {
     pub bytes: Vec<Vec<u8>>,
     /// `file:line:column` of each site.
     pub places: Vec<String>,
+    /// The line a traceback has for a call made at each site.
+    pub callers: Vec<String>,
     pub tables: Tables,
     /// The `format` declarations, as written: the runtime parses them.
     pub formats: String,
@@ -168,6 +170,10 @@ impl Data {
         self.places
             .iter()
             .for_each(|p| text(&mut out, p.as_bytes()));
+        number(&mut out, self.callers.len());
+        self.callers
+            .iter()
+            .for_each(|p| text(&mut out, p.as_bytes()));
         number(&mut out, self.tables.errors.len());
         for error in &self.tables.errors {
             text(&mut out, error.name.as_bytes());
@@ -224,6 +230,7 @@ impl Data {
         let shapes = r.all(Reader::shape)?;
         let bytes = r.all(Reader::text)?;
         let places = r.all(|r| String::from_utf8(r.text()?).ok())?;
+        let callers = r.all(|r| String::from_utf8(r.text()?).ok())?;
         let errors = r.all(|r| {
             Some(Raisable {
                 name: String::from_utf8(r.text()?).ok()?,
@@ -253,6 +260,7 @@ impl Data {
             shapes,
             bytes,
             places,
+            callers,
             tables,
             formats: r.string()?,
             tests,

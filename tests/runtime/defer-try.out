@@ -19,4 +19,5 @@ E::X
 outer
 --- stderr
 defer-try.lun:5:77: runtime error: index 5 is out of bounds
+  called from defer-try.lun:12:5 in `main`
 --- exit 2

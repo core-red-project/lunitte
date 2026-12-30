@@ -1,3 +1,7 @@
 --- stderr
-01-without-end.lun:5:1: type error: in `f`: generic code would be compiled without end: it comes back to itself with a larger type
+error[E0302]: in `f`: generic code would be compiled without end: it comes back to itself with a larger type
+  --> 01-without-end.lun:5:1
+   |
+ 5 | fn f<T>(x: T) {
+   | ^^
 --- exit 2

@@ -1,3 +1,7 @@
 --- stderr
-02-cannot-be-written-as-a.lun:1:1: type error: in `Format`: `Format` cannot be written as a type
+error[E0309]: in `Format`: `Format` cannot be written as a type
+  --> 02-cannot-be-written-as-a.lun:1:1
+   |
+ 1 | struct S {
+   | ^^^^^^
 --- exit 2

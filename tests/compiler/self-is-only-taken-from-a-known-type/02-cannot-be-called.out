@@ -1,3 +1,7 @@
 --- stderr
-02-cannot-be-called.lun:12:5: type error: in `f`: `same` takes a `Self`: it cannot be called on a `K` value
+error[E0537]: in `f`: `same` takes a `Self`: it cannot be called on a `K` value
+   --> 02-cannot-be-called.lun:12:12
+    |
+ 12 |     return x.same(y);
+    |            ^^^^^^^^^
 --- exit 2

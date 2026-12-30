@@ -1,3 +1,7 @@
 --- stderr
-03-without-end.lun:5:1: type error: in `R`: generic code would be compiled without end: it comes back to itself with a larger type
+error[E0302]: in `R`: generic code would be compiled without end: it comes back to itself with a larger type
+  --> 03-without-end.lun:5:1
+   |
+ 5 | struct R<T> {
+   | ^^^^^^
 --- exit 2

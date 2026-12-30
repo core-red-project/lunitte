@@ -13,9 +13,10 @@ use crate::exhaustive::{Pat, Shape, useful};
 use crate::reflect::Reflect;
 use crate::types::{DefKind, Sig, Type};
 use lunitte_core::PrimitiveType;
+use lunitte_syntax::Span;
 use lunitte_syntax::ast::{
-    Annotation, BinaryOp, Block, Expr, FnDecl, InspectClause, MatchArm, Receiver, Stmt, TypeExpr,
-    UnaryOp, Visibility,
+    Annotation, BinaryOp, Block, Expr, ExprKind, FnDecl, InspectClause, MatchArm, Receiver, Stmt,
+    TypeExpr, UnaryOp, Visibility,
 };
 use reports::without_meta;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -35,16 +36,28 @@ pub(crate) struct Body<'c> {
     loops: Vec<bool>,
     /// The bodies of the `while true` loops that nothing breaks out of.
     endless: HashSet<*const Block>,
+    /// The variables the body declares, for `lint`.
+    declared: Vec<Declared>,
+}
+
+struct Declared {
+    name: String,
+    /// How many scopes were open around it.
+    depth: usize,
+    span: Option<Span>,
+    mutable: bool,
+    read: bool,
+    changed: bool,
 }
 
 /// A stable spelling for the things a capability can name.
 fn place_key(expr: &Expr) -> Option<String> {
-    match expr {
-        Expr::Ident(name) => Some(name.clone()),
-        Expr::Str(s) => Some(format!("\"{s}\"")),
-        Expr::Field { target, field } => Some(format!("{}.{field}", place_key(target)?)),
-        Expr::Index { target, index } => match &**index {
-            Expr::Int(i) => Some(format!("{}[{i}]", place_key(target)?)),
+    match &expr.kind {
+        ExprKind::Ident(name) => Some(name.clone()),
+        ExprKind::Str(s) => Some(format!("\"{s}\"")),
+        ExprKind::Field { target, field } => Some(format!("{}.{field}", place_key(target)?)),
+        ExprKind::Index { target, index } => match &index.kind {
+            ExprKind::Int(i) => Some(format!("{}[{i}]", place_key(target)?)),
             _ => None,
         },
         _ => None,
@@ -53,12 +66,12 @@ fn place_key(expr: &Expr) -> Option<String> {
 
 /// Rewrites a callee's `with` target in terms of the caller's arguments.
 fn rebase(expr: &Expr, args: &BTreeMap<&str, &Expr>) -> Option<String> {
-    match expr {
-        Expr::Ident(name) => place_key(args.get(name.as_str()).copied().unwrap_or(expr)),
-        Expr::Str(_) => place_key(expr),
-        Expr::Field { target, field } => Some(format!("{}.{field}", rebase(target, args)?)),
-        Expr::Index { target, index } => match &**index {
-            Expr::Int(i) => Some(format!("{}[{i}]", rebase(target, args)?)),
+    match &expr.kind {
+        ExprKind::Ident(name) => place_key(args.get(name.as_str()).copied().unwrap_or(expr)),
+        ExprKind::Str(_) => place_key(expr),
+        ExprKind::Field { target, field } => Some(format!("{}.{field}", rebase(target, args)?)),
+        ExprKind::Index { target, index } => match &index.kind {
+            ExprKind::Int(i) => Some(format!("{}[{i}]", rebase(target, args)?)),
             _ => None,
         },
         _ => None,
@@ -66,9 +79,9 @@ fn rebase(expr: &Expr, args: &BTreeMap<&str, &Expr>) -> Option<String> {
 }
 
 fn root(expr: &Expr) -> String {
-    match expr {
-        Expr::Ident(name) => name.clone(),
-        Expr::Field { target, .. } | Expr::Index { target, .. } => root(target),
+    match &expr.kind {
+        ExprKind::Ident(name) => name.clone(),
+        ExprKind::Field { target, .. } | ExprKind::Index { target, .. } => root(target),
         _ => "value".to_owned(),
     }
 }
@@ -113,11 +126,13 @@ impl<'c> Body<'c> {
             scopes: vec![scope],
             loops: Vec::new(),
             endless: HashSet::new(),
+            declared: Vec::new(),
             checker,
         };
         this.block(body);
+        this.lint_variables();
         if this.ret != Type::Void && !body.stmts.iter().any(|s| this.exits(s, false)) {
-            this.report("not every path returns a value");
+            this.report("E0501", "not every path returns a value");
         }
     }
 
@@ -142,8 +157,56 @@ impl<'c> Body<'c> {
         }
     }
 
-    fn report(&mut self, message: impl Into<String>) {
-        self.checker.report(&self.name, message);
+    fn report(&mut self, code: &'static str, message: impl Into<String>) {
+        self.checker.report(code, &self.name, message);
+    }
+
+    /// Offers the variable or function whose name is closest to `name`.
+    fn suggest_value(&mut self, name: &str) {
+        let locals = self.scopes.iter().flat_map(|scope| scope.keys());
+        let known: Vec<String> = locals
+            .chain(self.checker.table.fns.keys())
+            .cloned()
+            .collect();
+        self.checker.suggest(name, known.iter().map(String::as_str));
+    }
+
+    /// Offers the field, or method, of the type `of` closest to `name`.
+    fn suggest_member(&mut self, of: &str, name: &str, method: bool) {
+        let Some(def) = self.checker.table.defs.get(of) else {
+            return;
+        };
+        let known: Vec<String> = if method {
+            def.methods.keys().cloned().collect()
+        } else {
+            def.fields.iter().map(|f| f.name.clone()).collect()
+        };
+        self.checker.suggest(name, known.iter().map(String::as_str));
+    }
+
+    /// The declaration that `name` stands for here, if the body wrote it.
+    fn declaration(&mut self, name: &str) -> Option<&mut Declared> {
+        let depth = self.scopes.iter().rposition(|s| s.contains_key(name))?;
+        self.declared
+            .iter_mut()
+            .rev()
+            .find(|d| d.depth == depth && d.name == name)
+    }
+
+    fn lint_variables(&mut self) {
+        for found in std::mem::take(&mut self.declared) {
+            let name = &found.name;
+            if name.starts_with('_') {
+                continue;
+            }
+            if !found.read {
+                self.checker
+                    .lint("W0101", found.span, format!("`{name}` is never used"));
+            } else if found.mutable && !found.changed {
+                let message = format!("`{name}` is `mut` and never changed");
+                self.checker.lint("W0102", found.span, message);
+            }
+        }
     }
 
     fn lookup(&self, name: &str) -> Option<&(Type, bool)> {
@@ -162,12 +225,21 @@ impl<'c> Body<'c> {
         let ty = settle(ty);
         // Otherwise a new value would inherit the parameter's capability.
         if self.is_capability_root(name) {
-            self.report(format!(
-                "`{name}` is a capability target and cannot be rebound"
-            ));
+            self.report(
+                "E0503",
+                format!("`{name}` is a capability target and cannot be rebound"),
+            );
         }
         if let Some(top) = self.scopes.last_mut() {
             top.insert(name.to_owned(), (ty, mutable));
+            self.declared.push(Declared {
+                name: name.to_owned(),
+                depth: self.scopes.len() - 1,
+                span: self.checker.at,
+                mutable,
+                read: false,
+                changed: false,
+            });
         }
     }
 
@@ -175,7 +247,7 @@ impl<'c> Body<'c> {
         let names = self.generics.keys().cloned().collect();
         let found = self.checker.ty(ty, &names);
         for message in self.checker.table.unmet(&found, &self.generics) {
-            self.report(message);
+            self.report("E0504", message);
         }
         found
     }
@@ -186,13 +258,16 @@ impl<'c> Body<'c> {
             TypeExpr::Array { len, elem } => {
                 let found = self.expr(len, None);
                 if !matches!(found, Type::Int(_) | Type::Unknown) {
-                    self.report(format!("a length is an integer, not `{found}`"));
+                    self.report("E0505", format!("a length is an integer, not `{found}`"));
                 }
                 return Type::Array(Box::new(self.wire_type(elem)));
             }
             TypeExpr::Path(path) => path,
             _ => {
-                self.report("a cursor reads primitives, `format`s, and `[n]` of them");
+                self.report(
+                    "E0506",
+                    "a cursor reads primitives, `format`s, and `[n]` of them",
+                );
                 return Type::Unknown;
             }
         };
@@ -203,9 +278,10 @@ impl<'c> Body<'c> {
         }
         let found = self.resolve(ty);
         if matches!(found, Type::Int(Some(n)) | Type::Float(Some(n)) if n != "u8" && n != "i8") {
-            self.report(format!(
-                "`{name}` needs a byte order: `{name}le` or `{name}be`"
-            ));
+            self.report(
+                "E0507",
+                format!("`{name}` needs a byte order: `{name}le` or `{name}be`"),
+            );
         }
         found
     }
@@ -234,18 +310,32 @@ impl<'c> Body<'c> {
                 }
             }
         }
-        self.report(format!("`{target}` has no field `{field}`"));
+        self.report("E0508", format!("`{target}` has no field `{field}`"));
+        self.suggest_member(&target.to_string(), field, false);
         Type::Unknown
     }
 
     fn expr(&mut self, expr: &Expr, expected: Option<&Type>) -> Type {
+        let outer = self.point_at(expr);
         let found = self.infer(expr, expected);
         self.checker.facts.record(expr, &found, expected);
         if let Some(expected) = expected {
             self.coerce(expr, &found, expected);
         }
         self.checker.typed(expr, &found, &self.name);
+        self.checker.locate(outer);
         found
+    }
+
+    /// Errors reported from here on are in `expr`, until the place returned is
+    /// given back to `locate`.
+    fn point_at(&mut self, expr: &Expr) -> Option<Span> {
+        let outer = self.checker.at;
+        // An expression no source wrote is where what made it is.
+        if expr.span.end > expr.span.start {
+            self.checker.locate(Some(expr.span));
+        }
+        outer
     }
 
     /// Notes where a value that is not an object is used as an interface. Said
@@ -269,31 +359,31 @@ impl<'c> Body<'c> {
     }
 
     fn infer(&mut self, expr: &Expr, expected: Option<&Type>) -> Type {
-        match expr {
-            Expr::Int(v) => self.literal(*v, false, expected),
-            Expr::Float(_) => match expected.map(Type::peeled) {
+        match &expr.kind {
+            ExprKind::Int(v) => self.literal(*v, false, expected),
+            ExprKind::Float(_) => match expected.map(Type::peeled) {
                 Some(t @ Type::Float(Some(_))) => t.clone(),
                 _ => Type::Float(None),
             },
-            Expr::Str(_) => Type::Str,
-            Expr::Bytes(_) => Type::Slice(Box::new(Type::Int(Some("u8")))),
-            Expr::Bool(_) => Type::Bool,
-            Expr::Wildcard => {
-                self.report("`_` is only a pattern");
+            ExprKind::Str(_) => Type::Str,
+            ExprKind::Bytes(_) => Type::Slice(Box::new(Type::Int(Some("u8")))),
+            ExprKind::Bool(_) => Type::Bool,
+            ExprKind::Wildcard => {
+                self.report("E0509", "`_` is only a pattern");
                 Type::Unknown
             }
-            Expr::Ident(name) => self.ident(name, expected),
-            Expr::Path(path) => self.path(path, expected),
-            Expr::Field { target, field } => {
+            ExprKind::Ident(name) => self.ident(name, expected),
+            ExprKind::Path(path) => self.path(path, expected),
+            ExprKind::Field { target, field } => {
                 let owner = self.expr(target, None);
                 self.field_type(&owner, field)
             }
-            Expr::Call {
+            ExprKind::Call {
                 callee,
                 turbofish,
                 args,
             } => {
-                let reads = matches!(&**callee, Expr::Field { field, .. }
+                let reads = matches!(&callee.kind, ExprKind::Field { field, .. }
                     if field == "read" || field == "peek");
                 let turbofish: Vec<Type> = turbofish
                     .iter()
@@ -308,44 +398,44 @@ impl<'c> Body<'c> {
                 let found = self.call(callee, &turbofish, args, expected);
                 if reads { without_meta(found) } else { found }
             }
-            Expr::Index { target, index } => self.index(target, index),
-            Expr::Range { start, end, .. } => {
+            ExprKind::Index { target, index } => self.index(target, index),
+            ExprKind::Range { start, end, .. } => {
                 self.bounds(start, end, None);
                 Type::Unknown
             }
             // The parser writes one only inside another annotation.
-            Expr::Annotation(_) => {
-                self.report("an annotation is only an argument of another");
+            ExprKind::Annotation(_) => {
+                self.report("E0510", "an annotation is only an argument of another");
                 Type::Unknown
             }
-            Expr::Match { scrutinee, arms } => self.match_arms(scrutinee, arms, true, expected),
-            Expr::Try(inner) => match self.expr(inner, None) {
+            ExprKind::Match { scrutinee, arms } => self.match_arms(scrutinee, arms, true, expected),
+            ExprKind::Try(inner) => match self.expr(inner, None) {
                 Type::Fallible(ok, errors) => {
                     self.propagate(&errors);
                     *ok
                 }
                 found => {
                     if found != Type::Unknown {
-                        self.report(format!("`try` on `{found}`, which cannot fail"));
+                        self.report("E0511", format!("`try` on `{found}`, which cannot fail"));
                     }
                     found
                 }
             },
-            Expr::As { expr, ty } => {
+            ExprKind::As { expr, ty } => {
                 let to = self.resolve(ty);
                 // A literal takes the target's width: it may not fit `i64`.
-                let hint = matches!(**expr, Expr::Int(_)).then_some(&to);
+                let hint = matches!(expr.kind, ExprKind::Int(_)).then_some(&to);
                 let from = self.expr(expr, hint);
                 let ok = (from.is_numeric() || from == Type::Unknown)
                     && (to.is_numeric() || to == Type::Unknown);
                 if !ok {
-                    self.report(format!("cannot cast `{from}` to `{to}`"));
+                    self.report("E0512", format!("cannot cast `{from}` to `{to}`"));
                 }
                 to
             }
-            Expr::Unary { op, expr } => self.unary(*op, expr, expected),
-            Expr::Binary { op, left, right } => self.binary(*op, left, right, expected),
-            Expr::Tuple(items) => {
+            ExprKind::Unary { op, expr } => self.unary(*op, expr, expected),
+            ExprKind::Binary { op, left, right } => self.binary(*op, left, right, expected),
+            ExprKind::Tuple(items) => {
                 let wanted = match expected {
                     Some(Type::Tuple(t)) if t.len() == items.len() => t.clone(),
                     _ => Vec::new(),
@@ -358,7 +448,7 @@ impl<'c> Body<'c> {
                         .collect(),
                 )
             }
-            Expr::Array(items) => {
+            ExprKind::Array(items) => {
                 let mut item = match expected {
                     Some(Type::Slice(t) | Type::Array(t)) => (**t).clone(),
                     _ => Type::Unknown,
@@ -372,10 +462,10 @@ impl<'c> Body<'c> {
                 }
                 Type::Array(Box::new(item))
             }
-            Expr::StructLit { name, fields } => {
+            ExprKind::StructLit { name, fields } => {
                 self.construct(name.as_deref().unwrap_or(""), fields, expected)
             }
-            Expr::Inspect { target, clauses } => {
+            ExprKind::Inspect { target, clauses } => {
                 self.expect(target, &Type::named("File"));
                 self.clauses(clauses);
                 for clause in clauses {
@@ -396,7 +486,7 @@ impl<'c> Body<'c> {
                 }
                 Type::named("InspectReport")
             }
-            Expr::InspectAs { target, format } => {
+            ExprKind::InspectAs { target, format } => {
                 self.checker.used(format, None);
                 self.expect(target, &Type::named("File"));
                 let Some(record) = self.checker.table.formats.get(format).cloned() else {
@@ -423,14 +513,18 @@ impl<'c> Body<'c> {
         };
         if !fits(name, value, negative) {
             let sign = if negative { "-" } else { "" };
-            self.report(format!("`{sign}{value}` does not fit in `{name}`"));
+            self.report("E0513", format!("`{sign}{value}` does not fit in `{name}`"));
         }
         Type::Int(Some(name))
     }
 
     fn ident(&mut self, name: &str, expected: Option<&Type>) -> Type {
         if let Some((ty, _)) = self.lookup(name) {
-            return ty.clone();
+            let ty = ty.clone();
+            if let Some(found) = self.declaration(name) {
+                found.read = true;
+            }
+            return ty;
         }
         if name == "None" {
             return match expected {
@@ -444,6 +538,7 @@ impl<'c> Body<'c> {
         self.checker
             .errors
             .push(TypeError::UndefinedIdent(name.to_owned()));
+        self.suggest_value(name);
         Type::Unknown
     }
 
@@ -463,7 +558,7 @@ impl<'c> Body<'c> {
             };
             return Type::Named(owner.clone(), args);
         }
-        self.report(format!("unknown value `{}`", path.join("::")));
+        self.report("E0514", format!("unknown value `{}`", path.join("::")));
         Type::Unknown
     }
 
@@ -476,17 +571,17 @@ impl<'c> Body<'c> {
             UnaryOp::BitNot => {
                 let found = self.expr(expr, expected.map(unwrapped)).peeled().clone();
                 if !matches!(found, Type::Int(_) | Type::Unknown) {
-                    self.report(format!("`~` needs an integer, not `{found}`"));
+                    self.report("E0515", format!("`~` needs an integer, not `{found}`"));
                 }
                 found
             }
             UnaryOp::Neg => {
-                if let Expr::Int(v) = expr {
+                if let ExprKind::Int(v) = &expr.kind {
                     return self.literal(*v, true, expected);
                 }
                 let found = self.expr(expr, expected.map(unwrapped));
                 if !found.is_numeric() && found != Type::Unknown {
-                    self.report(format!("cannot negate `{found}`"));
+                    self.report("E0516", format!("cannot negate `{found}`"));
                 }
                 found
             }
@@ -499,11 +594,11 @@ impl<'c> Body<'c> {
                 let mutable = op == UnaryOp::RefMut;
                 if mutable
                     && !matches!(
-                        expr,
-                        Expr::Ident(_) | Expr::Field { .. } | Expr::Index { .. }
+                        &expr.kind,
+                        ExprKind::Ident(_) | ExprKind::Field { .. } | ExprKind::Index { .. }
                     )
                 {
-                    self.report("`&mut` needs a variable, field, or element");
+                    self.report("E0517", "`&mut` needs a variable, field, or element");
                 }
                 if mutable && !self.through(expr, &inner) {
                     self.checker
@@ -528,7 +623,7 @@ impl<'c> Body<'c> {
             let r = self.expr(right, None).peeled().clone();
             let integer = |t: &Type| matches!(t, Type::Int(_) | Type::Unknown);
             if !integer(&l) || !integer(&r) {
-                self.report(format!("cannot shift `{l}` by `{r}`"));
+                self.report("E0518", format!("cannot shift `{l}` by `{r}`"));
             }
             return l;
         }
@@ -567,7 +662,10 @@ impl<'c> Body<'c> {
             _ => same && l.is_numeric() && l != Type::Float(Some("f128")),
         };
         if !ok && l != Type::Unknown && r != Type::Unknown {
-            self.report(format!("operator {op:?} cannot combine `{l}` and `{r}`"));
+            self.report(
+                "E0519",
+                format!("operator {op:?} cannot combine `{l}` and `{r}`"),
+            );
         }
         if arithmetic {
             if matches!(l, Type::Int(None)) { r } else { l }
@@ -617,11 +715,11 @@ impl<'c> Body<'c> {
             _ if binary => Type::Int(Some("u8")),
             other => {
                 let message = format!("cannot index `{other}`");
-                self.report(message);
+                self.report("E0520", message);
                 Type::Unknown
             }
         };
-        let result = if let Expr::Range { start, end, .. } = index {
+        let result = if let ExprKind::Range { start, end, .. } = &index.kind {
             let bound = Type::Int(Some(if binary { "Offset" } else { "usize" }));
             for side in [start, end] {
                 let found = self.expr(side, Some(&bound));
@@ -633,7 +731,10 @@ impl<'c> Body<'c> {
         } else {
             let found = self.expr(index, None);
             if !matches!(found, Type::Int(_) | Type::Unknown) {
-                self.report(format!("index must be an integer, found `{found}`"));
+                self.report(
+                    "E0521",
+                    format!("index must be an integer, found `{found}`"),
+                );
             }
             item
         };
@@ -648,9 +749,9 @@ impl<'c> Body<'c> {
 
 /// The value of an integer literal, negated or not.
 fn integer(expr: &Expr) -> Option<i128> {
-    match expr {
-        Expr::Int(v) => Some(i128::from(*v)),
-        Expr::Unary {
+    match &expr.kind {
+        ExprKind::Int(v) => Some(i128::from(*v)),
+        ExprKind::Unary {
             op: UnaryOp::Neg,
             expr,
         } => integer(expr).map(|v| -v),
@@ -660,14 +761,14 @@ fn integer(expr: &Expr) -> Option<i128> {
 
 /// Whether `expr` alone does not say what type it is.
 fn is_bare(expr: &Expr) -> bool {
-    match expr {
-        Expr::Int(_) | Expr::Float(_) => true,
-        Expr::Unary {
+    match &expr.kind {
+        ExprKind::Int(_) | ExprKind::Float(_) => true,
+        ExprKind::Unary {
             op: UnaryOp::Neg,
             expr,
         } => is_bare(expr),
-        Expr::Ident(name) => name == "None",
-        Expr::Array(items) => items.iter().all(is_bare),
+        ExprKind::Ident(name) => name == "None",
+        ExprKind::Array(items) => items.iter().all(is_bare),
         _ => false,
     }
 }

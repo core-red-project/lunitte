@@ -1,9 +1,9 @@
 //! Declarations, the types written in them and their hierarchy.
 
 use super::{
-    AnnotationParam, BTreeSet, Checker, Def, DefKind, Expr, FLOATS, Field, FieldDecl, FnDecl,
-    GenericParam, INTS, Item, Program, Sig, Type, TypeError, TypeExpr, UnaryOp, Visibility, codecs,
-    formats, layouts, reflect, same_signature,
+    AnnotationParam, BTreeSet, Checker, Def, DefKind, Expr, ExprKind, FLOATS, Field, FieldDecl,
+    FnDecl, GenericParam, INTS, Item, Program, Sig, Type, TypeError, TypeExpr, UnaryOp, Visibility,
+    codecs, formats, layouts, reflect, same_signature,
 };
 
 impl Checker {
@@ -34,7 +34,7 @@ impl Checker {
                 _ => continue,
             };
             if self.taken(name) {
-                self.report(name, "a type with this name already exists");
+                self.report("E0307", name, "a type with this name already exists");
                 continue;
             }
             self.table
@@ -57,26 +57,63 @@ impl Checker {
     /// takes its own arguments, `depth` bounding one that defaults to itself.
     pub(super) fn fits(&mut self, value: &Expr, ty: &Type, depth: u8) -> bool {
         match (value, ty) {
-            (Expr::Array(items), Type::Slice(item)) => {
-                items.iter().all(|v| self.fits(v, item, depth))
-            }
-            (Expr::Int(v), Type::Int(name)) => {
-                name.is_none_or(|name| crate::body::fits(name, *v, false))
-            }
-            (Expr::Str(_), Type::Str) | (Expr::Bool(_), Type::Bool) => true,
-            // Whether it is declared is asked where the annotation is written.
-            (Expr::Ident(_), Type::Named(kind, _)) => kind == "type",
             (
-                Expr::Unary {
-                    op: UnaryOp::Neg,
-                    expr,
+                Expr {
+                    kind: ExprKind::Array(items),
+                    ..
+                },
+                Type::Slice(item),
+            ) => items.iter().all(|v| self.fits(v, item, depth)),
+            (
+                Expr {
+                    kind: ExprKind::Int(v),
+                    ..
                 },
                 Type::Int(name),
-            ) => match &**expr {
-                Expr::Int(v) => name.is_none_or(|name| crate::body::fits(name, *v, true)),
+            ) => name.is_none_or(|name| crate::body::fits(name, *v, false)),
+            (
+                Expr {
+                    kind: ExprKind::Str(_),
+                    ..
+                },
+                Type::Str,
+            )
+            | (
+                Expr {
+                    kind: ExprKind::Bool(_),
+                    ..
+                },
+                Type::Bool,
+            ) => true,
+            // Whether it is declared is asked where the annotation is written.
+            (
+                Expr {
+                    kind: ExprKind::Ident(_),
+                    ..
+                },
+                Type::Named(kind, _),
+            ) => kind == "type",
+            (
+                Expr {
+                    kind:
+                        ExprKind::Unary {
+                            op: UnaryOp::Neg,
+                            expr,
+                        },
+                    ..
+                },
+                Type::Int(name),
+            ) => match &expr.kind {
+                ExprKind::Int(v) => name.is_none_or(|name| crate::body::fits(name, *v, true)),
                 _ => false,
             },
-            (Expr::Annotation(a), Type::Named(wanted, _)) if a.name == *wanted => {
+            (
+                Expr {
+                    kind: ExprKind::Annotation(a),
+                    ..
+                },
+                Type::Named(wanted, _),
+            ) if a.name == *wanted => {
                 self.used(&a.name, None);
                 let Some(params) = self.table.annotations.get(&a.name).cloned() else {
                     return false;
@@ -96,11 +133,23 @@ impl Checker {
     /// The names a `type` argument gives that are no declared type.
     pub(super) fn unknown_types(&self, value: &Expr, ty: &Type) -> Vec<String> {
         match (value, ty) {
-            (Expr::Array(items), Type::Slice(item)) => items
+            (
+                Expr {
+                    kind: ExprKind::Array(items),
+                    ..
+                },
+                Type::Slice(item),
+            ) => items
                 .iter()
                 .flat_map(|v| self.unknown_types(v, item))
                 .collect(),
-            (Expr::Annotation(a), _) => {
+            (
+                Expr {
+                    kind: ExprKind::Annotation(a),
+                    ..
+                },
+                _,
+            ) => {
                 let params = self.table.annotations.get(&a.name).cloned();
                 let params = params.unwrap_or_default();
                 // Its own defaults are asked where it is declared.
@@ -118,7 +167,13 @@ impl Checker {
                     .flatten()
                     .collect()
             }
-            (Expr::Ident(name), Type::Named(kind, _)) if kind == "type" => {
+            (
+                Expr {
+                    kind: ExprKind::Ident(name),
+                    ..
+                },
+                Type::Named(kind, _),
+            ) if kind == "type" => {
                 let declared =
                     self.table.defs.contains_key(name) || self.table.formats.contains_key(name);
                 (!declared).then(|| name.clone()).into_iter().collect()
@@ -131,7 +186,11 @@ impl Checker {
         let mut seen = BTreeSet::new();
         for name in names {
             if name != "_" && !seen.insert(name) {
-                self.report(name, format!("the {what} `{name}` is declared twice"));
+                self.report(
+                    "E0308",
+                    name,
+                    format!("the {what} `{name}` is declared twice"),
+                );
             }
         }
     }
@@ -200,7 +259,11 @@ impl Checker {
             && matches!(name, "Format" | "Writer")
             && self.table.defs.get(name).is_some_and(|d| d.prelude)
         {
-            self.report(name, format!("`{name}` cannot be written as a type"));
+            self.report(
+                "E0309",
+                name,
+                format!("`{name}` cannot be written as a type"),
+            );
             return Type::Unknown;
         }
         match self.table.defs.get(name) {
@@ -210,6 +273,7 @@ impl Checker {
             Some(def) => {
                 let expected = def.generics.len();
                 self.report(
+                    "E0310",
                     name,
                     format!("takes {expected} type arguments, got {}", args.len()),
                 );
@@ -217,6 +281,8 @@ impl Checker {
             }
             None => {
                 self.errors.push(TypeError::UnknownType(name.to_owned()));
+                let known = self.table.defs.keys().cloned().collect::<Vec<_>>();
+                self.suggest(name, known.iter().map(String::as_str));
                 Type::Unknown
             }
         }
@@ -239,7 +305,11 @@ impl Checker {
                         if self.table.defs.get(n).is_some_and(|d| d.kind == DefKind::Interface));
                     // Unresolved names were already reported.
                     if !interface && *bound != Type::Unknown {
-                        self.report(&p.name, format!("bound `{bound}` is not an interface"));
+                        self.report(
+                            "E0311",
+                            &p.name,
+                            format!("bound `{bound}` is not an interface"),
+                        );
                     }
                 }
                 (p.name.clone(), bounds)
@@ -273,23 +343,31 @@ impl Checker {
                 }
                 Type::Unknown => "?".to_owned(),
                 other => {
-                    self.report(&decl.name, format!("error type `{other}` must be an enum"));
+                    self.report(
+                        "E0312",
+                        &decl.name,
+                        format!("error type `{other}` must be an enum"),
+                    );
                     "?".to_owned()
                 }
             })
             .collect();
         let mut caps = Vec::new();
         for cap in &decl.caps {
-            match cap {
-                Expr::Call { callee, args, .. }
+            match &cap.kind {
+                ExprKind::Call { callee, args, .. }
                     if args.len() == 1
-                        && matches!(&**callee, Expr::Path(p) if p.len() == 2 && p[0] == "cap"
+                        && matches!(&callee.kind, ExprKind::Path(p) if p.len() == 2 && p[0] == "cap"
                             && (p[1] == "read" || p[1] == "write")) =>
                 {
-                    let write = matches!(&**callee, Expr::Path(p) if p[1] == "write");
+                    let write = matches!(&callee.kind, ExprKind::Path(p) if p[1] == "write");
                     caps.push((write, args[0].clone()));
                 }
-                _ => self.report(&decl.name, "expected `cap::read(x)` or `cap::write(x)`"),
+                _ => self.report(
+                    "E0313",
+                    &decl.name,
+                    "expected `cap::read(x)` or `cap::write(x)`",
+                ),
             }
         }
         Sig {
@@ -314,7 +392,7 @@ impl Checker {
             if let Some(def) = self.table.defs.get_mut(owner)
                 && def.methods.insert(decl.name.clone(), sig).is_some()
             {
-                self.report(owner, format!("duplicate method `{}`", decl.name));
+                self.report("E0314", owner, format!("duplicate method `{}`", decl.name));
             }
         }
     }
@@ -386,7 +464,7 @@ impl Checker {
                                 | "lazy"
                         )
                     {
-                        self.report(&d.name, "duplicate annotation");
+                        self.report("E0315", &d.name, "duplicate annotation");
                     }
                 }
                 Item::Struct(d) => {
@@ -406,7 +484,7 @@ impl Checker {
                         .collect();
                     let unique: BTreeSet<&String> = variants.iter().map(|v| &v.0).collect();
                     if unique.len() != variants.len() {
-                        self.report(&d.name, "duplicate variant");
+                        self.report("E0316", &d.name, "duplicate variant");
                     }
                     if let Some(def) = self.table.defs.get_mut(&d.name) {
                         def.generics = generics;
@@ -452,6 +530,7 @@ impl Checker {
                             .is_some_and(|n| self.table.defs.get(n).is_some_and(|d| d.prelude));
                     if !known && !prelude {
                         self.report(
+                            "E0317",
                             "use",
                             format!(
                                 "cannot import `{}`: only `std` is available",
@@ -476,12 +555,12 @@ impl Checker {
             let target = self.ty(&d.target, &scope);
             let Type::Named(name, _) = &target else {
                 if target != Type::Unknown {
-                    self.report("impl", format!("cannot add methods to `{target}`"));
+                    self.report("E0318", "impl", format!("cannot add methods to `{target}`"));
                 }
                 continue;
             };
             if self.table.defs.get(name).is_none_or(|d| d.prelude) {
-                self.report("impl", format!("cannot add methods to `{name}`"));
+                self.report("E0318", "impl", format!("cannot add methods to `{name}`"));
                 continue;
             }
             if let Some(interface) = interface
@@ -514,7 +593,7 @@ impl Checker {
             .iter()
             .map(|f| {
                 if !seen.insert(&f.name) {
-                    self.report(owner, format!("duplicate field `{}`", f.name));
+                    self.report("E0319", owner, format!("duplicate field `{}`", f.name));
                 }
                 Field {
                     name: f.name.clone(),
@@ -538,7 +617,7 @@ impl Checker {
         // Break cycles first, so later walks terminate.
         for name in &names {
             if self.reaches(name, name, &mut BTreeSet::new()) {
-                self.report(name, "inheritance cycle");
+                self.report("E0320", name, "inheritance cycle");
                 if let Some(def) = self.table.defs.get_mut(name) {
                     def.base = None;
                     def.interfaces.clear();
@@ -565,26 +644,30 @@ impl Checker {
                     .get(base)
                     .is_some_and(|b| b.kind == DefKind::Class && b.open);
                 if !ok {
-                    self.report(name, format!("`{base}` is not an `open` class"));
+                    self.report("E0321", name, format!("`{base}` is not an `open` class"));
                 }
             }
             for interface in &def.interfaces {
                 if let Type::Named(i, _) = interface
                     && i == "Eq"
                 {
-                    self.report(name, format!("`{i}` is built in and cannot be implemented"));
+                    self.report(
+                        "E0322",
+                        name,
+                        format!("`{i}` is built in and cannot be implemented"),
+                    );
                 }
                 if let Type::Named(i, _) = interface
                     && self.table.defs.get(i).map(|d| d.kind) != Some(DefKind::Interface)
                 {
-                    self.report(name, format!("`{i}` is not an interface"));
+                    self.report("E0323", name, format!("`{i}` is not an interface"));
                 }
             }
             if def.kind == DefKind::Struct {
                 let me = def.generics.iter().map(|g| Type::Param(g.0.clone()));
                 let me = Type::Named(name.clone(), me.collect());
                 if self.endless(&me, &mut Vec::new()) {
-                    self.report(
+                    self.report("E0324", 
                         name,
                         "a `struct` cannot contain itself: its size would be infinite; use a `class`",
                     );
@@ -644,7 +727,11 @@ impl Checker {
         if let Some(base) = &inherited {
             for field in &def.fields {
                 if self.table.field(base, &field.name).is_some() {
-                    self.report(name, format!("field `{}` is already inherited", field.name));
+                    self.report(
+                        "E0325",
+                        name,
+                        format!("field `{}` is already inherited", field.name),
+                    );
                 }
             }
         }
@@ -663,13 +750,18 @@ impl Checker {
             match parent {
                 Some(parent) => {
                     if !overrides {
-                        self.report(name, format!("`{}` needs `@override`", decl.name));
+                        self.report("E0326", name, format!("`{}` needs `@override`", decl.name));
                     }
                     if !(parent.open || parent.is_abstract) {
-                        self.report(name, format!("`{}` is not `open` in the base", decl.name));
+                        self.report(
+                            "E0327",
+                            name,
+                            format!("`{}` is not `open` in the base", decl.name),
+                        );
                     }
                     if !same_signature(sig, &parent) {
                         self.report(
+                            "E0328",
                             name,
                             format!("`{}` does not match the base signature", decl.name),
                         );
@@ -681,12 +773,13 @@ impl Checker {
                         .iter()
                         .any(|i| self.table.method(i, &decl.name).is_some()) =>
                 {
-                    self.report(name, format!("`{}` overrides nothing", decl.name));
+                    self.report("E0329", name, format!("`{}` overrides nothing", decl.name));
                 }
                 None => {}
             }
             if sig.is_abstract && (!def.is_abstract || sig.has_body) {
                 self.report(
+                    "E0330",
                     name,
                     format!(
                         "abstract `{}` needs an abstract class and no body",
@@ -734,12 +827,13 @@ impl Checker {
                     Some(found) if found.has_body => {
                         if !same_signature(&found, &wanted) {
                             self.report(
+                                "E0331",
                                 name,
                                 format!("`{method}` does not match `{owner}::{method}`"),
                             );
                         }
                     }
-                    _ => self.report(name, format!("missing `{owner}::{method}`")),
+                    _ => self.report("E0332", name, format!("missing `{owner}::{method}`")),
                 }
             }
         }

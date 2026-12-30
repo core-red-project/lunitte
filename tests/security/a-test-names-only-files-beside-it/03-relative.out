@@ -1,3 +1,7 @@
 --- stderr
-03-relative.lun:1:1: type error: in `t`: the files of a test are named in quotes, relative and without `..`
+error[E0409]: in `t`: the files of a test are named in quotes, relative and without `..`
+  --> 03-relative.lun:1:1
+   |
+ 1 | @test(args: ["/etc/hosts"])
+   | ^
 --- exit 2

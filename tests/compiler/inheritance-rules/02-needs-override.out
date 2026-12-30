@@ -1,3 +1,7 @@
 --- stderr
-02-needs-override.lun:8:1: type error: in `B`: `id` needs `@override`
+error[E0326]: in `B`: `id` needs `@override`
+  --> 02-needs-override.lun:8:1
+   |
+ 8 | class B extends A {
+   | ^^^^^
 --- exit 2

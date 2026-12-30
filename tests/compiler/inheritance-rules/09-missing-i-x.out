@@ -1,3 +1,7 @@
 --- stderr
-09-missing-i-x.lun:5:1: type error: in `A`: missing `I::x`
+error[E0332]: in `A`: missing `I::x`
+  --> 09-missing-i-x.lun:5:1
+   |
+ 5 | class A implements I {}
+   | ^^^^^
 --- exit 2

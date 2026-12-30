@@ -1,3 +1,7 @@
 --- stderr
-06-cannot-be-told.lun:2:5: type error: in `f`: the type of an expression here cannot be told: annotate it
+error[E0301]: in `f`: the type of an expression here cannot be told: annotate it
+  --> 06-cannot-be-told.lun:2:10
+   |
+ 2 |     emit 0..3;
+   |          ^^^^
 --- exit 2

@@ -1,8 +1,8 @@
 //! What the runtime is told: codecs, forms, grants and errors.
 
 use super::{
-    Block, Codec, Decl, Expr, FnDecl, Form, Function, Inst, Lower, Native, Raisable, Reg, Result,
-    Shape, Site, Subst, Term, Ty, TypeExpr, answer_kind, error_names, path_of,
+    Block, Codec, Decl, Expr, ExprKind, FnDecl, Form, Function, Inst, Lower, Native, Raisable, Reg,
+    Result, Shape, Site, Subst, Term, Ty, TypeExpr, answer_kind, error_names, path_of,
 };
 
 impl Lower<'_> {
@@ -14,6 +14,7 @@ impl Lower<'_> {
             self.out.sites.push(Site {
                 module: String::new(),
                 span: None,
+                function: String::new(),
             });
             let answer = self.kinds(&codec.ret)?;
             // What is wanted, the cursor over it, and the codec.
@@ -79,12 +80,14 @@ impl Lower<'_> {
         self.out.sites.push(Site {
             module: String::new(),
             span: None,
+            function: String::new(),
         });
         let mut code = Vec::new();
         let mut args = Vec::new();
         match main.params.as_slice() {
             [] => {}
-            [p] if matches!(&p.ty, TypeExpr::Slice(t) if path_of(t).as_deref() == Some("Path")) => {
+            [p] if matches!(&p.ty, TypeExpr::Slice(t) if matches!(path_of(t).as_deref(), Some("Path" | "str"))) =>
+            {
                 let layout = self.list_layout(&Ty::Str)?;
                 args.push(refs.len() as u32);
                 refs.push(true);
@@ -95,7 +98,12 @@ impl Lower<'_> {
                     site,
                 });
             }
-            _ => return Err(self.fail("`main` and tests take nothing or `args: []Path`")),
+            _ => {
+                return Err(self.fail(
+                    "E0910",
+                    "`main` and tests take nothing, `args: []Path` or `args: []str`",
+                ));
+            }
         }
         code.push(Inst::Call {
             dsts,
@@ -132,21 +140,30 @@ impl Lower<'_> {
     /// What `main` declares it may touch.
     pub(super) fn grants(&mut self, main: &FnDecl) -> Result {
         for cap in &main.caps {
-            let Expr::Call { callee, args, .. } = cap else {
+            let ExprKind::Call { callee, args, .. } = &cap.kind else {
                 continue;
             };
             let write =
-                matches!(&**callee, Expr::Path(p) if p.last().is_some_and(|m| m == "write"));
+                matches!(&callee.kind, ExprKind::Path(p) if p.last().is_some_and(|m| m == "write"));
             let which = match args.first() {
-                Some(Expr::Ident(_)) => None,
-                Some(Expr::Index { index, .. }) if matches!(**index, Expr::Int(_)) => {
-                    let Expr::Int(at) = **index else { continue };
+                Some(Expr {
+                    kind: ExprKind::Ident(_),
+                    ..
+                }) => None,
+                Some(Expr {
+                    kind: ExprKind::Index { index, .. },
+                    ..
+                }) if matches!(index.kind, ExprKind::Int(_)) => {
+                    let ExprKind::Int(at) = index.kind else {
+                        continue;
+                    };
                     Some(at as u32)
                 }
                 _ => {
-                    return Err(
-                        self.fail("capabilities of `main` and tests name `args` or `args[n]`")
-                    );
+                    return Err(self.fail(
+                        "E0906",
+                        "capabilities of `main` and tests name `args` or `args[n]`",
+                    ));
                 }
             };
             self.out.grants.push((write, which));

@@ -1,1 +1,5 @@
-fn main() { let mut a: u64 = 0; let mut i: u64 = 0; while i != 10000000 { a = a + i % 7; i = i + 1; } emit a; }
+fn main() {
+    let mut a: u64 = 0;
+    let mut i: u64 = 0;
+    while i != 10000000 { a = a + i % 7; i = i + 1; } emit a;
+}

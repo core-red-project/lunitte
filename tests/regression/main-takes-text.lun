@@ -1,0 +1,4 @@
+// `RUNTIME_SPEC` lets `main` take its arguments as text, not only as paths.
+fn main(args: []str) {
+    emit args.len();
+}

@@ -2,7 +2,9 @@
 //! resolved while checking: annotation arguments are literals.
 
 use crate::types::{AnnotationParam, Type};
-use lunitte_syntax::ast::{Annotation, Expr, FnDecl, Item, LayoutField, Program, TypeExpr};
+use lunitte_syntax::ast::{
+    Annotation, Expr, ExprKind, FnDecl, Item, LayoutField, Program, TypeExpr,
+};
 use std::collections::BTreeMap;
 
 /// The value of each parameter of `params` in `annotation`: by position, then
@@ -72,10 +74,10 @@ fn read_value(value: Expr, declared: &Declared, depth: u8) -> Option<Expr> {
             .map(|v| read_value(v, declared, depth))
             .collect::<Option<Vec<_>>>()
     };
-    Some(match value {
-        Expr::Ident(name) => Expr::Str(name),
-        Expr::Array(items) => Expr::Array(all(items)?),
-        Expr::Annotation(mut a) => {
+    Some(match value.kind {
+        ExprKind::Ident(name) => Expr::from(ExprKind::Str(name)),
+        ExprKind::Array(items) => Expr::from(ExprKind::Array(all(items)?)),
+        ExprKind::Annotation(mut a) => {
             // One that defaults to itself is reported where it is declared.
             if depth >= 32 {
                 return None;
@@ -86,9 +88,9 @@ fn read_value(value: Expr, declared: &Declared, depth: u8) -> Option<Expr> {
                 .map(|v| read_value(v, declared, depth + 1))
                 .collect::<Option<_>>()?;
             a.names = vec![None; a.args.len()];
-            Expr::Annotation(a)
+            Expr::from(ExprKind::Annotation(a))
         }
-        other => other,
+        other => Expr::from(other),
     })
 }
 

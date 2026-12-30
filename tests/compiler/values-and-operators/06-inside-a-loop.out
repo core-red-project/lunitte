@@ -1,3 +1,7 @@
 --- stderr
-06-inside-a-loop.lun:2:5: type error: in `f`: `break` and `continue` only work inside a loop
+error[E0548]: in `f`: `break` and `continue` only work inside a loop
+  --> 06-inside-a-loop.lun:2:5
+   |
+ 2 |     break;
+   |     ^^^^^
 --- exit 2

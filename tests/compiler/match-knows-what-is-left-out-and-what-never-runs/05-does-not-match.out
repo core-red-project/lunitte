@@ -1,3 +1,7 @@
 --- stderr
-05-does-not-match.lun:2:5: type error: in `f`: pattern does not match `u8?`
+error[E0604]: in `f`: pattern does not match `u8?`
+  --> 05-does-not-match.lun:2:5
+   |
+ 2 |     match o {
+   |     ^^^^^
 --- exit 2

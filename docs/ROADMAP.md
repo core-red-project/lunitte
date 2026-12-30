@@ -15,7 +15,9 @@ The current MVP.
 | Scope | State |
 |---|---|
 | Compiler and interpreter: `lunitte build` through Cranelift, `--release` through LLVM, `lunitte run` on a VM over a typed IR with a garbage collector | Done |
-| Static type checking, with diagnostics that give line and column | Done |
+| Static type checking | Done |
+| Diagnostics with codes, the source underlined, tracebacks and JSON | Done |
+| Linter: `lunitte lint`; environment check: `lunitte doctor` | Done |
 | Format registry and binary layouts, validated on PNG, ZIP and ELF | Done |
 | `format` design: [language](../spec/LANGUAGE_SPEC.md) §4–7, [binary model](../spec/BINARY_MODEL.md) §2–5, [runtime](../spec/RUNTIME_SPEC.md) §5 | Done |
 | File I/O, streams and cursors | Done |

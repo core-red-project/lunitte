@@ -5,6 +5,7 @@
 
 mod annotations;
 mod declarations;
+use crate::advice::{advice, closest};
 use crate::body::Body;
 use crate::facts::Facts;
 use crate::formats;
@@ -12,7 +13,7 @@ use crate::reflect::{self, Reflected};
 use crate::types::Member;
 use crate::types::{AnnotationParam, Bounds, Def, DefKind, FLOATS, Field, INTS, Sig, Table, Type};
 use lunitte_syntax::ast::{
-    Annotation, AnnotationDecl, Expr, FieldDecl, FieldSpec, FnDecl, GenericParam, Item,
+    Annotation, AnnotationDecl, Expr, ExprKind, FieldDecl, FieldSpec, FnDecl, GenericParam, Item,
     LayoutField, Program, TypeExpr, UnaryOp, Visibility,
 };
 use lunitte_syntax::{Span, lex, parse};
@@ -48,9 +49,34 @@ pub enum TypeError {
     NonConstantSignature(String),
     UnsupportedCall(String),
     Invalid {
+        /// Which rule it breaks.
+        code: &'static str,
         context: String,
         message: String,
     },
+}
+
+impl TypeError {
+    /// The code that names this kind of error in every version.
+    #[must_use]
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::DuplicateFormat(_) => "E1001",
+            Self::DuplicateFunction(_) => "E1002",
+            Self::UnknownFormat(_) => "E1003",
+            Self::UndefinedIdent(_) => "E1004",
+            Self::ImmutableMutation(_) => "E1005",
+            Self::MissingCapability { .. } => "E1006",
+            Self::TryWithoutErrorSpec { .. } => "E1007",
+            Self::InvalidVerifyAlgorithm(_) => "E1008",
+            Self::UnknownType(_) => "E1009",
+            Self::NotACodec(_) => "E1010",
+            Self::UnknownField { .. } => "E1011",
+            Self::NonConstantSignature(_) => "E1012",
+            Self::UnsupportedCall(_) => "E1013",
+            Self::Invalid { code, .. } => code,
+        }
+    }
 }
 
 impl fmt::Display for TypeError {
@@ -89,7 +115,9 @@ impl fmt::Display for TypeError {
                 "format `{format}`: `sig` takes literal offsets and byte patterns"
             ),
             Self::UnsupportedCall(call) => write!(f, "`{call}` is not supported"),
-            Self::Invalid { context, message } => write!(f, "in `{context}`: {message}"),
+            Self::Invalid {
+                context, message, ..
+            } => write!(f, "in `{context}`: {message}"),
         }
     }
 }
@@ -102,6 +130,10 @@ pub struct Diagnostic {
     /// The statement, or else the declaration, that the error is in.
     pub span: Option<Span>,
     pub error: TypeError,
+    /// A fact that explains it.
+    pub note: Option<String>,
+    /// What to do about it.
+    pub help: Option<String>,
 }
 
 /// Validates every declaration and function body in `program`.
@@ -117,21 +149,28 @@ pub fn check_located(program: &Program) -> Result<(), Vec<Diagnostic>> {
 /// Like [`check_located`], returning what was inferred. The facts are keyed by
 /// node address, so they are only valid while `program` is alive and unchanged.
 pub fn analyze(program: &Program) -> Result<Facts, Vec<Diagnostic>> {
-    let mut checker = run(program).map_err(|diagnostic| vec![diagnostic])?;
+    let mut checker = run(program).map_err(|diagnostic| vec![*diagnostic])?;
     if checker.errors.is_empty() {
         return Ok(checker.facts);
     }
     let sites = std::mem::take(&mut checker.sites);
+    let mut suggestions = std::mem::take(&mut checker.suggestions);
     Err(checker
         .errors
         .into_iter()
         .zip(sites)
-        .map(|(error, (item, span))| Diagnostic {
-            module: item
-                .and_then(|i| program.modules.get(i).cloned())
-                .unwrap_or_default(),
-            span,
-            error,
+        .enumerate()
+        .map(|(at, (error, (item, span)))| {
+            let (note, help) = advice(&error);
+            Diagnostic {
+                module: item
+                    .and_then(|i| program.modules.get(i).cloned())
+                    .unwrap_or_default(),
+                span,
+                help: suggestions.remove(&at).or(help),
+                note,
+                error,
+            }
         })
         .collect())
 }
@@ -147,21 +186,24 @@ pub fn members(program: &Program) -> Option<std::collections::BTreeMap<String, M
 }
 
 /// Checks the whole program. It fails only if the standard library does.
-fn run(program: &Program) -> Result<Checker, Diagnostic> {
+fn run(program: &Program) -> Result<Checker, Box<Diagnostic>> {
     let prelude = lex(PRELUDE)
         .map_err(|e| e.to_string())
         .and_then(|t| parse(&t).map_err(|e| e.to_string()));
     let prelude = match prelude {
         Ok(prelude) => prelude,
         Err(message) => {
-            return Err(Diagnostic {
+            return Err(Box::new(Diagnostic {
+                note: None,
+                help: None,
                 module: "std".to_owned(),
                 span: None,
                 error: TypeError::Invalid {
+                    code: "E0305",
                     context: "std".to_owned(),
                     message,
                 },
-            });
+            }));
         }
     };
 
@@ -215,6 +257,8 @@ pub(crate) struct Checker {
     item: Option<usize>,
     pub at: Option<Span>,
     sites: Vec<(Option<usize>, Option<Span>)>,
+    /// What was likely meant by the error at each index of `errors`.
+    suggestions: HashMap<usize, String>,
     /// The name each item of the program declares, empty if none.
     item_names: Vec<String>,
     /// Expressions left without a type, with where they were seen.
@@ -232,6 +276,15 @@ impl Checker {
     pub fn locate(&mut self, at: Option<Span>) {
         self.sites.resize(self.errors.len(), (self.item, self.at));
         self.at = at;
+    }
+
+    /// Offers the name of `known` closest to `name` for the last error.
+    pub fn suggest<'a>(&mut self, name: &str, known: impl Iterator<Item = &'a str>) {
+        if let Some(found) = closest(name, known) {
+            let at = self.errors.len().saturating_sub(1);
+            let help = format!("did you mean `{found}`?");
+            self.suggestions.insert(at, help);
+        }
     }
 
     pub fn current_item(&self) -> usize {
@@ -269,6 +322,7 @@ impl Checker {
         if let Some(hole) = holes.into_values().min_by_key(order) {
             (self.item, self.at) = (hole.item, hole.at);
             self.report(
+                "E0301",
                 &hole.name,
                 "the type of an expression here cannot be told: annotate it",
             );
@@ -290,7 +344,10 @@ impl Checker {
         };
         let what = member.map_or_else(|| name.to_owned(), |m| format!("{name}::{m}"));
         let why = match mark.args.first() {
-            Some(Expr::Str(why)) => Some(why.clone()),
+            Some(Expr {
+                kind: ExprKind::Str(why),
+                ..
+            }) => Some(why.clone()),
             _ => None,
         };
         self.warn(&what, why.as_deref());
@@ -305,15 +362,19 @@ impl Checker {
         {
             return;
         }
-        self.warning(match why {
-            Some(why) => format!("`{what}` is deprecated: {why}"),
-            None => format!("`{what}` is deprecated"),
-        });
+        self.warning(
+            "W0001",
+            match why {
+                Some(why) => format!("`{what}` is deprecated: {why}"),
+                None => format!("`{what}` is deprecated"),
+            },
+        );
     }
 
     /// Something allowed here that should not stay.
-    pub fn warning(&mut self, message: String) {
+    pub fn warning(&mut self, code: &'static str, message: String) {
         let warning = crate::facts::Warning {
+            code,
             module: self.module.clone(),
             span: self.at,
             message,
@@ -323,8 +384,21 @@ impl Checker {
         }
     }
 
-    pub fn report(&mut self, context: &str, message: impl Into<String>) {
+    pub fn lint(&mut self, code: &'static str, span: Option<Span>, message: String) {
+        let lint = crate::facts::Warning {
+            code,
+            module: self.module.clone(),
+            span,
+            message,
+        };
+        if !self.facts.lints.contains(&lint) {
+            self.facts.lints.push(lint);
+        }
+    }
+
+    pub fn report(&mut self, code: &'static str, context: &str, message: impl Into<String>) {
         self.errors.push(TypeError::Invalid {
+            code,
             context: context.to_owned(),
             message: message.into(),
         });
@@ -400,7 +474,7 @@ impl Checker {
             .collect();
         for (item, name) in found {
             self.enter(program, item);
-            self.report(
+            self.report("E0302", 
                 &name,
                 "generic code would be compiled without end: it comes back to itself with a larger type",
             );
@@ -433,7 +507,7 @@ impl Checker {
                         continue;
                     };
                     if d.body.is_none() {
-                        self.report(&d.name, "a function needs a body");
+                        self.report("E0303", &d.name, "a function needs a body");
                     }
                     Body::check(self, d, &sig, None);
                 }
@@ -494,7 +568,7 @@ impl Checker {
             };
             let may_omit = def.kind == DefKind::Interface || sig.is_abstract;
             if !sig.has_body && !may_omit {
-                self.report(owner, format!("`{}` has no body", decl.name));
+                self.report("E0304", owner, format!("`{}` has no body", decl.name));
                 continue;
             }
             let Some(def) = self.table.defs.get(owner) else {

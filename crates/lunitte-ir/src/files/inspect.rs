@@ -1,9 +1,9 @@
 //! Inspecting and decoding a file.
 
 use super::{
-    Arc, Asking, BinarySession, Expr, Files, Frame, Heap, Kind, Length, LunitteError, MAX_READERS,
-    Outcome, ParseError, Saved, Source, Value, answered, decode_at, field_spec, format_error,
-    inspect_with, invalid,
+    Arc, Asking, BinarySession, Expr, ExprKind, Files, Frame, Heap, Kind, Length, LunitteError,
+    MAX_READERS, Outcome, ParseError, Saved, Source, Value, answered, decode_at, field_spec,
+    format_error, inspect_with, invalid,
 };
 
 impl Files {
@@ -22,11 +22,16 @@ impl Files {
             return false;
         };
         let offset = match sig.offset {
-            Some(Expr::Int(v)) => v,
+            Some(Expr {
+                kind: ExprKind::Int(v),
+                ..
+            }) => v,
             _ => 0,
         };
         sig.patterns.iter().any(|p| {
-            let Expr::Bytes(p) = p else { return false };
+            let ExprKind::Bytes(p) = &p.kind else {
+                return false;
+            };
             let len = p.len() as u64;
             offset.checked_add(len).is_some_and(|end| end <= size)
                 && self.read(id, offset, len).is_ok_and(|found| found == *p)

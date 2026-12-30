@@ -1,4 +1,3 @@
-
 struct Bag { name: str, items: []u64 }
 impl Bag {
     fn add(&mut self, v: u64) { self.items.push(v); }
@@ -23,7 +22,10 @@ fn walk(start: Node?) -> u64 {
     let mut total: u64 = 0;
     let mut at = start;
     while true {
-        match at { Some(node) -> { total = total + node.value; at = node.next; }, None -> { break; }, }
+        match at {
+            Some(node) -> { total = total + node.value; at = node.next; },
+            None -> { break; },
+        }
     }
     return total;
 }
@@ -39,8 +41,8 @@ fn main() {
     let mut sum: u64 = 0;
     for s in shapes { sum = sum + s.area(); }
     emit sum;
-    emit Dog { };
-    let d = Dog { };
+    emit Dog {};
+    let d = Dog {};
     d.hello();
     emit swap(Pair { a: "x", b: "y" });
     emit swap(Pair { a: 1, b: 2 });

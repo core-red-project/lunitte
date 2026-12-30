@@ -1,3 +1,7 @@
 --- stderr
-07-not-valid-here.lun:1:1: type error: in `S`: `@target` is not valid here
+error[E0402]: in `S`: `@target` is not valid here
+  --> 07-not-valid-here.lun:1:1
+   |
+ 1 | @target(field)
+   | ^
 --- exit 2

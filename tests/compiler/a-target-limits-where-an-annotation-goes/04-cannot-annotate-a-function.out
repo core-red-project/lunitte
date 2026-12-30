@@ -1,3 +1,7 @@
 --- stderr
-04-cannot-annotate-a-function.lun:4:1: type error: in `f`: `@c` cannot annotate a function
+error[E0404]: in `f`: `@c` cannot annotate a function
+  --> 04-cannot-annotate-a-function.lun:4:1
+   |
+ 4 | @c fn f() {}
+   | ^
 --- exit 2

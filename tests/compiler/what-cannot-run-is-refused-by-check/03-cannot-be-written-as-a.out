@@ -1,3 +1,7 @@
 --- stderr
-03-cannot-be-written-as-a.lun:1:1: type error: in `Writer`: `Writer` cannot be written as a type
+error[E0309]: in `Writer`: `Writer` cannot be written as a type
+  --> 03-cannot-be-written-as-a.lun:1:1
+   |
+ 1 | struct S {
+   | ^^^^^^
 --- exit 2

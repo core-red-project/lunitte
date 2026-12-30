@@ -491,3 +491,80 @@ fn every_member_of_the_standard_library_runs() {
         assert_eq!(native, ran);
     }
 }
+
+#[test]
+fn what_is_said_can_be_read_by_a_machine() {
+    let dir = std::env::temp_dir().join(format!("lunitte-json-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{e}"));
+    let write = |name: &str, text: &str| {
+        std::fs::write(dir.join(name), text).unwrap_or_else(|e| panic!("{e}"));
+    };
+    write("bad.lun", "fn main() {\n    emit nope;\n}\n");
+    let said = outcome(&mut lunitte(&dir, &["check", "--json", "bad.lun"]));
+    let first: serde_json::Value =
+        serde_json::from_str(&said.1).unwrap_or_else(|e| panic!("{e}: {}", said.1));
+    assert_eq!(first["code"], "E1004");
+    assert_eq!((&first["line"], &first["column"]), (&2.into(), &10.into()));
+
+    write("t.lun", "@test\nfn holds() {}\n");
+    let said = outcome(&mut lunitte(&dir, &["test", "t.lun", "--json"]));
+    assert_eq!(said.0.lines().count(), 2, "{}", said.0);
+    assert!(said.0.contains("\"passed\":true"), "{}", said.0);
+
+    // What follows the file of `run` is the program's.
+    write("a.lun", "fn main(args: []str) {\n    emit args;\n}\n");
+    let said = outcome(&mut lunitte(&dir, &["run", "a.lun", "--json"]));
+    assert!(said.0.contains("--json"), "{said:?}");
+}
+
+#[test]
+fn lint_says_what_is_likely_a_mistake() {
+    let dir = std::env::temp_dir().join(format!("lunitte-lint-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{e}"));
+    let write = |name: &str, text: &str| {
+        std::fs::write(dir.join(name), text).unwrap_or_else(|e| panic!("{e}"));
+    };
+    write(
+        "bad.lun",
+        "fn lost() {}\n\nfn main() {\n    let unused = 1;\n    let mut fixed = 2;\n    \
+         emit fixed;\n    return;\n    emit 3;\n}\n",
+    );
+    let said = outcome(&mut lunitte(&dir, &["lint", "bad.lun"]));
+    assert_eq!(said.2, Some(1), "{}", said.1);
+    for code in ["W0101", "W0102", "W0103", "W0104"] {
+        assert!(said.1.contains(code), "{code}: {}", said.1);
+    }
+
+    write(
+        "good.lun",
+        "fn main() {\n    let mut n = 1;\n    n = n + 1;\n    let _kept = 0;\n    emit n;\n}\n",
+    );
+    let said = outcome(&mut lunitte(&dir, &["lint", "good.lun"]));
+    assert_eq!(said.2, Some(0), "{}", said.1);
+}
+
+#[test]
+fn doctor_says_what_is_missing() {
+    let dir = std::env::temp_dir().join(format!("lunitte-doctor-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{e}"));
+    let mut command = lunitte(&dir, &["doctor"]);
+    command.env("LUNITTE_RT", runtime_library());
+    let said = outcome(&mut command);
+    assert_eq!(said.2, Some(0), "{}{}", said.0, said.1);
+
+    std::fs::write(
+        dir.join("lunitte.toml"),
+        "[project]\nentry = \"gone.lun\"\n",
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    let said = outcome(command.env("CC", "no-such-compiler"));
+    assert_eq!(said.2, Some(1), "{}", said.0);
+    for check in ["toolchain", "configuration", "environment"] {
+        let line = said.0.lines().find(|l| l.contains(check));
+        assert!(
+            line.is_some_and(|l| l.starts_with("fail")),
+            "{check}: {}",
+            said.0
+        );
+    }
+}

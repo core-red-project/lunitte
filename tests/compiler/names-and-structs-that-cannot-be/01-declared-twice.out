@@ -1,3 +1,7 @@
 --- stderr
-01-declared-twice.lun:1:1: type error: in `T`: the type parameter `T` is declared twice
+error[E0308]: in `T`: the type parameter `T` is declared twice
+  --> 01-declared-twice.lun:1:1
+   |
+ 1 | fn f<T, T>() {}
+   | ^^
 --- exit 2

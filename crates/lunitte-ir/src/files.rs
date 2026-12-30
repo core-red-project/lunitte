@@ -17,7 +17,7 @@ use lunitte_formats::zip::{self, Listing};
 use lunitte_formats::{
     Codecs, FormatRegistry, InspectReport, Saved, Value, decode_at, inspect_with,
 };
-use lunitte_syntax::ast::{Expr, FieldSpec, FormatDecl, TypeExpr};
+use lunitte_syntax::ast::{Expr, ExprKind, FieldSpec, FormatDecl, TypeExpr};
 use sha2::{Digest, Sha256};
 use std::cell::RefCell;
 use std::sync::Arc;

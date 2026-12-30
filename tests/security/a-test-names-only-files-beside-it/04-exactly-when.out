@@ -1,3 +1,7 @@
 --- stderr
-04-exactly-when.lun:1:1: type error: in `t`: a test takes `args: []Path` exactly when `@test` names them
+error[E0410]: in `t`: a test takes `args: []Path` exactly when `@test` names them
+  --> 04-exactly-when.lun:1:1
+   |
+ 1 | @test fn t(args: []Path) {}
+   | ^
 --- exit 2

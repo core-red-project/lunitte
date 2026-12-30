@@ -3,7 +3,7 @@
 use super::{Lower, Result, Ty, Val, int_of};
 use crate::ir::{BinOp, CmpOp, Convert, FloatOp, Inst, IntTy, Native, Term};
 use crate::wide::WideOp;
-use lunitte_syntax::ast::{BinaryOp, Expr, UnaryOp};
+use lunitte_syntax::ast::{BinaryOp, Expr, ExprKind, UnaryOp};
 
 pub(super) fn bin_op(op: BinaryOp) -> Option<BinOp> {
     Some(match op {
@@ -67,7 +67,14 @@ impl<'p> Lower<'p> {
     }
 
     pub(super) fn unary(&mut self, whole: &'p Expr, op: UnaryOp, inner: &'p Expr) -> Result<Val> {
-        if let (UnaryOp::Neg, Expr::Int(v)) = (op, inner) {
+        if let (
+            UnaryOp::Neg,
+            Expr {
+                kind: ExprKind::Int(v),
+                ..
+            },
+        ) = (op, inner)
+        {
             let ty = self.type_of(whole)?;
             return Ok(self.number(ty, *v, true));
         }

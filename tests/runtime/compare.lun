@@ -12,7 +12,11 @@ fn main() {
     let l: []P = [a, b];
     let m: []P = [a, b];
     emit (l == m, (1, "x") == (1, "x"), Some(1) == Some(2), 1.5 == 1.5);
-    emit (E::A(1, 2) == E::A(1, 2), E::B("x") == E::C, N { next: None, v: 1 } == N { next: None, v: 1 });
+    emit (
+        E::A(1, 2) == E::A(1, 2),
+        E::B("x") == E::C,
+        N { next: None, v: 1 } == N { next: None, v: 1 }
+    );
     let pair = Some((1 as u32, E::A(2, 3)));
     match pair {
         Some((0, _)) -> emit "zero",

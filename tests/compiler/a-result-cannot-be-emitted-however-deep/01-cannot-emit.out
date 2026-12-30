@@ -1,3 +1,7 @@
 --- stderr
-01-cannot-emit.lun:6:5: type error: in `g`: cannot emit `[_]u8 ! IoError`
+error[E0547]: in `g`: cannot emit `[_]u8 ! IoError`
+  --> 01-cannot-emit.lun:6:5
+   |
+ 6 |     emit [f()];
+   |     ^^^^
 --- exit 2

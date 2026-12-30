@@ -1,0 +1,19 @@
+// A mistake does not hide the ones after it.
+struct S {
+    n u8
+}
+
+fn main() {
+    let a = ;
+    let b = 1
+    emit a;
+    if true {
+        let c = (1, ;
+    }
+}
+
+fn f( {}
+
+fn g() {
+    emit 1 +;
+}

@@ -88,7 +88,7 @@ fn judge(tests: &Path, source: &Path) -> Option<String> {
         }
         for program in built(&dir, &name, "p") {
             let native = execute(&mut Command::new(&program));
-            if native != ran {
+            if native != (as_built(&program, &ran.0), ran.1.clone()) {
                 let relative = relative.display();
                 return Some(format!(
                     "{relative}: {} differs from `run`\n{}",

@@ -1,4 +1,12 @@
 --- stderr
-no-implicit-conversion.lun:3:5: type error: in `f`: operator Add cannot combine `u8` and `u32`
-no-implicit-conversion.lun:3:5: type error: in `f`: expected `u32`, found `u8`
+error[E0519]: in `f`: operator Add cannot combine `u8` and `u32`
+  --> no-implicit-conversion.lun:3:12
+   |
+ 3 |     return a + b;
+   |            ^^^^^
+error[E0541]: in `f`: expected `u32`, found `u8`
+  --> no-implicit-conversion.lun:3:12
+   |
+ 3 |     return a + b;
+   |            ^^^^^
 --- exit 2

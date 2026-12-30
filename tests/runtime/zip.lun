@@ -13,7 +13,12 @@ fn main(args: []Path) -> void ! IoError, BoundsError with cap::read(args[0]) {
                 hasher.update(chunk);
             }
             let digest = hasher.finalize();
-            emit (entry.path(), size, digest.encode(Encoding::Hex), digest.encode(Encoding::Base64));
+            emit (
+                entry.path(),
+                size,
+                digest.encode(Encoding::Hex),
+                digest.encode(Encoding::Base64)
+            );
             if i == 0 && size == 14 {
                 let part = try entry.binary()[0..4];
                 emit (entry.binary().len(), part.encode(Encoding::Utf8));

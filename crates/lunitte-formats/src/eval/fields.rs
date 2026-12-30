@@ -1,7 +1,7 @@
 //! Walking a layout, field by field.
 
 use super::{
-    Arc, Crc32, Done, Evaluator, Expr, FieldSpec, LayoutField, Length, LunitteError,
+    Arc, Crc32, Done, Evaluator, Expr, ExprKind, FieldSpec, LayoutField, Length, LunitteError,
     MAX_DECOMPRESSED, MAX_DEPTH, Offset, PAGE_SIZE, ParseError, PrimitiveType, Saved, TypeExpr,
     Value, decode_text, is_u8, named, spec_error,
 };
@@ -58,7 +58,7 @@ impl Evaluator<'_> {
         let outer = self.limit;
         let sized = chunk && field.name == "data";
         if sized {
-            let len = self.integer(&Expr::Ident("len".to_owned()))?;
+            let len = self.integer(&Expr::from(ExprKind::Ident("len".to_owned())))?;
             self.require(len)?;
             self.limit = self.pos + len;
         }
@@ -120,7 +120,7 @@ impl Evaluator<'_> {
             let name = self.intern(&field.name);
             self.path.push(name);
             let expected = self.expr(expr)?;
-            let actual = self.expr(&Expr::Ident(field.name.clone()))?;
+            let actual = self.expr(&Expr::from(ExprKind::Ident(field.name.clone())))?;
             if !self.equal(&actual, &expected)? {
                 return Err(ParseError::ConstraintFailed.into());
             }
@@ -181,23 +181,22 @@ impl Evaluator<'_> {
                     verify.algorithm
                 )));
             }
-            let span = |expr: &Expr| match expr {
-                Expr::Ident(n) => spans.iter().find(|s| s.0 == n),
+            let span = |expr: &Expr| match &expr.kind {
+                ExprKind::Ident(n) => spans.iter().find(|s| s.0 == n),
                 _ => None,
             };
             let bad_covers = || spec_error("`covers` must name fields of the same struct");
-            let (start, end) = match &verify.covers {
-                // Field ranges include both named fields.
-                Expr::Range { start, end, .. } => (
+            // Field ranges include both named fields.
+            let (start, end) = if let ExprKind::Range { start, end, .. } = &verify.covers.kind {
+                (
                     span(start).ok_or_else(bad_covers)?.1,
                     span(end).ok_or_else(bad_covers)?.2,
-                ),
-                one => {
-                    let s = span(one).ok_or_else(bad_covers)?;
-                    (s.1, s.2)
-                }
+                )
+            } else {
+                let s = span(&verify.covers).ok_or_else(bad_covers)?;
+                (s.1, s.2)
             };
-            let stored = self.integer(&Expr::Ident(field.name.clone()))?;
+            let stored = self.integer(&Expr::from(ExprKind::Ident(field.name.clone())))?;
             let stored = u32::try_from(stored).map_err(|_| ParseError::InvalidValue)?;
 
             let mut crc = Crc32::default();
@@ -318,7 +317,8 @@ impl Evaluator<'_> {
         let name = binding.or(chunk_binding).unwrap_or("current");
         let name = self.intern(name);
         // `until end` fills the current region, and may hold nothing.
-        let to_end = matches!(until, Expr::Ident(n) if n == "end") && self.lookup(until).is_none();
+        let to_end =
+            matches!(&until.kind, ExprKind::Ident(n) if n == "end") && self.lookup(until).is_none();
         let mut items = self.resume_items();
         while !(to_end && self.pos >= self.limit) {
             let at = self.mark();

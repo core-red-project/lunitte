@@ -203,7 +203,8 @@ fn a_text_file_is_not_a_png(args: []Path) -> void ! IoError, FormatError
 }
 
 @test(args: ["fixtures/tiny.png"])
-fn a_png_is_read_at_every_level(args: []Path) -> void ! IoError, FormatError, BoundsError, ParseError
+fn a_png_is_read_at_every_level(args: []Path)
+    -> void ! IoError, FormatError, BoundsError, ParseError
     with cap::read(args[0])
 {
     let width = match try audit_image(args[0]) {

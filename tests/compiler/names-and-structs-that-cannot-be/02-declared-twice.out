@@ -1,3 +1,7 @@
 --- stderr
-02-declared-twice.lun:1:1: type error: in `a`: the parameter `a` is declared twice
+error[E0308]: in `a`: the parameter `a` is declared twice
+  --> 02-declared-twice.lun:1:1
+   |
+ 1 | fn f(a: u8, a: str) {}
+   | ^^
 --- exit 2

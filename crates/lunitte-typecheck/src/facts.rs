@@ -18,10 +18,13 @@ pub struct Facts {
     interfaces: HashMap<usize, Type>,
     /// What is allowed but should not stay.
     pub warnings: Vec<Warning>,
+    /// What `lunitte lint` says on top of the warnings.
+    pub lints: Vec<Warning>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Warning {
+    pub code: &'static str,
     /// Empty for the root file.
     pub module: String,
     pub span: Option<lunitte_syntax::Span>,

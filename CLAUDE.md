@@ -16,7 +16,7 @@ Cargo workspace (`edition = "2024"`, `rust-version = "1.93"`, `unsafe_code = "fo
 - `crates/lunitte-ir`: Typed IR with monomorphization, flat heap with a copying collector, the VM of `run` and the file operations both ways of running share.
 - `crates/lunitte-native`: The backends of `lunitte build` (Cranelift, and LLVM IR text for `--release`): the whole IR becomes machine code. A new instruction goes in both.
 - `crates/lunitte-rt`: Static library a built program links against. The only crate that may write `unsafe(no_mangle)`, and nothing else unsafe (a test checks it).
-- `crates/lunitte-cli`: Command-line interface (`lunitte lex`, `lunitte parse`, `lunitte check`, `lunitte run`, `lunitte test`, `lunitte build`, `lunitte inspect`, `lunitte fmt`, `lunitte lsp`, `lunitte fetch`, `lunitte update`, `lunitte --version`). Its tests also run the cases of `tests/`.
+- `crates/lunitte-cli`: Command-line interface (`lunitte lex`, `lunitte parse`, `lunitte check`, `lunitte lint`, `lunitte doctor`, `lunitte run`, `lunitte test`, `lunitte build`, `lunitte inspect`, `lunitte fmt`, `lunitte lsp`, `lunitte fetch`, `lunitte update`, `lunitte --version`). Its tests also run the cases of `tests/`.
 - `wasm/`: JavaScript host of the `wasm32-wasip1` build, and its test.
 - `bench/`, `scripts/`: PGO training program, Python-twin benchmarks, release build.
 - `tests/`: Cases as data, with what `lunitte` must say of each ([how](tests/README.md); `LUNITTE_BLESS=1` rewrites it).
@@ -48,6 +48,7 @@ Cargo workspace (`edition = "2024"`, `rust-version = "1.93"`, `unsafe_code = "fo
 | The WASM host | `wasm/` |
 | An example program | `examples/<name>.lun` |
 | Language, binary model and runtime rules | `spec/` |
+| A new diagnostic code | where it is reported, and `spec/DIAGNOSTICS.md` |
 | Roadmap and benchmarks | `docs/` |
 
 ## Do not

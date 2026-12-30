@@ -1,7 +1,7 @@
 //! Calls and construction, with their generic bounds.
 
 use super::{
-    BTreeMap, BTreeSet, Body, DefKind, Expr, PROBE, Receiver, Sig, Type, TypeError,
+    BTreeMap, BTreeSet, Body, DefKind, Expr, ExprKind, PROBE, Receiver, Sig, Type, TypeError,
     informative_first, is_bare, place_key, rebase, root, settle, unify,
 };
 
@@ -18,7 +18,7 @@ impl Body<'_> {
         }
         self.expect(end, &found);
         if !matches!(found.peeled(), Type::Int(_) | Type::Unknown) {
-            self.report(format!("a range is over integers, not `{found}`"));
+            self.report("E0522", format!("a range is over integers, not `{found}`"));
         }
         found.peeled().clone()
     }
@@ -35,7 +35,7 @@ impl Body<'_> {
             for bound in bounds {
                 let bound = bound.substitute(bindings);
                 if !self.checker.table.satisfies(ty, &bound, &self.generics) {
-                    self.report(format!("`{ty}` does not implement `{bound}`"));
+                    self.report("E0523", format!("`{ty}` does not implement `{bound}`"));
                 }
             }
         }
@@ -51,14 +51,16 @@ impl Body<'_> {
             self.checker
                 .errors
                 .push(TypeError::UnknownType(name.to_owned()));
+            let known = self.checker.table.defs.keys().cloned().collect::<Vec<_>>();
+            self.checker.suggest(name, known.iter().map(String::as_str));
             return Type::Unknown;
         };
         if !matches!(def.kind, DefKind::Struct | DefKind::Class) || def.prelude {
-            self.report(format!("`{name}` cannot be built with `{{ }}`"));
+            self.report("E0524", format!("`{name}` cannot be built with `{{ }}`"));
             return Type::Unknown;
         }
         if def.is_abstract {
-            self.report(format!("`{name}` is abstract"));
+            self.report("E0525", format!("`{name}` is abstract"));
         }
         let mut bindings = match expected.map(Type::peeled) {
             Some(Type::Named(n, args)) if n == name => def.bindings(args),
@@ -93,14 +95,15 @@ impl Body<'_> {
         order.sort_by_key(|i| bare[*i]);
         for at in order {
             let (field, value) = &given[at];
-            let shorthand = Expr::Ident(field.clone());
+            let shorthand = Expr::from(ExprKind::Ident(field.clone()));
             let value = value.as_ref().unwrap_or(&shorthand);
             let Some((owner, info)) = fields.iter().find(|f| f.1.name == *field) else {
-                self.report(format!("`{name}` has no field `{field}`"));
+                self.report("E0526", format!("`{name}` has no field `{field}`"));
+                self.suggest_member(name, field, false);
                 continue;
             };
             if !seen.insert(field.as_str()) {
-                self.report(format!("field `{field}` is set twice"));
+                self.report("E0527", format!("field `{field}` is set twice"));
             }
             self.visible(owner, info.visibility, field, None);
             self.checker.used(owner, Some(field));
@@ -116,7 +119,7 @@ impl Body<'_> {
         }
         for (_, f) in &fields {
             if !seen.contains(f.name.as_str()) {
-                self.report(format!("missing field `{}` of `{name}`", f.name));
+                self.report("E0528", format!("missing field `{}` of `{name}`", f.name));
             }
         }
         self.check_bounds(&def.generics, &bindings);
@@ -153,11 +156,14 @@ impl Body<'_> {
         expected: Option<&Type>,
     ) -> Type {
         if args.len() != sig.params.len() {
-            self.report(format!(
-                "`{label}` takes {} arguments, got {}",
-                sig.params.len(),
-                args.len()
-            ));
+            self.report(
+                "E0529",
+                format!(
+                    "`{label}` takes {} arguments, got {}",
+                    sig.params.len(),
+                    args.len()
+                ),
+            );
         }
         let mut bindings: BTreeMap<String, Type> = sig
             .generics
@@ -166,7 +172,7 @@ impl Body<'_> {
             .zip(turbofish.iter().cloned())
             .collect();
         if turbofish.len() > sig.generics.len() {
-            self.report(format!("`{label}` takes fewer type arguments"));
+            self.report("E0530", format!("`{label}` takes fewer type arguments"));
         }
         let own: BTreeSet<&str> = sig.generics.iter().map(|g| g.0.as_str()).collect();
         if let Some(wanted) = expected {
@@ -202,7 +208,7 @@ impl Body<'_> {
         }
         for (name, _) in &sig.generics {
             if !bindings.contains_key(name) {
-                self.report(format!("cannot infer `{name}` for `{label}`"));
+                self.report("E0531", format!("cannot infer `{name}` for `{label}`"));
                 bindings.insert(name.clone(), Type::Unknown);
             }
         }
@@ -226,7 +232,7 @@ impl Body<'_> {
         }
         // Anything but a literal `ReadOnly` may write.
         if label == "File::open" {
-            let read_only = matches!(args.get(1), Some(Expr::Path(p)) if p.last().is_some_and(|m| m == "ReadOnly"));
+            let read_only = matches!(args.get(1), Some(Expr { kind: ExprKind::Path(p), .. }) if p.last().is_some_and(|m| m == "ReadOnly"));
             if !read_only {
                 self.require(true, args.first().and_then(place_key));
             }
@@ -241,14 +247,14 @@ impl Body<'_> {
         args: &[Expr],
         expected: Option<&Type>,
     ) -> Type {
-        match callee {
-            Expr::Ident(name) => self.call_function(name, turbofish, args, expected),
-            Expr::Path(path) => self.call_path(path, turbofish, args, expected),
-            Expr::Field { target, field } => {
+        match &callee.kind {
+            ExprKind::Ident(name) => self.call_function(name, turbofish, args, expected),
+            ExprKind::Path(path) => self.call_path(path, turbofish, args, expected),
+            ExprKind::Field { target, field } => {
                 self.call_method(target, field, turbofish, args, expected)
             }
             _ => {
-                self.report("this expression cannot be called");
+                self.report("E0532", "this expression cannot be called");
                 Type::Unknown
             }
         }
@@ -274,9 +280,10 @@ impl Body<'_> {
                 Type::Void
             }
             ("Ok" | "Err", _) => {
-                self.report(format!(
-                    "`{name}` is only valid after `return` or in `match`"
-                ));
+                self.report(
+                    "E0533",
+                    format!("`{name}` is only valid after `return` or in `match`"),
+                );
                 Type::Unknown
             }
             _ => {
@@ -287,6 +294,7 @@ impl Body<'_> {
                 self.checker
                     .errors
                     .push(TypeError::UndefinedIdent(name.to_owned()));
+                self.suggest_value(name);
                 for arg in args {
                     self.expr(arg, None);
                 }
@@ -323,7 +331,7 @@ impl Body<'_> {
                     _ => BTreeMap::new(),
                 };
                 if payload.len() != args.len() {
-                    self.report(format!("`{label}` takes {} values", payload.len()));
+                    self.report("E0534", format!("`{label}` takes {} values", payload.len()));
                 }
                 for at in informative_first(args.len(), |i| &args[i]) {
                     let (Some(arg), Some(ty)) = (args.get(at), payload.get(at)) else {
@@ -372,14 +380,14 @@ impl Body<'_> {
         args: &[Expr],
         expected: Option<&Type>,
     ) -> Type {
-        let is_super = *target == Expr::Ident("super".to_owned());
+        let is_super = *target == Expr::from(ExprKind::Ident("super".to_owned()));
         let owner = if is_super {
             let base = self
                 .owner
                 .as_ref()
                 .and_then(|(n, _)| self.checker.table.defs.get(n).and_then(|d| d.base.clone()));
             let Some(base) = base else {
-                self.report("`super` needs a base class");
+                self.report("E0535", "`super` needs a base class");
                 return Type::Unknown;
             };
             base
@@ -397,14 +405,17 @@ impl Body<'_> {
             && let [value] = args
         {
             if !self.through(target, &owner) {
-                self.report("`push` needs a `mut` list");
+                self.report("E0536", "`push` needs a `mut` list");
             }
             self.expect(value, item);
             return Type::Void;
         }
 
         if method == "matches"
-            && let Some(Expr::Ident(format)) = args.first()
+            && let Some(Expr {
+                kind: ExprKind::Ident(format),
+                ..
+            }) = args.first()
             && self.lookup(format).is_none()
             && !self.checker.table.formats.contains_key(format)
         {
@@ -482,13 +493,15 @@ impl Body<'_> {
                 .and_then(|d| d.methods.get(method))
                 .is_some_and(crate::types::Sig::takes_self)
         {
-            self.report(format!(
-                "`{method}` takes a `Self`: it cannot be called on a `{plain}` value"
-            ));
+            self.report(
+                "E0537",
+                format!("`{method}` takes a `Self`: it cannot be called on a `{plain}` value"),
+            );
         }
         let Some(sig) = found.filter(|s| s.receiver.is_some()) else {
             if plain != Type::Unknown {
-                self.report(format!("`{plain}` has no method `{method}`"));
+                self.report("E0538", format!("`{plain}` has no method `{method}`"));
+                self.suggest_member(&plain.to_string(), method, true);
             }
             for arg in args {
                 self.expr(arg, None);
@@ -496,7 +509,7 @@ impl Body<'_> {
             return Type::Unknown;
         };
         if is_super && !sig.has_body {
-            self.report(format!("`super.{method}` is abstract"));
+            self.report("E0539", format!("`super.{method}` is abstract"));
         }
         self.visible(&sig.owner, sig.visibility, method, Some(&sig.module));
         if sig.receiver == Some(Receiver::RefMut) {
@@ -512,7 +525,7 @@ impl Body<'_> {
             }
         }
         let receiver = if is_super {
-            Expr::Ident("self".to_owned())
+            Expr::from(ExprKind::Ident("self".to_owned()))
         } else {
             target.clone()
         };

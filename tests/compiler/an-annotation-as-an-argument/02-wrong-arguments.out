@@ -1,3 +1,7 @@
 --- stderr
-02-wrong-arguments.lun:5:1: type error: in `S`: wrong arguments for `@f`
+error[E0405]: in `S`: wrong arguments for `@f`
+  --> 02-wrong-arguments.lun:5:1
+   |
+ 5 | @f(@r(300))
+   | ^
 --- exit 2

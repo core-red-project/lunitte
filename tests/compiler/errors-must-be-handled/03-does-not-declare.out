@@ -1,3 +1,8 @@
 --- stderr
-03-does-not-declare.lun:10:5: type error: `try` used in `f`, which does not declare `! Error`
+error[E1007]: `try` used in `f`, which does not declare `! Error`
+   --> 03-does-not-declare.lun:10:12
+    |
+ 10 |     return try g();
+    |            ^^^^^^^
+    = help: declare the errors `f` raises after its return type, as in `! IoError`
 --- exit 2

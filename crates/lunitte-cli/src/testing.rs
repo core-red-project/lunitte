@@ -2,7 +2,7 @@
 
 use super::{
     EXIT_ERROR, EXIT_INVALID, ExitCode, Failed, Limits, Loaded, MEMORY_VARIABLE, Path, PathBuf,
-    TIME_VARIABLE, build, execute, fs, limits, load, locate, module_file,
+    Problem, TIME_VARIABLE, execute, fs, limits, load, module_file, report,
 };
 
 pub(super) fn test_command(mut rest: Vec<String>) -> ExitCode {
@@ -36,8 +36,8 @@ pub(super) fn run_tests(path: &str, native: bool, limits: Limits) -> ExitCode {
     let (mut program, tests) = match lunitte_ir::lower_tests(&loaded.program, &loaded.facts) {
         Ok(lowered) => lowered,
         Err(err) => {
-            let place = locate(path, &err.module, err.span);
-            eprintln!("{place} error: {}", err.message);
+            let problem = Problem::new(err.module, err.span, err.code, err.message);
+            eprint!("{}", problem.show(path));
             return ExitCode::from(EXIT_ERROR);
         }
     };
@@ -89,7 +89,7 @@ pub(super) fn run_tests(path: &str, native: bool, limits: Limits) -> ExitCode {
         match done {
             Ok(()) => {
                 passed += 1;
-                say!("ok      {name}");
+                report::test(&name, None);
             }
             Err(None) => {
                 if let Some(executable) = built {
@@ -99,14 +99,14 @@ pub(super) fn run_tests(path: &str, native: bool, limits: Limits) -> ExitCode {
             }
             Err(Some(message)) => {
                 failed += 1;
-                say!("FAILED  {name}: {message}");
+                report::test(&name, Some(&message));
             }
         }
     }
     if let Some(executable) = built {
         let _ = fs::remove_file(executable);
     }
-    say!("{passed} passed, {failed} failed");
+    report::totals(passed, failed);
     if failed == 0 {
         ExitCode::SUCCESS
     } else {
@@ -148,7 +148,7 @@ pub(super) fn native_tests(
     native: bool,
 ) -> Result<Option<PathBuf>, String> {
     native
-        .then(|| build::build_tests(loaded, program))
+        .then(|| super::build::build_tests(loaded, program))
         .transpose()
 }
 

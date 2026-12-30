@@ -1,3 +1,8 @@
 --- stderr
-07-immutable-binding-x.lun:3:5: type error: cannot mutate immutable binding `x`
+error[E1005]: cannot mutate immutable binding `x`
+  --> 07-immutable-binding-x.lun:3:5
+   |
+ 3 |     x = 2;
+   |     ^
+   = help: declare it with `let mut x` to change it
 --- exit 2

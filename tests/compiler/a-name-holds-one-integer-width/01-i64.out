@@ -1,3 +1,7 @@
 --- stderr
-01-i64.lun:5:9: type error: in `g`: expected `u64`, found `i64`
+error[E0541]: in `g`: expected `u64`, found `i64`
+  --> 01-i64.lun:5:9
+   |
+ 5 |         f(i);
+   |         ^^^^
 --- exit 2

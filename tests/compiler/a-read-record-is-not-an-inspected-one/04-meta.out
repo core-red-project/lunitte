@@ -1,3 +1,7 @@
 --- stderr
-04-meta.lun:12:5: type error: in `g`: `format record` has no field `meta`
+error[E0508]: in `g`: `format record` has no field `meta`
+   --> 04-meta.lun:12:10
+    |
+ 12 |     emit a.meta;
+    |          ^^^^^^
 --- exit 2

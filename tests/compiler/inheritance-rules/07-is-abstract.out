@@ -1,3 +1,7 @@
 --- stderr
-07-is-abstract.lun:4:5: type error: in `f`: `A` is abstract
+error[E0525]: in `f`: `A` is abstract
+  --> 07-is-abstract.lun:4:13
+   |
+ 4 |     let a = A {};
+   |             ^^^^
 --- exit 2

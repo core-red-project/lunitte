@@ -1,8 +1,8 @@
 //! Variables and the places that can be written.
 
 use super::{
-    BYTE, BinOp, Expr, FnDecl, Inst, IntTy, Local, Lower, Place, Result, Ty, Val, behind, handle,
-    reference_to,
+    BYTE, BinOp, Expr, ExprKind, FnDecl, Inst, IntTy, Local, Lower, Place, Result, Ty, Val, behind,
+    handle, reference_to,
 };
 
 impl<'p> Lower<'p> {
@@ -35,8 +35,8 @@ impl<'p> Lower<'p> {
     /// Whether `expr` names a value that stays where it is.
     pub(super) fn is_place(expr: &Expr) -> bool {
         matches!(
-            expr,
-            Expr::Ident(_) | Expr::Field { .. } | Expr::Index { .. }
+            &expr.kind,
+            ExprKind::Ident(_) | ExprKind::Field { .. } | ExprKind::Index { .. }
         )
     }
 
@@ -117,8 +117,8 @@ impl<'p> Lower<'p> {
     }
 
     pub(super) fn place(&mut self, expr: &'p Expr) -> Result<(Place, Ty)> {
-        match expr {
-            Expr::Ident(name) => {
+        match &expr.kind {
+            ExprKind::Ident(name) => {
                 let Some(local) = self.local(name) else {
                     return Err(self.unsupported("assigning to this"));
                 };
@@ -129,7 +129,7 @@ impl<'p> Lower<'p> {
                     _ => (Place::Regs(local.val.regs.clone()), ty),
                 })
             }
-            Expr::Field { target, field } => {
+            ExprKind::Field { target, field } => {
                 let owner = self.type_of(target)?;
                 if matches!(behind(&owner), Ty::Class(..)) {
                     let object = self.value_of(target)?;
@@ -149,7 +149,7 @@ impl<'p> Lower<'p> {
                 };
                 Ok((place, ty))
             }
-            Expr::Index { target, index } => {
+            ExprKind::Index { target, index } => {
                 let list = self.value_of(target)?;
                 let item = match &list.ty {
                     Ty::Bytes => BYTE,
@@ -169,7 +169,7 @@ impl<'p> Lower<'p> {
     /// The place `expr` names, going through it if it holds a reference.
     pub(super) fn through(&mut self, expr: &'p Expr) -> Result<(Place, Ty)> {
         // `self` of a `struct` is declared `&mut` but held in registers.
-        if let Expr::Ident(name) = expr
+        if let ExprKind::Ident(name) = &expr.kind
             && self
                 .local(name)
                 .is_some_and(|l| !matches!(l.val.ty, Ty::Ref(_)))
@@ -189,7 +189,7 @@ impl<'p> Lower<'p> {
         let ty = self.type_of(expr)?;
         let own = matches!(self.frame.subst.get("Self"), Some(Ty::Struct(..)));
         let of_self = own && Self::root(expr) == Some("self");
-        let whole_self = own && matches!(expr, Expr::Ident(n) if n == "self");
+        let whole_self = own && matches!(&expr.kind, ExprKind::Ident(n) if n == "self");
         if handle(&ty) && !whole_self {
             return self.expr(expr);
         }
@@ -213,8 +213,8 @@ impl<'p> Lower<'p> {
             }
             return Ok(Val { ty, regs });
         }
-        let (object, at) = match expr {
-            Expr::Ident(name) if self.local(name).is_some() => {
+        let (object, at) = match &expr.kind {
+            ExprKind::Ident(name) if self.local(name).is_some() => {
                 let Some(local) = self.local(name).cloned() else {
                     return Err(self.unsupported("this reference"));
                 };
@@ -227,7 +227,7 @@ impl<'p> Lower<'p> {
                 }
                 (local.val.regs[0], self.constant(0))
             }
-            Expr::Field { target, field } => {
+            ExprKind::Field { target, field } => {
                 let owner = self.type_of(target)?;
                 if matches!(behind(&owner), Ty::Class(..)) {
                     let object = self.value_of(target)?;
@@ -251,7 +251,7 @@ impl<'p> Lower<'p> {
                     (base.regs[0], at)
                 }
             }
-            Expr::Index { target, index } if !matches!(**index, Expr::Range { .. }) => {
+            ExprKind::Index { target, index } if !matches!(index.kind, ExprKind::Range { .. }) => {
                 let list = self.value_of(target)?;
                 if !matches!(list.ty, Ty::Bytes | Ty::List(_)) {
                     return Err(self.unsupported("a reference to this"));
@@ -272,7 +272,7 @@ impl<'p> Lower<'p> {
                 self.emit(Inst::Bin(at, BinOp::Mul, IntTy::U64, index, stride, site));
                 (list.regs[0], at)
             }
-            Expr::Ident(_) | Expr::Index { .. } => {
+            ExprKind::Ident(_) | ExprKind::Index { .. } => {
                 return Err(self.unsupported("a reference to this"));
             }
             // A value nothing else names gets an object of its own.
@@ -296,9 +296,9 @@ impl<'p> Lower<'p> {
 
     /// Whether what `expr` names is still there afterwards.
     pub(super) fn outlives(&self, expr: &Expr) -> Result<bool> {
-        Ok(match expr {
-            Expr::Ident(_) | Expr::Index { .. } => true,
-            Expr::Field { target, .. } => {
+        Ok(match &expr.kind {
+            ExprKind::Ident(_) | ExprKind::Index { .. } => true,
+            ExprKind::Field { target, .. } => {
                 let owner = self.type_of(target)?;
                 matches!(behind(&owner), Ty::Class(..)) || self.outlives(target)?
             }
@@ -308,9 +308,9 @@ impl<'p> Lower<'p> {
 
     /// The name a place starts at.
     pub(super) fn root(expr: &Expr) -> Option<&str> {
-        match expr {
-            Expr::Ident(name) => Some(name),
-            Expr::Field { target, .. } | Expr::Index { target, .. } => Self::root(target),
+        match &expr.kind {
+            ExprKind::Ident(name) => Some(name),
+            ExprKind::Field { target, .. } | ExprKind::Index { target, .. } => Self::root(target),
             _ => None,
         }
     }
@@ -366,6 +366,7 @@ impl<'p> Lower<'p> {
     pub(super) fn same_record(&self, wanted: &Ty, found: &Ty) -> Result {
         if matches!(wanted, Ty::Record(_)) && wanted != found {
             return Err(self.fail(
+                "E0908",
                 "what a cursor reads has no `meta`: it cannot be held with what `inspect` gives",
             ));
         }

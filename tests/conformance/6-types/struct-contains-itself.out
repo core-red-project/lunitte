@@ -1,3 +1,7 @@
 --- stderr
-struct-contains-itself.lun:2:1: type error: in `S`: a `struct` cannot contain itself: its size would be infinite; use a `class`
+error[E0324]: in `S`: a `struct` cannot contain itself: its size would be infinite; use a `class`
+  --> struct-contains-itself.lun:2:1
+   |
+ 2 | struct S {
+   | ^^^^^^
 --- exit 2

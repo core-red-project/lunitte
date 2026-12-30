@@ -181,12 +181,17 @@ pub(super) fn let_type(
                 .or_else(|| else_branch.as_ref().and_then(|b| find(b, start))),
             Stmt::Match { arms, .. }
             | Stmt::Let {
-                value: lunitte_syntax::ast::Expr::Match { arms, .. },
+                value:
+                    lunitte_syntax::ast::Expr {
+                        kind: lunitte_syntax::ast::ExprKind::Match { arms, .. },
+                        ..
+                    },
                 ..
             }
-            | Stmt::Return(Some(lunitte_syntax::ast::Expr::Match { arms, .. })) => {
-                arms.iter().find_map(|a| nested(&a.body, start))
-            }
+            | Stmt::Return(Some(lunitte_syntax::ast::Expr {
+                kind: lunitte_syntax::ast::ExprKind::Match { arms, .. },
+                ..
+            })) => arms.iter().find_map(|a| nested(&a.body, start)),
             _ => None,
         }
     }

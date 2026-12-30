@@ -45,10 +45,13 @@ const RAISED: i32 = 1;
 const ROOTS: i32 = 2;
 const TOP: i32 = 3;
 const FIT_ROOTS: i32 = 4;
+/// How many calls the trace of a program has room for: the deepest, and the
+/// `defer`s of a stack that overflowed.
+const TRACE: usize = MAX_FRAMES + 64;
 /// The stack of the thread the program runs on.
 const STACK: i64 = 64 << 20;
 
-const RUNTIME: [(&str, usize, bool); 36] = [
+const RUNTIME: [(&str, usize, bool); 37] = [
     ("lir_data", 2, false),
     ("lir_start", 0, true),
     ("lir_deep", 1, true),
@@ -81,6 +84,7 @@ const RUNTIME: [(&str, usize, bool); 36] = [
     ("lir_wide", 1, true),
     ("lir_ref_set", 3, false),
     ("lir_io_trap", 2, false),
+    ("lir_called", 1, false),
     ("lir_no_thread", 0, false),
     ("lir_finish", 0, true),
     ("lir_test", 0, true),
@@ -152,7 +156,25 @@ pub fn object(program: &Program, data: &[u8]) -> Result<Object, String> {
         .define_data(cells, &zeroed)
         .map_err(|e| e.to_string())?;
 
+    // The site each call that goes deeper was itself made from.
+    let trace = module
+        .declare_data("lun_trace", Linkage::Local, true, false)
+        .map_err(|e| e.to_string())?;
+    let mut zeroed = DataDescription::new();
+    zeroed.define_zeroinit(TRACE * 4);
+    zeroed.set_align(4);
+    module
+        .define_data(trace, &zeroed)
+        .map_err(|e| e.to_string())?;
+
     let mut shared = FunctionBuilderContext::new();
+    let walk = walk(
+        &mut module,
+        &mut shared,
+        call_conv,
+        trace,
+        runtime["lir_called"],
+    )?;
     for (at, f) in program.functions.iter().enumerate() {
         let mut context = module.make_context();
         context.func.signature = functions[at].1.clone();
@@ -173,6 +195,9 @@ pub fn object(program: &Program, data: &[u8]) -> Result<Object, String> {
             vars: Vec::new(),
             cells,
             table: None,
+            trace,
+            walk,
+            frame: None,
             base: None,
             pad: None,
         };
@@ -447,6 +472,11 @@ struct Code<'a, 'b> {
     cells: DataId,
     /// That address, in this function.
     table: Option<Variable>,
+    /// The data of the trace, and the function that hands it to the runtime.
+    trace: DataId,
+    walk: FuncId,
+    /// How deep this call is and the site it was made from, for a trap.
+    frame: Option<(Value, Value)>,
     /// Where the heap is now, in functions that look at it.
     base: Option<Variable>,
     /// Where a trap in the current block goes.
@@ -474,7 +504,11 @@ impl Code<'_, '_> {
             };
             self.set(r as Reg, v);
         }
-        let depth = params[0];
+        let (depth, from) = (params[0], params[1]);
+        // Too deep a call is the trap of its caller.
+        let caller = self.b.ins().iadd_imm(depth, -1);
+        let written = self.int(-1);
+        self.frame = Some((caller, written));
         let deep = self
             .b
             .ins()
@@ -511,6 +545,12 @@ impl Code<'_, '_> {
             self.stop(params[1], DEPTH, None);
             self.b.switch_to_block(good);
         }
+        self.frame = Some((depth, from));
+        let calls = f
+            .blocks
+            .iter()
+            .flat_map(|b| &b.code)
+            .any(|i| matches!(i, Inst::Call { .. } | Inst::Virtual { .. }));
         let looks = f.blocks.iter().flat_map(|b| &b.code).any(|i| {
             matches!(
                 i,
@@ -534,6 +574,15 @@ impl Code<'_, '_> {
             let found = self.b.ins().load(types::I64, MemFlags::trusted(), slot, 0);
             self.b.def_var(table, found);
             self.table = Some(table);
+        }
+        if calls {
+            // A trap deeper down reads where this call was made from.
+            let slot = self.module.declare_data_in_func(self.trace, self.b.func);
+            let trace = self.b.ins().symbol_value(types::I64, slot);
+            let offset = self.b.ins().ishl_imm(depth, 2);
+            let at = self.b.ins().iadd(trace, offset);
+            let from = self.b.ins().ireduce(types::I32, from);
+            self.b.ins().store(MemFlags::trusted(), from, at, 0);
         }
         if looks {
             let base = self.b.declare_var(types::I64);
@@ -572,4 +621,58 @@ impl Code<'_, '_> {
             }
         }
     }
+}
+
+/// `lun_walk(depth, from)`: hands the runtime the sites of the calls above the
+/// function `depth` deep, the innermost first. That function was called at
+/// `from`; a negative `from` says the trace has it already.
+fn walk(
+    module: &mut ObjectModule,
+    shared: &mut FunctionBuilderContext,
+    call_conv: CallConv,
+    trace: DataId,
+    called: FuncId,
+) -> Result<FuncId, String> {
+    let mut context = module.make_context();
+    context.func.signature = signature(call_conv, 2, 0);
+    let id = module
+        .declare_function("lun_walk", Linkage::Local, &context.func.signature)
+        .map_err(|e| e.to_string())?;
+    let mut b = FunctionBuilder::new(&mut context.func, shared);
+    let [entry, write, head, body, done] = std::array::from_fn(|_| b.create_block());
+    b.append_block_params_for_function_params(entry);
+    b.append_block_param(head, types::I64);
+    b.switch_to_block(entry);
+    let (depth, from) = (b.block_params(entry)[0], b.block_params(entry)[1]);
+    let slot = module.declare_data_in_func(trace, b.func);
+    let start = b.ins().symbol_value(types::I64, slot);
+    let given = b.ins().icmp_imm(IntCC::SignedGreaterThanOrEqual, from, 0);
+    b.ins().brif(given, write, &[], head, &[depth.into()]);
+    b.switch_to_block(write);
+    let offset = b.ins().ishl_imm(depth, 2);
+    let at = b.ins().iadd(start, offset);
+    let short = b.ins().ireduce(types::I32, from);
+    b.ins().store(MemFlags::trusted(), short, at, 0);
+    b.ins().jump(head, &[depth.into()]);
+    b.switch_to_block(head);
+    let n = b.block_params(head)[0];
+    let more = b.ins().icmp_imm(IntCC::SignedGreaterThan, n, 0);
+    b.ins().brif(more, body, &[], done, &[]);
+    b.switch_to_block(body);
+    let offset = b.ins().ishl_imm(n, 2);
+    let at = b.ins().iadd(start, offset);
+    let site = b.ins().load(types::I32, MemFlags::trusted(), at, 0);
+    let site = b.ins().sextend(types::I64, site);
+    let called = module.declare_func_in_func(called, b.func);
+    b.ins().call(called, &[site]);
+    let next = b.ins().iadd_imm(n, -1);
+    b.ins().jump(head, &[next.into()]);
+    b.switch_to_block(done);
+    b.ins().return_(&[]);
+    b.seal_all_blocks();
+    b.finalize();
+    module
+        .define_function(id, &mut context)
+        .map_err(|e| e.to_string())?;
+    Ok(id)
 }

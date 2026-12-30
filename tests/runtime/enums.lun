@@ -1,4 +1,3 @@
-
 enum Tree { Leaf, Node(Tree, u64, Tree) }
 enum Kind { Text(str), Data([]u8), Empty }
 impl Kind {

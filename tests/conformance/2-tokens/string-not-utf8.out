@@ -1,3 +1,7 @@
 --- stderr
-string-not-utf8.lun:3:6: lex error: a string must be UTF-8: use `b"…"` for raw bytes
+error[E0001]: a string must be UTF-8: use `b"…"` for raw bytes
+  --> string-not-utf8.lun:3:6
+   |
+ 3 | emit "\xff";
+   |      ^^^^^^
 --- exit 2

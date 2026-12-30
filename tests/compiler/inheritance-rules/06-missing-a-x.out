@@ -1,3 +1,7 @@
 --- stderr
-06-missing-a-x.lun:5:1: type error: in `B`: missing `A::x`
+error[E0332]: in `B`: missing `A::x`
+  --> 06-missing-a-x.lun:5:1
+   |
+ 5 | class B extends A {}
+   | ^^^^^
 --- exit 2

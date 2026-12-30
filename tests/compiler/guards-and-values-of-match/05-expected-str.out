@@ -1,3 +1,7 @@
 --- stderr
-05-expected-str.lun:2:5: type error: in `f`: expected `str`, found `integer`
+error[E0541]: in `f`: expected `str`, found `integer`
+  --> 05-expected-str.lun:3:14
+   |
+ 3 |         1 -> 2,
+   |              ^
 --- exit 2

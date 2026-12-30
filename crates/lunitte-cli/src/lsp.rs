@@ -5,7 +5,7 @@
 
 mod completion;
 mod symbols;
-use crate::{EXIT_ERROR, Source, analyse, link, lowers, module_file, project};
+use crate::{EXIT_ERROR, Problem, Source, analyse, link, lowers, module_file, project, warned};
 use lunitte_syntax::ast::{Block, Stmt};
 use lunitte_syntax::{Item, Keyword, Program, Span, Token, TokenKind};
 use lunitte_typecheck::{Facts, Member, PRELUDE, PROBE, Type};
@@ -331,19 +331,29 @@ fn diagnostics(
     let problems: Vec<_> = match analysed {
         Ok((program, facts)) => {
             let warnings = facts.warnings.iter();
-            let warnings = warnings.map(|w| (2, w.module.clone(), w.span, w.message.clone()));
-            let broken = lowers(program, facts).err().into_iter();
-            let broken = broken.map(|p| (1, p.module, p.span, p.message));
-            broken.chain(warnings).collect()
+            let broken = lowers(program, facts).err().into_iter().map(|p| *p);
+            broken.chain(warnings.map(warned)).collect()
         }
-        Err(problems) => problems
-            .iter()
-            .map(|p| (1, p.module.clone(), p.span, p.message.clone()))
-            .collect(),
+        Err(problems) => problems.clone(),
     };
     problems
         .into_iter()
-        .map(|(severity, module, span, message)| {
+        .map(|problem| {
+            // The protocol's: 1 is an error, 2 a warning.
+            let severity = if problem.severity() == "warning" {
+                2
+            } else {
+                1
+            };
+            let mut message = problem.message.clone();
+            for (label, said) in [("note", &problem.note), ("help", &problem.help)] {
+                if let Some(said) = said {
+                    message = format!("{message}\n{label}: {said}");
+                }
+            }
+            let Problem {
+                module, span, code, ..
+            } = problem;
             // The root file has no module in a diagnostic.
             let found = if module.is_empty() {
                 None
@@ -363,6 +373,7 @@ fn diagnostics(
             let diagnostic = json!({
                 "range": range(text, span),
                 "severity": severity,
+                "code": code,
                 "source": "lunitte",
                 "message": message,
             });

@@ -1,5 +1,6 @@
 //! Static semantic and type checker for Lunitte.
 
+mod advice;
 mod body;
 pub mod checker;
 mod exhaustive;

@@ -1,3 +1,7 @@
 --- stderr
-03-has-no-meta.lun:15:13: type error: in `g`: what a cursor reads has no `meta`: it cannot be held with what `inspect` gives
+error[E0540]: in `g`: what a cursor reads has no `meta`: it cannot be held with what `inspect` gives
+   --> 03-has-no-meta.lun:15:17
+    |
+ 15 |             x = b;
+    |                 ^
 --- exit 2

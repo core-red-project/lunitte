@@ -1,10 +1,13 @@
 //! `lunitte fmt`: indentation and spacing over the tokens. Line breaks, comments,
-//! literals and column alignment stay as written.
+//! literals and column alignment stay as written; a line of code too long to
+//! read is broken at its brackets.
 
 use crate::lexer::{LexError, lex};
 use crate::token::{Keyword, Span, TokenKind};
 
 const INDENT: &str = "    ";
+/// The columns a line of code may fill.
+const WIDTH: usize = 100;
 
 /// A token or a comment, with the blank space that was before it.
 struct Piece<'a> {
@@ -55,7 +58,12 @@ pub fn format(source: &str) -> Result<String, LexError> {
         }
         last = end;
     }
-    let out = print(&pieces);
+    let out = loop {
+        let (out, ends) = print(&pieces);
+        if !split(&mut pieces, &ends) {
+            break out;
+        }
+    };
     // The guard that keeps a bug here from rewriting anyone's program.
     if !lex(&out)?
         .iter()
@@ -63,6 +71,7 @@ pub fn format(source: &str) -> Result<String, LexError> {
         .eq(tokens.iter().map(|t| &t.kind))
     {
         return Err(LexError {
+            code: "E0014",
             message: "formatting would change the program".to_owned(),
             span: Span { start: 0, end: 0 },
         });
@@ -76,8 +85,93 @@ fn measure(blank: &str) -> (usize, usize) {
     (spaces, newlines)
 }
 
-fn print(pieces: &[Piece]) -> String {
+/// Breaks each line of code that ends past [`WIDTH`], given the column each
+/// piece ends at. Says whether it broke any: the pieces may still be too long.
+fn split(pieces: &mut [Piece], ends: &[usize]) -> bool {
+    let mut breaks = Vec::new();
+    let mut from = 0;
+    for to in 1..=pieces.len() {
+        if to < pieces.len() && pieces[to].newlines == 0 {
+            continue;
+        }
+        let line = from..to;
+        from = to;
+        let long = line
+            .clone()
+            .any(|i| pieces[i].kind.is_some() && ends[i] > WIDTH);
+        if long {
+            breaks.extend(breaks_of(pieces, line, ends));
+        }
+    }
+    for at in &breaks {
+        pieces[*at].newlines = 1;
+    }
+    !breaks.is_empty()
+}
+
+/// Where to break the line made of `line`: inside its widest brackets that hold
+/// a list or a block, or else after each `;` and before `with`, `&&` and `||`.
+fn breaks_of(pieces: &[Piece], line: std::ops::Range<usize>, ends: &[usize]) -> Vec<usize> {
+    use TokenKind as T;
+    // Each bracket still open, with the separators directly inside it.
+    let mut open: Vec<(usize, Vec<usize>)> = Vec::new();
+    let mut best: Option<(usize, Vec<usize>)> = None;
+    for at in line.clone() {
+        match pieces[at].kind {
+            Some(T::LParen | T::LBracket | T::LBrace) => open.push((at, Vec::new())),
+            Some(T::RParen | T::RBracket | T::RBrace) => {
+                let Some((start, separators)) = open.pop() else {
+                    continue;
+                };
+                let block = matches!(pieces[start].kind, Some(T::LBrace));
+                if at == start + 1 || separators.is_empty() && !block {
+                    continue;
+                }
+                let width = ends[at] - ends[start];
+                if best.as_ref().is_none_or(|(widest, _)| width > *widest) {
+                    let after = separators.iter().map(|s| s + 1);
+                    let mut all: Vec<usize> = std::iter::once(start + 1)
+                        .chain(after.filter(|i| *i != at))
+                        .chain([at])
+                        .collect();
+                    // A comment after a separator stays on its line.
+                    for i in &mut all {
+                        while *i < at && pieces[*i].kind.is_none() {
+                            *i += 1;
+                        }
+                    }
+                    best = Some((width, all));
+                }
+            }
+            Some(T::Comma | T::Semi) => {
+                if let Some((_, separators)) = open.last_mut() {
+                    separators.push(at);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut found = best.map_or_else(
+        || {
+            line.clone()
+                .filter(|i| {
+                    matches!(
+                        pieces[*i].kind,
+                        Some(T::AndAnd | T::OrOr | T::Keyword(Keyword::With))
+                    ) || *i > 0 && matches!(pieces[*i - 1].kind, Some(T::Semi))
+                })
+                .collect()
+        },
+        |(_, all)| all,
+    );
+    found.retain(|i| *i > line.start && pieces[*i].newlines == 0);
+    found
+}
+
+/// The text of the pieces, and the column each one ends at.
+fn print(pieces: &[Piece]) -> (String, Vec<usize>) {
     let mut out = String::new();
+    let mut ends = Vec::with_capacity(pieces.len());
     // The open brackets: the line each opened on, and whether it follows `::`.
     let mut open: Vec<(usize, bool)> = Vec::new();
     let mut line = 0;
@@ -123,6 +217,8 @@ fn print(pieces: &[Piece]) -> String {
             out.extend(std::iter::repeat_n(' ', n));
         }
         out.push_str(piece.text);
+        let start = out.rfind('\n').map_or(0, |i| i + 1);
+        ends.push(out[start..].chars().count());
         if let Some(TokenKind::LBrace | TokenKind::LBracket | TokenKind::LParen) = piece.kind {
             open.push((line, code == Some(&TokenKind::ColonColon)));
         }
@@ -136,7 +232,7 @@ fn print(pieces: &[Piece]) -> String {
     if !out.is_empty() {
         out.push('\n');
     }
-    out
+    (out, ends)
 }
 
 fn ends_value(kind: &TokenKind) -> bool {
@@ -283,6 +379,20 @@ w: a,
 }
 ",
             "fn f() -> void ! E {\n    match x {\n        Ok(a) -> g(S {\n            w: a,\n        }),\n    }\n}\n",
+        );
+    }
+
+    #[test]
+    fn a_long_line_is_broken_at_its_brackets() {
+        let long = "a".repeat(25);
+        check(
+            &format!("fn f() {{ let x = g({long}, {long}, h({long})); emit x; }}\n"),
+            &format!("fn f() {{\n    let x = g({long}, {long}, h({long}));\n    emit x;\n}}\n"),
+        );
+        let long = "a".repeat(30);
+        check(
+            &format!("    let x = g({long}, {long}, {long}); // why\n"),
+            &format!("let x = g(\n    {long},\n    {long},\n    {long}\n); // why\n"),
         );
     }
 

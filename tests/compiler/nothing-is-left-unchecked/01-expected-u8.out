@@ -1,3 +1,7 @@
 --- stderr
-01-expected-u8.lun:10:5: type error: in `f`: expected `u8`, found `bool`
+error[E0541]: in `f`: expected `u8`, found `bool`
+   --> 01-expected-u8.lun:10:12
+    |
+ 10 |     return b.value;
+    |            ^^^^^^^
 --- exit 2

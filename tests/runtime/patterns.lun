@@ -21,6 +21,9 @@ fn wide(n: u128) -> bool { match n { 5..=18446744073709551615 -> return true, _ 
 fn main() {
     for n in [-5, 0, 3, 4, 7, 10, 99, 100] { emit kind(n as i16); }
     emit full(127); emit full(128);
-    emit pair(Some(1), E::B); emit pair(Some(9), E::A); emit pair(None, E::C); emit pair(None, E::A);
+    emit pair(
+        Some(1),
+        E::B
+    ); emit pair(Some(9), E::A); emit pair(None, E::C); emit pair(None, E::A);
     emit wide(4); emit wide(5);
 }

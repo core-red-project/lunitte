@@ -1,3 +1,7 @@
 --- stderr
-08-not-visible.lun:6:5: type error: in `f`: `A.secret` is not visible here
+error[E0553]: in `f`: `A.secret` is not visible here
+  --> 08-not-visible.lun:6:12
+   |
+ 6 |     return a.secret;
+   |            ^^^^^^^^
 --- exit 2

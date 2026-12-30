@@ -1,3 +1,7 @@
 --- stderr
-05-str.lun:3:9: type error: in `g`: expected `str`, found `i64`
+error[E0541]: in `g`: expected `str`, found `i64`
+  --> 05-str.lun:3:22
+   |
+ 3 |         let s: str = i;
+   |                      ^
 --- exit 2

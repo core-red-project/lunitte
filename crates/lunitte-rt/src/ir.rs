@@ -10,6 +10,7 @@ use lunitte_ir::files::{Files, Outcome};
 use lunitte_ir::heap::Heap;
 use lunitte_ir::ir::{CmpOp, Native, Scan};
 use lunitte_ir::limits::{Limits, MEMORY_EXCEEDED, MEMORY_VARIABLE, TIME_EXCEEDED, TIME_VARIABLE};
+use lunitte_ir::vm::traceback;
 use lunitte_ir::wide::WideOp;
 use lunitte_syntax::Item;
 use std::cell::RefCell;
@@ -68,6 +69,8 @@ struct State {
     /// The words of the last one, or why it stopped.
     results: Vec<u64>,
     stopped: String,
+    /// The sites of the calls above a trap, the innermost first.
+    calls: Vec<usize>,
 }
 
 thread_local! {
@@ -114,6 +117,17 @@ fn exceeded(message: &str) -> ! {
     stop(&format!("error: {message}"), 2)
 }
 
+/// The lines of the calls compiled code said a trap happened under.
+fn calls() -> String {
+    with(|s| {
+        let calls: Vec<&str> = std::mem::take(&mut s.calls)
+            .into_iter()
+            .filter_map(|site| s.data.callers.get(site).map(String::as_str))
+            .collect();
+        traceback(&calls)
+    })
+}
+
 fn describe(site: i64, trap: i64, index: i64) -> String {
     let place = with(|s| s.data.places.get(at(site)).cloned().unwrap_or_default());
     let message = if trap == OUT_OF_BOUNDS {
@@ -125,7 +139,8 @@ fn describe(site: i64, trap: i64, index: i64) -> String {
         TRAPS[at(trap).min(TRAPS.len() - 1)].to_owned()
     };
     let codec = with(|s| s.files.blame());
-    format!("{place} runtime error: {codec}{message}")
+    let calls = calls();
+    format!("{place} runtime error: {codec}{message}{calls}")
 }
 
 export! {
@@ -208,6 +223,7 @@ export! {
             pending: None,
             results: Vec::new(),
             stopped: String::new(),
+            calls: Vec::new(),
         };
         state.moved();
         let cells = state.cells.as_mut_ptr().addr() as i64;
@@ -427,10 +443,19 @@ export! {
         with(|s| s.results.get(at(n)).copied().unwrap_or_default().cast_signed())
     }
 
+    fn lir_called(site: i64) {
+        with(|s| s.calls.push(at(site)));
+    }
+
     fn lir_io_trap(site: i64, unwinds: i64) {
+        let calls = calls();
         let message = with(|s| {
             let place = s.data.places.get(at(site)).cloned().unwrap_or_default();
-            format!("{place} runtime error: {}{}", s.files.blame(), s.stopped)
+            format!(
+                "{place} runtime error: {}{}{calls}",
+                s.files.blame(),
+                s.stopped
+            )
         });
         if unwinds == 0 {
             stop(&message, 2);

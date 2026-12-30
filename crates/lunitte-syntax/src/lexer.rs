@@ -6,6 +6,7 @@ use std::fmt;
 /// Error returned when lexing invalid input.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LexError {
+    pub code: &'static str,
     pub message: String,
     pub span: Span,
 }
@@ -205,6 +206,7 @@ impl<'a> Lexer<'a> {
         }
         let digits: String = String::from_utf8_lossy(&self.src[from..self.pos]).replace('_', "");
         u64::from_str_radix(&digits, radix).map_err(|_| LexError {
+            code: "E0005",
             message: format!(
                 "invalid integer literal `{}`",
                 String::from_utf8_lossy(&self.src[start..self.pos])
@@ -224,7 +226,11 @@ impl<'a> Lexer<'a> {
                 // Escapes above 0x7F may not add up to UTF-8.
                 b'"' => {
                     return String::from_utf8(out).map_err(|_| {
-                        self.error(start, "a string must be UTF-8: use `b\"…\"` for raw bytes")
+                        self.error(
+                            "E0001",
+                            start,
+                            "a string must be UTF-8: use `b\"…\"` for raw bytes",
+                        )
                     });
                 }
                 b'\\' if self.peek() == Some(b'u') => {
@@ -235,7 +241,7 @@ impl<'a> Lexer<'a> {
                 _ => out.push(b),
             }
         }
-        Err(self.error(start, "unterminated string literal"))
+        Err(self.error("E0002", start, "unterminated string literal"))
     }
 
     /// `\u{1F600}`, from the `u`.
@@ -243,7 +249,7 @@ impl<'a> Lexer<'a> {
         let wrong = "expected `\\u{…}` with the hex number of a character";
         self.pos += 1;
         if self.peek() != Some(b'{') {
-            return Err(self.error(start, wrong));
+            return Err(self.error("E0003", start, wrong));
         }
         self.pos += 1;
         let from = self.pos;
@@ -255,13 +261,14 @@ impl<'a> Lexer<'a> {
             .and_then(|hex| u32::from_str_radix(hex, 16).ok())
             .and_then(char::from_u32)
             .filter(|_| self.peek() == Some(b'}'))
-            .ok_or_else(|| self.error(start, wrong))?;
+            .ok_or_else(|| self.error("E0004", start, wrong))?;
         self.pos += 1;
         Ok(code)
     }
 
-    fn error(&self, start: usize, message: &str) -> LexError {
+    fn error(&self, code: &'static str, start: usize, message: &str) -> LexError {
         LexError {
+            code,
             message: message.to_owned(),
             span: Span {
                 start,
@@ -281,6 +288,7 @@ impl<'a> Lexer<'a> {
             }
         }
         Err(LexError {
+            code: "E0007",
             message: "unterminated byte string literal".to_owned(),
             span: Span {
                 start,
@@ -292,6 +300,7 @@ impl<'a> Lexer<'a> {
     fn lex_escape(&mut self, start: usize) -> Result<u8, LexError> {
         let Some(esc) = self.peek() else {
             return Err(LexError {
+                code: "E0008",
                 message: "unterminated escape sequence".to_owned(),
                 span: Span {
                     start,
@@ -310,6 +319,7 @@ impl<'a> Lexer<'a> {
             b'x' => {
                 let (Some(h1), Some(h2)) = (self.peek(), self.peek_at(1)) else {
                     return Err(LexError {
+                        code: "E0009",
                         message: "incomplete hex escape".to_owned(),
                         span: Span {
                             start,
@@ -320,6 +330,7 @@ impl<'a> Lexer<'a> {
                 self.pos += 2;
                 let hex = [h1, h2];
                 let s = std::str::from_utf8(&hex).map_err(|_| LexError {
+                    code: "E0010",
                     message: "invalid hex escape".to_owned(),
                     span: Span {
                         start,
@@ -327,6 +338,7 @@ impl<'a> Lexer<'a> {
                     },
                 })?;
                 u8::from_str_radix(s, 16).map_err(|_| LexError {
+                    code: "E0010",
                     message: "invalid hex escape".to_owned(),
                     span: Span {
                         start,
@@ -335,6 +347,7 @@ impl<'a> Lexer<'a> {
                 })
             }
             _ => Err(LexError {
+                code: "E0011",
                 message: format!("unknown escape `\\{}`", esc as char),
                 span: Span {
                     start,
@@ -346,6 +359,7 @@ impl<'a> Lexer<'a> {
 
     fn lex_symbol(&mut self, start: usize) -> Result<TokenKind, LexError> {
         let b = self.peek().ok_or_else(|| LexError {
+            code: "E0012",
             message: "unexpected EOF".to_owned(),
             span: Span {
                 start,
@@ -395,6 +409,7 @@ impl<'a> Lexer<'a> {
                 let found = String::from_utf8_lossy(&self.src[start..]).chars().next();
                 let found = found.unwrap_or('?');
                 return Err(LexError {
+                    code: "E0013",
                     message: format!("unexpected character `{found}`; names are ASCII"),
                     span: Span {
                         start,

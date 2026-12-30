@@ -1,6 +1,6 @@
 //! Reflection and `inspect`.
 
-use super::{Annotation, BTreeSet, Body, Expr, InspectClause, Rc, Reflect, Type};
+use super::{Annotation, BTreeSet, Body, Expr, ExprKind, InspectClause, Rc, Reflect, Type};
 
 /// The names a `format` puts in `meta`.
 pub(super) fn meta_keys(record: &Type) -> Vec<String> {
@@ -52,15 +52,18 @@ impl Body<'_> {
                 _ => false,
             };
             if !known {
-                self.report(format!(
-                    "`inspect` has no clause like `{name}` here: use `path`, `identity`, \
+                self.report(
+                    "E0801",
+                    format!(
+                        "`inspect` has no clause like `{name}` here: use `path`, `identity`, \
                      `structure using F`, `meta using F` or `meta {{ size }}`"
-                ));
+                    ),
+                );
                 continue;
             }
             if name != "meta" {
                 if !layers.insert(name) {
-                    self.report(format!("`{name}` is asked for twice"));
+                    self.report("E0802", format!("`{name}` is asked for twice"));
                 }
                 continue;
             }
@@ -70,7 +73,7 @@ impl Body<'_> {
                 .unwrap_or_default();
             for key in clause.nested.iter().cloned().chain(given) {
                 if !keys.insert(key.clone()) {
-                    self.report(format!("two keys of `meta` are named `{key}`"));
+                    self.report("E0803", format!("two keys of `meta` are named `{key}`"));
                 }
             }
         }
@@ -85,26 +88,41 @@ impl Body<'_> {
             Type::Slice(Box::new(Type::Tuple(vec![Type::Str, value.clone()])))
         };
         let (subject, member) = match args {
-            [subject @ Expr::Ident(name)] => (Some((subject, name)), None),
-            [subject @ Expr::Ident(name), Expr::Str(member)] if on => {
-                (Some((subject, name)), Some(member))
-            }
+            [
+                subject @ Expr {
+                    kind: ExprKind::Ident(name),
+                    ..
+                },
+            ] => (Some((subject, name)), None),
+            [
+                subject @ Expr {
+                    kind: ExprKind::Ident(name),
+                    ..
+                },
+                Expr {
+                    kind: ExprKind::Str(member),
+                    ..
+                },
+            ] if on => (Some((subject, name)), Some(member)),
             _ => (None, None),
         };
         let Some((subject, name)) = subject else {
-            self.report(format!(
-                "`{annotation}::{}` takes a declaration{}",
-                if on { "on" } else { "members" },
-                if on {
-                    " and, optionally, a member's name in quotes"
-                } else {
-                    ""
-                }
-            ));
+            self.report(
+                "E0804",
+                format!(
+                    "`{annotation}::{}` takes a declaration{}",
+                    if on { "on" } else { "members" },
+                    if on {
+                        " and, optionally, a member's name in quotes"
+                    } else {
+                        ""
+                    }
+                ),
+            );
             return result;
         };
         if !self.checker.reflected.contains_key(name) {
-            self.report(format!("`{name}` is not a declaration"));
+            self.report("E0805", format!("`{name}` is not a declaration"));
             return result;
         }
         // Inherited members come first; a redeclared one replaces them.
@@ -149,7 +167,7 @@ impl Body<'_> {
             )
         } else if let Some(member) = member {
             let Some((_, list)) = members.iter().find(|m| &m.0 == member) else {
-                self.report(format!("`{name}` has no member `{member}`"));
+                self.report("E0806", format!("`{name}` has no member `{member}`"));
                 return result;
             };
             Reflect::On(arguments(list))
@@ -164,13 +182,13 @@ impl Body<'_> {
     pub(super) fn reflect_of(&mut self, annotation: &str, args: &[Expr]) -> Type {
         let result = Type::Optional(Box::new(Type::named(annotation)));
         let [subject] = args else {
-            self.report(format!("`{annotation}::of` takes a value"));
+            self.report("E0807", format!("`{annotation}::of` takes a value"));
             return result;
         };
         let ty = self.expr(subject, None).peeled().clone();
         let declared = matches!(&ty, Type::Named(n, _) if self.checker.table.defs.contains_key(n));
         if !declared && ty != Type::Unknown {
-            self.report(format!(
+            self.report("E0808", format!(
                 "`{annotation}::of` takes a `struct`, `enum`, `class` or interface value, not `{ty}`"
             ));
         }
