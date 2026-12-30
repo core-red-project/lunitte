@@ -13,12 +13,15 @@
 )]
 
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
-use cranelift_codegen::ir::{AbiParam, FuncRef, InstBuilder, MemFlags, Signature, Value, types};
+use cranelift_codegen::ir::{
+    AbiParam, FuncRef, InstBuilder, MemFlags, Signature, StackSlotData, StackSlotKind, Value, types,
+};
 use cranelift_codegen::isa::CallConv;
 use cranelift_codegen::settings::{self, Configurable};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Switch, Variable};
-use cranelift_module::{FuncId, Linkage, Module as _};
+use cranelift_module::{DataDescription, DataId, FuncId, Linkage, Module as _};
 use cranelift_object::{ObjectBuilder, ObjectModule};
+use lunitte_ir::heap::COUNT_SHIFT;
 use lunitte_ir::ir::{
     BinOp, CmpOp, Convert, FloatOp, Function, Inst, IntTy, Native, Program, Reg, Term,
 };
@@ -30,14 +33,22 @@ pub struct Object {
 }
 
 /// What the object imports: name, parameters, whether it returns. All `i64`.
-const RUNTIME: [(&str, usize, bool); 37] = [
+/// The cells of the runtime, numbered as `lunitte-rt` does.
+const BASE: i32 = 0;
+const RAISED: i32 = 1;
+const ROOTS: i32 = 2;
+const TOP: i32 = 3;
+const FIT_ROOTS: i32 = 4;
+/// The stack of the thread the program runs on.
+const STACK: i64 = 64 << 20;
+
+const RUNTIME: [(&str, usize, bool); 34] = [
     ("lir_data", 2, false),
-    ("lir_start", 0, false),
+    ("lir_start", 0, true),
     ("lir_deep", 1, true),
-    ("lir_base", 0, true),
     ("lir_need", 1, true),
-    ("lir_root", 1, false),
-    ("lir_unroot", 0, true),
+    ("lir_more_roots", 1, false),
+    ("lir_try_new", 2, true),
     ("lir_collect", 1, false),
     ("lir_new", 1, true),
     ("lir_new_list", 1, true),
@@ -51,9 +62,6 @@ const RUNTIME: [(&str, usize, bool); 37] = [
     ("lir_emit", 1, false),
     ("lir_trap", 3, false),
     ("lir_raise", 3, false),
-    ("lir_raised", 0, true),
-    ("lir_caught", 0, false),
-    ("lir_unwind", 0, false),
     ("lir_trapped", 0, true),
     ("lir_fail", 2, false),
     ("lir_frem", 2, true),
@@ -65,6 +73,7 @@ const RUNTIME: [(&str, usize, bool); 37] = [
     ("lir_wide", 1, true),
     ("lir_ref_set", 3, false),
     ("lir_io_trap", 2, false),
+    ("lir_no_thread", 0, false),
     ("lir_finish", 0, true),
     ("lir_test", 0, true),
     ("abort", 0, false),
@@ -79,8 +88,7 @@ const ASSERT: i64 = 4;
 const DEPTH: i64 = 5;
 const UNREACHABLE: i64 = 6;
 const BOUNDS: i64 = 7;
-const NESTED: i64 = 8;
-const MISSING: i64 = 9;
+const MISSING: i64 = 8;
 
 fn signature(call_conv: CallConv, params: usize, returns: usize) -> Signature {
     let mut s = Signature::new(call_conv);
@@ -125,6 +133,17 @@ pub fn object(program: &Program, data: &[u8]) -> Result<Object, String> {
         functions.push((id, s));
     }
 
+    // Where the address of the cells is left for every function.
+    let cells = module
+        .declare_data("lun_cells", Linkage::Local, true, false)
+        .map_err(|e| e.to_string())?;
+    let mut zeroed = DataDescription::new();
+    zeroed.define_zeroinit(8);
+    zeroed.set_align(8);
+    module
+        .define_data(cells, &zeroed)
+        .map_err(|e| e.to_string())?;
+
     let mut shared = FunctionBuilderContext::new();
     for (at, f) in program.functions.iter().enumerate() {
         let mut context = module.make_context();
@@ -144,6 +163,8 @@ pub fn object(program: &Program, data: &[u8]) -> Result<Object, String> {
             functions: &functions,
             refs: HashMap::new(),
             vars: Vec::new(),
+            cells,
+            table: None,
             base: None,
             pad: None,
         };
@@ -155,11 +176,12 @@ pub fn object(program: &Program, data: &[u8]) -> Result<Object, String> {
             .map_err(|e| format!("{e:?}"))?;
     }
 
+    // What the program does, as the thread that runs it.
     let mut s = Signature::new(call_conv);
-    s.params = vec![AbiParam::new(types::I32), AbiParam::new(types::I64)];
-    s.returns = vec![AbiParam::new(types::I32)];
-    let main = module
-        .declare_function("main", Linkage::Export, &s)
+    s.params = vec![AbiParam::new(types::I64)];
+    s.returns = vec![AbiParam::new(types::I64)];
+    let body = module
+        .declare_function("lun_start", Linkage::Local, &s)
         .map_err(|e| e.to_string())?;
     let mut context = module.make_context();
     context.func.signature = s;
@@ -179,7 +201,11 @@ pub fn object(program: &Program, data: &[u8]) -> Result<Object, String> {
         b.ins().call(add, &[word, len]);
     }
     let start = local(&mut module, &mut b, "lir_start");
-    b.ins().call(start, &[]);
+    let call = b.ins().call(start, &[]);
+    let table = b.inst_results(call)[0];
+    let slot = module.declare_data_in_func(cells, b.func);
+    let slot = b.ins().symbol_value(types::I64, slot);
+    b.ins().store(MemFlags::trusted(), table, slot, 0);
     let zero = b.ins().iconst(types::I64, 0);
     if program.tests.is_empty() {
         let user = module.declare_func_in_func(functions[program.main as usize].0, b.func);
@@ -207,18 +233,100 @@ pub fn object(program: &Program, data: &[u8]) -> Result<Object, String> {
     let finish = local(&mut module, &mut b, "lir_finish");
     let call = b.ins().call(finish, &[]);
     let status = b.inst_results(call)[0];
-    let status = b.ins().ireduce(types::I32, status);
     b.ins().return_(&[status]);
     b.seal_all_blocks();
     b.finalize();
     module
-        .define_function(main, &mut context)
+        .define_function(body, &mut context)
         .map_err(|e| e.to_string())?;
+
+    main_thread(
+        &mut module,
+        &mut shared,
+        call_conv,
+        body,
+        runtime["lir_no_thread"],
+    )?;
 
     let mut product = module.finish();
     stamp(&mut product);
     let bytes = product.emit().map_err(|e| e.to_string())?;
     Ok(Object { bytes })
+}
+
+/// `main`: runs `body` on a thread with a stack of a known size, so that deep
+/// recursion stops the same way on every system.
+fn main_thread(
+    module: &mut ObjectModule,
+    shared: &mut FunctionBuilderContext,
+    call_conv: CallConv,
+    body: FuncId,
+    refused: FuncId,
+) -> Result<(), String> {
+    let int = |params: usize| {
+        let mut s = signature(call_conv, params, 0);
+        s.returns = vec![AbiParam::new(types::I32)];
+        s
+    };
+    let mut import = |name: &str, params: usize| {
+        module
+            .declare_function(name, Linkage::Import, &int(params))
+            .map_err(|e| e.to_string())
+    };
+    let init = import("pthread_attr_init", 1)?;
+    let size = import("pthread_attr_setstacksize", 2)?;
+    let create = import("pthread_create", 4)?;
+    let join = import("pthread_join", 2)?;
+
+    let mut s = Signature::new(call_conv);
+    s.params = vec![AbiParam::new(types::I32), AbiParam::new(types::I64)];
+    s.returns = vec![AbiParam::new(types::I32)];
+    let main = module
+        .declare_function("main", Linkage::Export, &s)
+        .map_err(|e| e.to_string())?;
+    let mut context = module.make_context();
+    context.func.signature = s;
+    let mut b = FunctionBuilder::new(&mut context.func, shared);
+    let start = b.create_block();
+    b.append_block_params_for_function_params(start);
+    b.switch_to_block(start);
+    let slot = |b: &mut FunctionBuilder<'_>, bytes| {
+        let slot =
+            b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, bytes, 4));
+        b.ins().stack_addr(types::I64, slot, 0)
+    };
+    // No system's `pthread_attr_t` is larger.
+    let attr = slot(&mut b, 128);
+    let thread = slot(&mut b, 8);
+    let ended = slot(&mut b, 8);
+    let call = |module: &mut ObjectModule, b: &mut FunctionBuilder<'_>, id, args: &[Value]| {
+        let local = module.declare_func_in_func(id, b.func);
+        let inst = b.ins().call(local, args);
+        b.inst_results(inst).first().copied()
+    };
+    let stack = b.ins().iconst(types::I64, STACK);
+    let zero = b.ins().iconst(types::I64, 0);
+    call(module, &mut b, init, &[attr]);
+    call(module, &mut b, size, &[attr, stack]);
+    let code = module.declare_func_in_func(body, b.func);
+    let code = b.ins().func_addr(types::I64, code);
+    let failed = call(module, &mut b, create, &[thread, attr, code, zero]);
+    let (stop, run) = (b.create_block(), b.create_block());
+    let failed = failed.ok_or("`pthread_create` returns nothing")?;
+    b.ins().brif(failed, stop, &[], run, &[]);
+    b.switch_to_block(stop);
+    call(module, &mut b, refused, &[]);
+    b.ins().jump(run, &[]);
+    b.switch_to_block(run);
+    let thread = b.ins().load(types::I64, MemFlags::trusted(), thread, 0);
+    call(module, &mut b, join, &[thread, ended]);
+    let status = b.ins().load(types::I32, MemFlags::trusted(), ended, 0);
+    b.ins().return_(&[status]);
+    b.seal_all_blocks();
+    b.finalize();
+    module
+        .define_function(main, &mut context)
+        .map_err(|e| e.to_string())
 }
 
 /// Says which system the object is for, where the linker asks.
@@ -294,6 +402,10 @@ struct Code<'a, 'b> {
     functions: &'a [(FuncId, Signature)],
     refs: HashMap<FuncId, FuncRef>,
     vars: Vec<Variable>,
+    /// The data holding the address of the cells.
+    cells: DataId,
+    /// That address, in this function.
+    table: Option<Variable>,
     /// Where the heap is now, in functions that look at it.
     base: Option<Variable>,
     /// Where a trap in the current block goes.
@@ -322,6 +434,20 @@ impl Code<'_, '_> {
             Some(v) => *v,
             None => self.int(0),
         }
+    }
+
+    fn cell(&mut self, at: i32) -> Value {
+        let table = self.b.use_var(self.table.unwrap_or(self.vars[0]));
+        self.b
+            .ins()
+            .load(types::I64, MemFlags::trusted(), table, at * 8)
+    }
+
+    fn set_cell(&mut self, at: i32, value: Value) {
+        let table = self.b.use_var(self.table.unwrap_or(self.vars[0]));
+        self.b
+            .ins()
+            .store(MemFlags::trusted(), value, table, at * 8);
     }
 
     fn get(&mut self, r: Reg) -> Value {
@@ -371,7 +497,8 @@ impl Code<'_, '_> {
     /// Goes to the pending `defer`s, or leaves the function.
     fn escape(&mut self) {
         if let Some(pad) = self.pad {
-            self.rt("lir_caught", &[]);
+            let zero = self.int(0);
+            self.set_cell(RAISED, zero);
             self.b.ins().jump(pad, &[]);
         } else {
             self.leave();
@@ -390,9 +517,7 @@ impl Code<'_, '_> {
         if !self.program.unwinds {
             return;
         }
-        // shortcut: a call per call in programs with `defer`; read the flag
-        // from memory if that shows in a profile.
-        let raised = self.rt("lir_raised", &[]);
+        let raised = self.cell(RAISED);
         let (bad, good) = (self.b.create_block(), self.b.create_block());
         self.b.ins().brif(raised, bad, &[], good, &[]);
         self.b.set_cold_block(bad);
@@ -404,7 +529,7 @@ impl Code<'_, '_> {
     /// The heap may have moved.
     fn moved(&mut self) {
         if let Some(base) = self.base {
-            let now = self.rt("lir_base", &[]);
+            let now = self.cell(BASE);
             self.b.def_var(base, now);
         }
     }
@@ -423,23 +548,66 @@ impl Code<'_, '_> {
             .load(types::I64, MemFlags::trusted(), at, offset)
     }
 
+    /// The number of the layout of the object, from its header.
+    fn layout(&mut self, object: Value) -> Value {
+        let header = self.load(object, 0);
+        let low = self.b.ins().ireduce(types::I32, header);
+        self.b.ins().band_imm(low, (1 << COUNT_SHIFT) - 1)
+    }
+
     fn store(&mut self, object: Value, word: u32, value: Value) {
         let (at, offset) = self.address(object, word);
         self.b.ins().store(MemFlags::trusted(), value, at, offset);
     }
 
+    /// Puts `roots` where the collector finds them, and may change them.
     fn save(&mut self, roots: &BTreeSet<Reg>) {
-        for r in roots {
-            let v = self.get(*r);
-            self.rt("lir_root", &[v]);
+        if roots.is_empty() {
+            return;
         }
+        let count = roots.len() as i64;
+        let top = self.cell(TOP);
+        let above = self.b.ins().iadd_imm(top, count);
+        let fit = self.cell(FIT_ROOTS);
+        let full = self.b.ins().icmp(IntCC::UnsignedGreaterThan, above, fit);
+        let (grow, store) = (self.b.create_block(), self.b.create_block());
+        self.b.set_cold_block(grow);
+        self.b.ins().brif(full, grow, &[], store, &[]);
+        self.b.switch_to_block(grow);
+        let more = self.int(count);
+        self.rt("lir_more_roots", &[more]);
+        self.b.ins().jump(store, &[]);
+        self.b.switch_to_block(store);
+        let at = self.root(top);
+        for (n, r) in roots.iter().enumerate() {
+            let v = self.get(*r);
+            self.b.ins().store(MemFlags::trusted(), v, at, n as i32 * 8);
+        }
+        self.set_cell(TOP, above);
+    }
+
+    /// The address of root number `n`.
+    fn root(&mut self, n: Value) -> Value {
+        let roots = self.cell(ROOTS);
+        let offset = self.b.ins().ishl_imm(n, 3);
+        self.b.ins().iadd(roots, offset)
     }
 
     fn restore(&mut self, roots: &BTreeSet<Reg>) {
-        for r in roots.iter().rev() {
-            let v = self.rt("lir_unroot", &[]);
+        if roots.is_empty() {
+            return;
+        }
+        let top = self.cell(TOP);
+        let below = self.b.ins().iadd_imm(top, -(roots.len() as i64));
+        let at = self.root(below);
+        for (n, r) in roots.iter().enumerate() {
+            let v = self
+                .b
+                .ins()
+                .load(types::I64, MemFlags::trusted(), at, n as i32 * 8);
             self.set(*r, v);
         }
+        self.set_cell(TOP, below);
     }
 
     /// Collects if `need` words do not fit, keeping what `roots` hold.
@@ -504,6 +672,14 @@ impl Code<'_, '_> {
     fn binary(&mut self, op: BinOp, t: IntTy, x: Value, y: Value, site: u32) -> Value {
         match op {
             BinOp::Add | BinOp::Sub | BinOp::Mul => {
+                // An unsigned sum wrapped if it came out below a term, and
+                // the machine compares and branches in one go.
+                if op == BinOp::Add && !t.signed && t.bits == 64 {
+                    let r = self.b.ins().iadd(x, y);
+                    let wrapped = self.b.ins().icmp(IntCC::UnsignedLessThan, r, x);
+                    self.check(wrapped, site, OVERFLOW, None);
+                    return r;
+                }
                 let ins = self.b.ins();
                 let (r, overflow) = match (op, t.signed) {
                     (BinOp::Add, true) => ins.sadd_overflow(x, y),
@@ -760,11 +936,21 @@ impl Code<'_, '_> {
                     | Inst::Len(..)
                     | Inst::Get { .. }
                     | Inst::Each { .. }
+                    | Inst::Open(..)
                     | Inst::Set { .. }
                     | Inst::Push(..)
                     | Inst::Virtual { .. }
             )
         });
+        // A function of plain numbers never looks at the runtime's cells.
+        if looks || self.program.unwinds || f.refs.contains(&true) {
+            let table = self.b.declare_var(types::I64);
+            let slot = self.module.declare_data_in_func(self.cells, self.b.func);
+            let slot = self.b.ins().symbol_value(types::I64, slot);
+            let found = self.b.ins().load(types::I64, MemFlags::trusted(), slot, 0);
+            self.b.def_var(table, found);
+            self.table = Some(table);
+        }
         if looks {
             let base = self.b.declare_var(types::I64);
             self.base = Some(base);
@@ -821,7 +1007,8 @@ impl Code<'_, '_> {
                 }
                 Term::Unreachable(site) => self.fail(*site, UNREACHABLE, None),
                 Term::Unwind => {
-                    self.rt("lir_unwind", &[]);
+                    let one = self.int(1);
+                    self.set_cell(RAISED, one);
                     self.leave();
                 }
             }
@@ -931,9 +1118,21 @@ impl Code<'_, '_> {
                     _ => 0,
                 };
                 let need = self.int(1 + words as i64);
-                self.reserve(need, roots);
                 let layout = self.int(i64::from(*layout));
-                let v = self.rt("lir_new", &[layout]);
+                let found = self.rt("lir_try_new", &[layout, need]);
+                let (full, after) = (self.b.create_block(), self.b.create_block());
+                self.b.append_block_param(after, types::I64);
+                self.b.set_cold_block(full);
+                self.b.ins().brif(found, after, &[found.into()], full, &[]);
+                self.b.switch_to_block(full);
+                self.save(roots);
+                self.rt("lir_collect", &[need]);
+                self.restore(roots);
+                self.moved();
+                let made = self.rt("lir_new", &[layout]);
+                self.b.ins().jump(after, &[made.into()]);
+                self.b.switch_to_block(after);
+                let v = self.b.block_params(after)[0];
                 self.set(*d, v);
             }
             Inst::Bytes(d, content) => {
@@ -999,7 +1198,6 @@ impl Code<'_, '_> {
                 shape,
                 op,
                 args,
-                site,
             } => {
                 for r in args {
                     let v = self.get(*r);
@@ -1008,8 +1206,6 @@ impl Code<'_, '_> {
                 let shape = self.int(i64::from(*shape));
                 let op = self.int(*op as i64);
                 let v = self.rt("lir_compare", &[shape, op]);
-                let bad = self.b.ins().icmp_imm(IntCC::Equal, v, 2);
-                self.check(bad, *site, NESTED, None);
                 self.set(*dst, v);
             }
             Inst::RefGet(d, object, at, word) => {
@@ -1048,6 +1244,20 @@ impl Code<'_, '_> {
                 let (list, index) = (self.get(*list), self.get(*index));
                 let data = self.load(list, 2);
                 self.read_element(*bytes, dsts, data, index);
+            }
+            Inst::Open(d, list) => {
+                let list = self.get(*list);
+                let data = self.load(list, 2);
+                // Without the header, which the load skips: a sum with a
+                // constant would be worked out again inside the loop.
+                let (start, _) = self.address(data, 0);
+                self.set(*d, start);
+            }
+            Inst::Byte { dst, start, index } => {
+                let (start, index) = (self.get(*start), self.get(*index));
+                let at = self.b.ins().iadd(start, index);
+                let v = self.b.ins().uload8(types::I64, MemFlags::trusted(), at, 8);
+                self.set(*dst, v);
             }
             Inst::Step(at) => {
                 let now = self.get(*at);
@@ -1114,7 +1324,7 @@ impl Code<'_, '_> {
         self.b.ins().brif(data, look, &[], slow, &[]);
         self.b.switch_to_block(look);
         let header = self.load(data, 0);
-        let capacity = self.b.ins().ushr_imm(header, 32);
+        let capacity = self.b.ins().ushr_imm(header, i64::from(COUNT_SHIFT));
         let room = self.b.ins().icmp(IntCC::UnsignedLessThan, len, capacity);
         self.b.ins().brif(room, fast, &[], slow, &[]);
 
@@ -1137,8 +1347,7 @@ impl Code<'_, '_> {
         let l = self.get(list);
         let (len, data) = (self.load(l, 1), self.load(l, 2));
         let index = self.b.ins().iadd_imm(len, -1);
-        let (at, _) = self.address(data, 0);
-        let layout = self.b.ins().load(types::I32, MemFlags::trusted(), at, 0);
+        let layout = self.layout(data);
         // Layout 0 holds bytes.
         let bytes = self.b.ins().icmp_imm(IntCC::Equal, layout, 0);
         let (byte, word, after) = (
@@ -1186,8 +1395,7 @@ impl Code<'_, '_> {
         let mut values = vec![deeper(self), self.int(i64::from(site))];
         values.extend(args.iter().map(|r| self.get(*r)));
         let receiver = self.get(args[0]);
-        let (at, _) = self.address(receiver, 0);
-        let class = self.b.ins().load(types::I32, MemFlags::trusted(), at, 0);
+        let class = self.layout(receiver);
         let targets: Vec<(usize, u32)> = self
             .program
             .methods

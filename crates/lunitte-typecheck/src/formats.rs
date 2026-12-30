@@ -98,6 +98,12 @@ impl<'a> FormatCheck<'a> {
                 self.expr(offset);
             }
             self.spec(&field.spec);
+            if lazy(field) && !is_byte_array(&field.spec) {
+                self.errors.push(TypeError::Invalid {
+                    context: self.format.to_owned(),
+                    message: format!("`@lazy` needs a `[n]u8` field, not `{}`", field.name),
+                });
+            }
             if let Some(expected) = &field.constraint {
                 self.expr(expected);
             }
@@ -183,7 +189,7 @@ impl<'a> FormatCheck<'a> {
                     && !self.formats.contains_key(codec.as_str())
                     && !self.codecs.contains_key(codec.as_str())
                 {
-                    self.errors.push(TypeError::UnknownType(codec.clone()));
+                    self.errors.push(TypeError::NotACodec(codec.clone()));
                 }
             }
             FieldSpec::Typed { ty, .. } => {
@@ -271,6 +277,7 @@ fn record_fields(fields: &[LayoutField], formats: &Formats, memo: &mut Memo) -> 
     let mut out = Record::default();
     for field in fields {
         let ty = match &field.spec {
+            _ if lazy(field) => Type::Named("Binary".to_owned(), Vec::new()),
             FieldSpec::Value(expr) => value_type(expr, &out),
             spec => spec_type(spec, formats, memo),
         };
@@ -310,6 +317,11 @@ fn nested(name: &str, formats: &Formats, memo: &mut Memo) -> Type {
     });
     memo.0.insert(name.to_owned(), ty.clone());
     ty
+}
+
+/// Whether the bytes of the field stay in the file, as a `Binary`.
+fn lazy(field: &LayoutField) -> bool {
+    field.annotations.iter().any(|a| a.name == "lazy")
 }
 
 fn is_byte_array(spec: &FieldSpec) -> bool {

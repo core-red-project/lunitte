@@ -879,7 +879,7 @@ fn format_value(val: &Value) -> String {
             format!("\"{}\"", String::from_utf8_lossy(b))
         }
         Value::Bytes(b) => format!("{} bytes", b.len()),
-        Value::Blob { len, .. } => format!("{len} bytes"),
+        Value::Blob { len, .. } | Value::Range { len, .. } => format!("{len} bytes"),
         Value::Struct(m) => format!("struct({} fields)", m.len()),
         Value::List(l) => format!("list({} items)", l.len()),
     }

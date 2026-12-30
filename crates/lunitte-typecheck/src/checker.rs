@@ -27,14 +27,27 @@ pub enum TypeError {
     UnknownFormat(String),
     UndefinedIdent(String),
     ImmutableMutation(String),
-    MissingCapability { function: String, required: String },
-    TryWithoutErrorSpec { function: String },
+    MissingCapability {
+        function: String,
+        required: String,
+    },
+    TryWithoutErrorSpec {
+        function: String,
+    },
     InvalidVerifyAlgorithm(String),
     UnknownType(String),
-    UnknownField { format: String, name: String },
+    /// What a `via` names is no codec.
+    NotACodec(String),
+    UnknownField {
+        format: String,
+        name: String,
+    },
     NonConstantSignature(String),
     UnsupportedCall(String),
-    Invalid { context: String, message: String },
+    Invalid {
+        context: String,
+        message: String,
+    },
 }
 
 impl fmt::Display for TypeError {
@@ -60,6 +73,11 @@ impl fmt::Display for TypeError {
                 write!(f, "unsupported verify algorithm `{alg}`")
             }
             Self::UnknownType(ty) => write!(f, "unknown type `{ty}`"),
+            Self::NotACodec(name) => write!(
+                f,
+                "`{name}` is not a codec: one is a `format`, `Deflate`, `Zlib` or a class \
+                 without fields or generics that implements `Codec<T>` for a plain `T`"
+            ),
             Self::UnknownField { format, name } => {
                 write!(f, "format `{format}` has no field `{name}` in scope here")
             }
@@ -424,6 +442,9 @@ impl Checker {
     pub fn ty(&mut self, expr: &TypeExpr, generics: &BTreeSet<String>) -> Type {
         match expr {
             TypeExpr::Void => Type::Void,
+            TypeExpr::Tuple(items) => {
+                Type::Tuple(items.iter().map(|t| self.ty(t, generics)).collect())
+            }
             TypeExpr::Ref { mutable, inner } => {
                 Type::Ref(*mutable, Box::new(self.ty(inner, generics)))
             }
@@ -631,7 +652,13 @@ impl Checker {
                         .is_some()
                         || matches!(
                             d.name.as_str(),
-                            "override" | "test" | "deprecated" | "endian" | "target" | "inherited"
+                            "override"
+                                | "test"
+                                | "deprecated"
+                                | "endian"
+                                | "target"
+                                | "inherited"
+                                | "lazy"
                         )
                     {
                         self.report(&d.name, "duplicate annotation");
@@ -1007,7 +1034,7 @@ impl Checker {
             }
             let builtin = matches!(
                 a.name.as_str(),
-                "override" | "test" | "deprecated" | "endian" | "target" | "inherited"
+                "override" | "test" | "deprecated" | "endian" | "target" | "inherited" | "lazy"
             );
             if builtin {
                 let args_ok = a.names.iter().all(Option::is_none)
@@ -1353,7 +1380,8 @@ impl Checker {
 
     fn layout_annotations(&mut self, fields: &[LayoutField]) {
         for field in fields {
-            self.annotations(&field.name, "field", &field.annotations, &["deprecated"]);
+            let allowed = &["deprecated", "lazy"];
+            self.annotations(&field.name, "field", &field.annotations, allowed);
             self.spec_annotations(&field.spec);
         }
     }

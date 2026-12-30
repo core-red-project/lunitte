@@ -22,6 +22,8 @@ yet is listed in [the roadmap](docs/ROADMAP.md).
 - Little and big endian integers, floats, `uleb128` and `sleb128`.
 - Decoding through `Deflate`, `Zlib`, another `format`, or a codec written in
   Lunitte.
+- `@lazy` on a `[n]u8` field: its bytes stay in the file, as a `Binary` to
+  slice, read with a cursor or stream. The bundled ZIP and WAV formats use it.
 - Bundled formats: PNG, ZIP and ZIP64, ELF64, WAV, AIFF, MP4/M4A/MOV and UTF-8
   text.
 
@@ -32,6 +34,8 @@ yet is listed in [the roadmap](docs/ROADMAP.md).
 - `match` as a statement or a value, over integer ranges, negative literals and
   `|`, with `if` guards and a warning for an arm that can never run.
 - `Ord`, to order your own types.
+- Tuple types, `(A, B)`, and parentheses to group a type: `([]u8)?`.
+- `==` over any depth of data, cycles included.
 - Annotations that nest, name types, are `@inherited` and can be asked of a value.
 - Errors as values, propagated with `try`, and cleanup with `defer`.
 - Annotations, which a program can read back: on declarations, fields, enum

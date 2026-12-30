@@ -75,6 +75,8 @@ pub trait HostAdapter {
 
 * Recolector de basura preciso, de copia: el montón es un arreglo de palabras y
   cada objeto declara cuáles de las suyas son referencias.
+* Recolectar, copiar y comparar no usan la pila según los datos: una estructura
+  tan profunda o cíclica como quepa en memoria no desborda nada.
 * Las instancias de `class` son referencias. `&T` y `&mut T` apuntan a valores,
   se pueden guardar y devolver, y el recolector los mantiene vivos. Un `struct`
   es un valor: sus campos viajan en línea y `T?` no reserva memoria para
@@ -117,3 +119,5 @@ salida, mensajes, códigos de salida, trampas y `defer`.
   necesita los archivos `.lun`.
 * Enlazar usa el compilador de C del sistema (`cc`, o `CC`) y la biblioteca del
   runtime que acompaña a `lunitte` (o `LUNITTE_RT`).
+* El programa corre en un hilo con su propia pila, de modo que la recursión
+  llega igual de hondo en cualquier sistema.

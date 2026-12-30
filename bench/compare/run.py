@@ -22,6 +22,8 @@ LANGUAGES = {
     "C": ("c", "c", ["clang", "-O2"]),
     "C++": ("cpp", "cpp", ["clang++", "-O2", "-std=c++17"]),
     "Rust": ("rust", "rs", ["rustc", "-C", "opt-level=3"]),
+    # As Lunitte does: an overflow stops the program.
+    "Rust checked": ("rust", "rs", ["rustc", "-C", "opt-level=3", "-C", "overflow-checks=on"]),
     "Swift": ("swift", "swift", ["swiftc", "-O"]),
     "Lunitte build": ("lunitte", "lun", [LUNITTE, "build"]),
     "Lunitte run": ("lunitte", "lun", None),
@@ -70,7 +72,7 @@ def program(language, name, built, args):
         return None
     if compiler is None:
         return [LUNITTE, "run", str(source), *args]
-    binary = built / f"{folder}_{name}"
+    binary = built / f"{language.replace(' ', '_')}_{name}"
     subprocess.run([*compiler, str(source), "-o", str(binary)], check=True, capture_output=True)
     return [str(binary), *args]
 

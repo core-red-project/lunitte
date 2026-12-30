@@ -52,9 +52,10 @@ impl Form {
         }
     }
 
-    /// Appends the words of `value`. Call with `need` words free.
-    pub fn write(&self, heap: &mut Heap, value: &Value, out: &mut Vec<u64>) {
-        match (self, value) {
+    /// Appends the words of `value`, dropping its bytes as they are copied so
+    /// that they are not held twice. Call with `need` words free.
+    pub fn write(&self, heap: &mut Heap, value: &mut Value, out: &mut Vec<u64>) {
+        match (self, &mut *value) {
             (Self::Word, Value::Int(v)) => out.push(*v as u64),
             (Self::Word, Value::Wide(v)) => out.push(*v as u64),
             (Self::Word, Value::Float(bits)) => out.push(*bits),
@@ -64,7 +65,7 @@ impl Form {
                 out.extend([*v as u64, (*v >> 64) as u64]);
             }
             (Self::Str, Value::Str(s)) => out.push(heap.new_bytes(1, s.as_bytes())),
-            (Self::Bytes, Value::Bytes(b)) => out.push(heap.new_bytes(1, b)),
+            (Self::Bytes, Value::Bytes(b)) => out.push(heap.new_bytes(1, &std::mem::take(b))),
             (Self::Bytes, Value::List(items)) => {
                 let bytes: Vec<u8> = items
                     .iter()
@@ -77,7 +78,7 @@ impl Form {
             }
             (Self::List(layout, item), Value::List(items)) => {
                 let list = heap.new_list(*layout);
-                for (at, v) in items.iter().enumerate() {
+                for (at, v) in items.iter_mut().enumerate() {
                     let mut words = Vec::new();
                     item.write(heap, v, &mut words);
                     heap.extend(list);
@@ -89,8 +90,12 @@ impl Form {
             }
             (Self::Record(fields), _) => {
                 for (name, form) in fields {
-                    match value.field(name) {
-                        Some(v) => form.write(heap, v, out),
+                    let found = match &mut *value {
+                        Value::Struct(all) => all.iter_mut().find(|f| &*f.0 == name.as_str()),
+                        _ => None,
+                    };
+                    match found {
+                        Some((_, v)) => form.write(heap, v, out),
                         None => out.extend(std::iter::repeat_n(0, form.words())),
                     }
                 }

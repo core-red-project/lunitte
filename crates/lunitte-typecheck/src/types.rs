@@ -121,6 +121,10 @@ impl fmt::Display for Type {
             Self::Param(n) => f.write_str(n),
             Self::Array(t) => write!(f, "[_]{t}"),
             Self::Slice(t) => write!(f, "[]{t}"),
+            // Without them the `?` would belong to what is inside.
+            Self::Optional(t) if matches!(**t, Self::Array(_) | Self::Slice(_) | Self::Ref(..)) => {
+                write!(f, "({t})?")
+            }
             Self::Optional(t) => write!(f, "{t}?"),
             Self::Ref(true, t) => write!(f, "&mut {t}"),
             Self::Ref(false, t) => write!(f, "&{t}"),

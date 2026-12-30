@@ -52,10 +52,7 @@ fn link_executable(object: &Path, output: &Path) -> Result<(), String> {
     let mut command = std::process::Command::new(&linker);
     command.arg(object).arg(&library).arg("-o").arg(output);
     if cfg!(target_os = "macos") {
-        // shortcut: room for 10,000 compiled frames of about 6 KiB, and larger
-        // ones look at what is left (`lir_deep`). Linux keeps the shell's limit,
-        // set it there if deep recursion stops too early.
-        command.args(["-Wl,-dead_strip", "-Wl,-stack_size,0x4000000"]);
+        command.arg("-Wl,-dead_strip");
     } else {
         command.args(["-Wl,--gc-sections", "-lgcc_s", "-lutil", "-lrt"]);
         command.args(["-lpthread", "-lm", "-ldl", "-lc"]);

@@ -1135,7 +1135,15 @@ impl Parser<'_> {
             return Ok(TypeExpr::Array { len, elem });
         }
 
-        let mut ty = if self.eat_kw(Keyword::Void) {
+        let mut ty = if self.eat(&TokenKind::LParen) {
+            let mut items = self.parse_type_list()?;
+            self.expect(&TokenKind::RParen, "`)`")?;
+            if items.len() == 1 {
+                items.remove(0)
+            } else {
+                TypeExpr::Tuple(items)
+            }
+        } else if self.eat_kw(Keyword::Void) {
             TypeExpr::Void
         } else {
             let mut path = vec![self.expect_ident()?];

@@ -371,6 +371,7 @@ fn type_names(ty: &TypeExpr, out: &mut Vec<String>) {
             type_names(inner, out);
         }
         TypeExpr::Array { elem, .. } => type_names(elem, out),
+        TypeExpr::Tuple(items) => items.iter().for_each(|t| type_names(t, out)),
         TypeExpr::Void => {}
     }
 }

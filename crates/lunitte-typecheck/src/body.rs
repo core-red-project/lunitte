@@ -13,6 +13,7 @@ use lunitte_syntax::ast::{
     Visibility,
 };
 use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::rc::Rc;
 
 pub(crate) struct Body<'c> {
     checker: &'c mut Checker,
@@ -220,6 +221,16 @@ impl<'c> Body<'c> {
         } else {
             ""
         };
+        // Both show as a record, so the difference has to be said.
+        if matches!(expected, Type::Record(_)) && matches!(found, Type::Record(_)) {
+            let meta = |t: &Type| without_meta(t.clone()) != *t;
+            if meta(expected) != meta(found) {
+                self.report(
+                    "what a cursor reads has no `meta`: it cannot be held with what `inspect` gives",
+                );
+                return;
+            }
+        }
         self.report(format!("expected `{expected}`, found `{found}`{hint}"));
     }
 
@@ -326,7 +337,8 @@ impl<'c> Body<'c> {
                 }
             }
             Stmt::Emit(expr) => {
-                if let found @ (Type::Void | Type::Fallible(..)) = self.expr(expr, None) {
+                let found = self.expr(expr, None);
+                if holds_nothing_to_show(&found) {
                     self.report(format!("cannot emit `{found}`"));
                 }
             }
@@ -634,7 +646,8 @@ impl<'c> Body<'c> {
                         }
                     })
                     .collect();
-                self.call(callee, &turbofish, args, expected)
+                let found = self.call(callee, &turbofish, args, expected);
+                if reads { without_meta(found) } else { found }
             }
             Expr::Index { target, index } => self.index(target, index),
             Expr::Range { start, end, .. } => {
@@ -1929,6 +1942,11 @@ fn unify(param: &Type, found: &Type, bindings: &mut BTreeMap<String, Type>) {
         | (T::Ref(_, p), T::Ref(_, f)) => unify(p, f, bindings),
         (T::Optional(p) | T::Ref(_, p), f) => unify(p, f, bindings),
         (p, T::Ref(_, f)) => unify(p, f, bindings),
+        (T::Tuple(p), T::Tuple(f)) => {
+            for (p, f) in p.iter().zip(f) {
+                unify(p, f, bindings);
+            }
+        }
         (T::Named(a, p), T::Named(b, f)) if a == b => {
             for (p, f) in p.iter().zip(f) {
                 unify(p, f, bindings);
@@ -1950,4 +1968,38 @@ pub(crate) fn fits(name: &str, value: u64, negative: bool) -> bool {
         (1_u128 << bits) - 1
     };
     !(negative && !signed && value != 0) && u128::from(value) <= max
+}
+
+/// Whether a value of `ty` is, or holds, something `emit` cannot show: nothing,
+/// or a result nobody handled.
+fn holds_nothing_to_show(ty: &Type) -> bool {
+    match ty {
+        Type::Void | Type::Fallible(..) => true,
+        Type::Array(item) | Type::Slice(item) | Type::Optional(item) | Type::Ref(_, item) => {
+            holds_nothing_to_show(item)
+        }
+        Type::Tuple(items) | Type::Named(_, items) => items.iter().any(holds_nothing_to_show),
+        _ => false,
+    }
+}
+
+/// `ty` as a cursor reads it: the type of a `format` includes `meta`, which only
+/// `inspect` computes. An empty one holds nothing, so both ways of reading agree.
+fn without_meta(ty: Type) -> Type {
+    match ty {
+        Type::Record(mut record)
+            if record.fields.iter().any(|(name, ty)| {
+                name == "meta" && matches!(ty, Type::Record(m) if !m.fields.is_empty())
+            }) =>
+        {
+            Rc::make_mut(&mut record)
+                .fields
+                .retain(|(name, _)| name != "meta");
+            Type::Record(record)
+        }
+        Type::Array(item) => Type::Array(Box::new(without_meta(*item))),
+        Type::Slice(item) => Type::Slice(Box::new(without_meta(*item))),
+        Type::Fallible(ok, errors) => Type::Fallible(Box::new(without_meta(*ok)), errors),
+        other => other,
+    }
 }

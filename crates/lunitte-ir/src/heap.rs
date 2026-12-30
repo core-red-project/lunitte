@@ -1,9 +1,11 @@
 //! A copying collector over one array of words. An object is a header (its
 //! layout and a count) followed by its words; a reference is the index of the
-//! header. Compiled code reads the array directly.
+//! header. Nothing here recurses on what the heap holds, so no shape of data
+//! can exhaust the stack. Compiled code reads the array directly.
 
 use crate::ir::{CmpOp, IntTy};
 use std::cmp::Ordering;
+use std::collections::HashSet;
 use std::fmt::Write as _;
 
 /// What the words of an object are, for the collector.
@@ -80,21 +82,93 @@ impl Shape {
     }
 }
 
-/// How deeply values are followed when compared.
-const DEEPEST: usize = 64;
 fn f64_of(words: &[u64]) -> f64 {
     lunitte_formats::quad_to_f64(u128::from(words[0]) | u128::from(words[1]) << 64)
 }
 
+/// A header whose object is elsewhere; the rest of it says where.
 const MOVED: u64 = 1 << 63;
+/// Where the count starts in a header, above the number of the layout.
+pub const COUNT_SHIFT: u8 = 24;
 const SMALLEST: usize = 1 << 17;
 
 fn header(layout: u32, count: usize) -> u64 {
-    u64::from(layout) | (count as u64) << 32
+    u64::from(layout) | (count as u64) << COUNT_SHIFT
+}
+
+fn layout_of(header: u64) -> usize {
+    (header & ((1 << COUNT_SHIFT) - 1)) as usize
+}
+
+fn count_of(header: u64) -> usize {
+    index((header & !MOVED) >> COUNT_SHIFT)
+}
+
+/// Words an object takes, its header included.
+fn size_of(layouts: &[Layout], header: u64) -> usize {
+    let count = count_of(header);
+    match &layouts[layout_of(header)] {
+        Layout::Fixed { refs, .. } => 1 + refs.len(),
+        Layout::List { .. } => 3,
+        Layout::Data { refs } => 1 + count * refs.len(),
+        Layout::Bytes => 1 + count.div_ceil(8),
+    }
+}
+
+/// The references of the object at `object`, as word indices.
+fn slots(layouts: &[Layout], header: u64, object: usize) -> impl Iterator<Item = usize> + '_ {
+    let (times, refs): (usize, &[bool]) = match &layouts[layout_of(header)] {
+        Layout::Fixed { refs, .. } => (1, refs),
+        // Its length, then its data.
+        Layout::List { .. } => (1, &[false, true]),
+        Layout::Data { refs } if refs.contains(&true) => (count_of(header), refs),
+        _ => (0, &[]),
+    };
+    (0..times).flat_map(move |n| {
+        let base = object + 1 + n * refs.len();
+        refs.iter()
+            .enumerate()
+            .filter(|r| *r.1)
+            .map(move |r| base + r.0)
+    })
+}
+
+/// Where `object` is in `to`, copying it there the first time.
+fn forward(
+    from: &mut [u64],
+    layouts: &[Layout],
+    to: &mut [u64],
+    free: &mut usize,
+    object: u64,
+) -> u64 {
+    let old = index(object);
+    let first = from[old];
+    if first & MOVED != 0 {
+        return first & !MOVED;
+    }
+    let size = size_of(layouts, first);
+    let at = *free;
+    to[at..at + size].copy_from_slice(&from[old..old + size]);
+    *free += size;
+    from[old] = MOVED | at as u64;
+    at as u64
 }
 
 fn index(word: u64) -> usize {
     usize::try_from(word).unwrap_or(usize::MAX)
+}
+
+/// Two values elsewhere still to be compared.
+enum Far<'s> {
+    Object(u64, u64),
+    List(&'s Shape, u64, u64),
+    Behind(&'s Shape, [u64; 2], [u64; 2]),
+}
+
+#[derive(Default)]
+struct Pending<'s> {
+    todo: Vec<Far<'s>>,
+    seen: HashSet<[u64; 4]>,
 }
 
 pub struct Heap {
@@ -128,11 +202,11 @@ impl Heap {
     }
 
     fn layout(&self, object: u64) -> u32 {
-        self.words[index(object)] as u32
+        layout_of(self.words[index(object)]) as u32
     }
 
     fn count(&self, object: u64) -> usize {
-        index(self.words[index(object)] >> 32)
+        count_of(self.words[index(object)])
     }
 
     /// The class of an object, as a layout.
@@ -143,13 +217,7 @@ impl Heap {
 
     /// Words an object takes, its header included.
     fn size(&self, object: u64) -> usize {
-        let count = self.count(object);
-        match &self.layouts[self.layout(object) as usize] {
-            Layout::Fixed { refs, .. } => 1 + refs.len(),
-            Layout::List { .. } => 3,
-            Layout::Data { refs } => 1 + count * refs.len(),
-            Layout::Bytes => 1 + count.div_ceil(8),
-        }
+        size_of(&self.layouts, self.words[index(object)])
     }
 
     /// Takes zeroed words; `fits` or `collect` made room for them.
@@ -182,10 +250,15 @@ impl Heap {
         };
         let buffer = self.take(data, content.len(), content.len().div_ceil(8));
         let to = &mut self.words[index(buffer) + 1..];
-        for (word, eight) in to.iter_mut().zip(content.chunks(8)) {
+        // Whole words are moved as words, not as eight bytes each.
+        let (whole, rest) = content.as_chunks::<8>();
+        for (word, eight) in to.iter_mut().zip(whole) {
+            *word = u64::from_le_bytes(*eight);
+        }
+        if !rest.is_empty() {
             let mut full = [0; 8];
-            full[..eight.len()].copy_from_slice(eight);
-            *word = u64::from_le_bytes(full);
+            full[..rest.len()].copy_from_slice(rest);
+            to[whole.len()] = u64::from_le_bytes(full);
         }
         let object = self.take(list, 0, 2);
         self.words[index(object) + 1] = content.len() as u64;
@@ -204,15 +277,47 @@ impl Heap {
         *word = *word & !(0xFF << shift) | u64::from(byte) << shift;
     }
 
+    /// The object holding the elements of a list, 0 if it never had any.
+    pub(crate) fn data(&self, list: u64) -> u64 {
+        self.words[index(list) + 2]
+    }
+
+    pub(crate) fn byte_at(&self, data: u64, at: usize) -> u64 {
+        u64::from(self.byte(data, at))
+    }
+
     fn byte(&self, data: u64, at: usize) -> u8 {
         (self.words[index(data) + 1 + at / 8] >> ((at % 8) * 8)) as u8
+    }
+
+    /// The words holding the content of a byte string. Bytes past the end of
+    /// the last one are zero: a list never gets shorter.
+    fn packed(&self, list: u64) -> &[u64] {
+        let data = index(self.words[index(list) + 2]);
+        let len = self.len(list);
+        if len == 0 {
+            &[]
+        } else {
+            &self.words[data + 1..data + 1 + len.div_ceil(8)]
+        }
     }
 
     /// The content of a byte string.
     #[must_use]
     pub fn bytes(&self, list: u64) -> Vec<u8> {
-        let data = self.words[index(list) + 2];
-        (0..self.len(list)).map(|at| self.byte(data, at)).collect()
+        let mut out: Vec<u8> = self
+            .packed(list)
+            .iter()
+            .flat_map(|w| w.to_le_bytes())
+            .collect();
+        out.truncate(self.len(list));
+        out
+    }
+
+    /// Whether two byte strings hold the same bytes.
+    #[must_use]
+    pub fn same_bytes(&self, a: u64, b: u64) -> bool {
+        self.len(a) == self.len(b) && self.packed(a) == self.packed(b)
     }
 
     fn stride(&self, list: u64) -> (u32, usize) {
@@ -233,15 +338,14 @@ impl Heap {
         self.words[index(data) + 1 + at * stride + word]
     }
 
-    /// Whether the values at `a` and `b` compare as `op`. `None` when they
-    /// nest too deeply to tell.
+    /// Whether the values at `a` and `b` compare as `op`.
     #[must_use]
-    pub fn compare(&self, shapes: &[Shape], shape: u32, op: CmpOp, words: &[u64]) -> Option<bool> {
+    pub fn compare(&self, shapes: &[Shape], shape: u32, op: CmpOp, words: &[u64]) -> bool {
         let shape = &shapes[shape as usize];
         let (a, b) = words.split_at(words.len() / 2);
-        Some(match op {
-            CmpOp::Eq => self.equal(shapes, shape, a, b, 0)?,
-            CmpOp::Ne => !self.equal(shapes, shape, a, b, 0)?,
+        match op {
+            CmpOp::Eq => self.equal(shapes, shape, a, b),
+            CmpOp::Ne => !self.equal(shapes, shape, a, b),
             // Only text has an order that is not a number's.
             _ => {
                 let found = self.bytes(a[0]).cmp(&self.bytes(b[0]));
@@ -252,7 +356,7 @@ impl Heap {
                     _ => found != Ordering::Less,
                 }
             }
-        })
+        }
     }
 
     /// The shape and words of the fields of an object.
@@ -277,28 +381,75 @@ impl Heap {
             .collect()
     }
 
-    fn equal(
-        &self,
-        shapes: &[Shape],
-        shape: &Shape,
+    fn element(&self, list: u64, at: usize, item: &Shape) -> Vec<u64> {
+        (0..item.words()).map(|w| self.get(list, at, w)).collect()
+    }
+
+    /// Follows what is elsewhere from a list of its own, and takes a pair of
+    /// objects it meets again as equal: they are unless something else that
+    /// is reached from them is not. So cycles end, however long.
+    fn equal<'s>(&'s self, shapes: &'s [Shape], shape: &'s Shape, a: &[u64], b: &[u64]) -> bool {
+        let mut pending = Pending::default();
+        if !self.same(shape, a, b, &mut pending) {
+            return false;
+        }
+        while let Some(next) = pending.todo.pop() {
+            let same = match next {
+                Far::Object(a, b) => {
+                    // Each class and each variant has a layout of its own.
+                    self.layout(a) == self.layout(b) && {
+                        let (items, x) = self.fields(shapes, a);
+                        let (_, y) = self.fields(shapes, b);
+                        self.each(items.into_iter(), x, y, &mut pending)
+                    }
+                }
+                Far::List(item, a, b) => {
+                    let len = self.len(a);
+                    len == self.len(b)
+                        && (0..len).all(|at| {
+                            let (x, y) = (self.element(a, at, item), self.element(b, at, item));
+                            self.same(item, &x, &y, &mut pending)
+                        })
+                }
+                Far::Behind(inner, a, b) => {
+                    let (x, y) = (self.lent(inner, &a), self.lent(inner, &b));
+                    self.same(inner, &x, &y, &mut pending)
+                }
+            };
+            if !same {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn each<'s>(
+        &'s self,
+        items: impl Iterator<Item = &'s Shape>,
         a: &[u64],
         b: &[u64],
-        depth: usize,
-    ) -> Option<bool> {
-        if depth > DEEPEST {
-            return None;
-        }
-        let each = |items: &[&Shape], a: &[u64], b: &[u64]| {
-            let mut at = 0;
-            for item in items {
-                if !self.equal(shapes, item, &a[at..], &b[at..], depth + 1)? {
-                    return Some(false);
-                }
-                at += item.words();
+        pending: &mut Pending<'s>,
+    ) -> bool {
+        let mut at = 0;
+        for item in items {
+            if !self.same(item, &a[at..], &b[at..], pending) {
+                return false;
             }
-            Some(true)
-        };
-        Some(match shape {
+            at += item.words();
+        }
+        true
+    }
+
+    /// Compares what two values hold themselves, and leaves in `pending` what
+    /// they only refer to. It recurses on the shape, which is finite.
+    fn same<'s>(
+        &'s self,
+        shape: &'s Shape,
+        a: &[u64],
+        b: &[u64],
+        pending: &mut Pending<'s>,
+    ) -> bool {
+        match shape {
             // A layer no clause asked for holds zeros.
             Shape::Int(_)
             | Shape::Bool
@@ -307,58 +458,44 @@ impl Heap {
             | Shape::Directory
             | Shape::Handle(_) => a[..shape.words()] == b[..shape.words()],
             Shape::Quad => f64_of(a) == f64_of(b),
-            Shape::Behind(inner) => {
-                let (a, b) = (self.lent(inner, a), self.lent(inner, b));
-                self.equal(shapes, inner, &a, &b, depth + 1)?
-            }
+            Shape::Float => f64::from_bits(a[0]) == f64::from_bits(b[0]),
+            Shape::Str | Shape::Bytes | Shape::Identity => self.same_bytes(a[0], b[0]),
+            Shape::Tuple(items) => self.each(items.iter(), a, b, pending),
+            Shape::Struct(_, fields) => self.each(fields.iter().map(|f| &f.1), a, b, pending),
             Shape::Maybe(inner) => {
                 if a[0] == 0 || b[0] == 0 {
                     a[0] == b[0]
                 } else {
-                    self.equal(shapes, inner, a, b, depth + 1)?
+                    self.same(inner, a, b, pending)
                 }
-            }
-            Shape::Float => f64::from_bits(a[0]) == f64::from_bits(b[0]),
-            Shape::Str | Shape::Bytes | Shape::Identity => self.bytes(a[0]) == self.bytes(b[0]),
-            Shape::Tuple(items) => each(&items.iter().collect::<Vec<_>>(), a, b)?,
-            Shape::Struct(_, fields) => {
-                each(&fields.iter().map(|f| &f.1).collect::<Vec<_>>(), a, b)?
             }
             Shape::Option(inner, niche) => {
                 let rest = usize::from(!niche);
                 if a[0] == 0 || b[0] == 0 {
                     a[0] == b[0]
                 } else {
-                    self.equal(shapes, inner, &a[rest..], &b[rest..], depth + 1)?
+                    self.same(inner, &a[rest..], &b[rest..], pending)
                 }
             }
             Shape::List(item) => {
-                let len = self.len(a[0]);
-                if len != self.len(b[0]) {
-                    return Some(false);
-                }
-                for at in 0..len {
-                    let element = |list| -> Vec<u64> {
-                        (0..item.words()).map(|w| self.get(list, at, w)).collect()
-                    };
-                    if !self.equal(shapes, item, &element(a[0]), &element(b[0]), depth + 1)? {
-                        return Some(false);
-                    }
+                pending.todo.push(Far::List(item, a[0], b[0]));
+                true
+            }
+            Shape::Behind(inner) => {
+                if pending.seen.insert([a[0], a[1], b[0], b[1]]) {
+                    let (a, b) = ([a[0], a[1]], [b[0], b[1]]);
+                    pending.todo.push(Far::Behind(inner, a, b));
                 }
                 true
             }
             // An object equals itself, however it refers back to itself.
-            Shape::Object | Shape::Variant(..) if a[0] == b[0] => true,
             Shape::Object | Shape::Variant(..) => {
-                // Each class and each variant has a layout of its own.
-                if self.layout(a[0]) != self.layout(b[0]) {
-                    return Some(false);
+                if a[0] != b[0] && pending.seen.insert([a[0], u64::MAX, b[0], u64::MAX]) {
+                    pending.todo.push(Far::Object(a[0], b[0]));
                 }
-                let (items, x) = self.fields(shapes, a[0]);
-                let (_, y) = self.fields(shapes, b[0]);
-                each(&items, x, y)?
+                true
             }
-        })
+        }
     }
 
     /// The word `at` positions into an object; in a list, `at` counts the
@@ -447,59 +584,38 @@ impl Heap {
         self.words[index(list) + 1] += 1;
     }
 
-    /// The references an object holds, as word indices.
-    fn references(&self, object: u64) -> Vec<usize> {
-        let start = index(object) + 1;
-        let marked = |refs: &[bool], base: usize| {
-            refs.iter()
-                .enumerate()
-                .filter(|r| *r.1)
-                .map(|r| base + r.0)
-                .collect::<Vec<_>>()
-        };
-        match &self.layouts[self.layout(object) as usize] {
-            Layout::Fixed { refs, .. } => marked(refs, start),
-            Layout::List { .. } => vec![start + 1],
-            Layout::Data { refs } if refs.contains(&true) => (0..self.count(object))
-                .flat_map(|n| marked(refs, start + n * refs.len()))
-                .collect(),
-            _ => Vec::new(),
-        }
+    fn is_list(&self, object: u64) -> bool {
+        object != 0
+            && matches!(
+                self.layouts[self.layout(object) as usize],
+                Layout::List { .. }
+            )
     }
 
     /// Words a deep copy of `object` takes: lists are copied, along with the
     /// lists inside them; instances are shared.
     #[must_use]
     pub fn clone_needs(&self, object: u64) -> usize {
-        if object == 0
-            || !matches!(
-                self.layouts[self.layout(object) as usize],
-                Layout::List { .. }
-            )
-        {
-            return 0;
+        let mut total = 0;
+        let mut todo = vec![object];
+        while let Some(list) = todo.pop() {
+            if !self.is_list(list) {
+                continue;
+            }
+            total += 3;
+            let data = self.words[index(list) + 2];
+            if data != 0 {
+                total += self.size(data);
+                let header = self.words[index(data)];
+                todo.extend(slots(&self.layouts, header, index(data)).map(|at| self.words[at]));
+            }
         }
-        let data = self.words[index(object) + 2];
-        if data == 0 {
-            return 3;
-        }
-        3 + self.size(data)
-            + self
-                .references(data)
-                .into_iter()
-                .map(|at| self.clone_needs(self.words[at]))
-                .sum::<usize>()
+        total
     }
 
-    pub fn deep_clone(&mut self, object: u64) -> u64 {
-        if object == 0
-            || !matches!(
-                self.layouts[self.layout(object) as usize],
-                Layout::List { .. }
-            )
-        {
-            return object;
-        }
+    /// Copies one list and its data, whose lists are still those of the
+    /// original.
+    fn copy_list(&mut self, object: u64) -> u64 {
         let list = self.take(self.layout(object), 0, 2);
         self.words[index(list) + 1] = self.words[index(object) + 1];
         let old = self.words[index(object) + 2];
@@ -509,36 +625,54 @@ impl Heap {
             let from = index(old) + 1;
             self.words.copy_within(from..from + words, index(data) + 1);
             self.words[index(list) + 2] = data;
-            for at in self.references(data) {
-                self.words[at] = self.deep_clone(self.words[at]);
-            }
         }
         list
+    }
+
+    pub fn deep_clone(&mut self, object: u64) -> u64 {
+        if !self.is_list(object) {
+            return object;
+        }
+        let first = self.copy_list(object);
+        let mut todo = vec![first];
+        while let Some(list) = todo.pop() {
+            let data = self.words[index(list) + 2];
+            if data == 0 {
+                continue;
+            }
+            let header = self.words[index(data)];
+            let inner: Vec<usize> = slots(&self.layouts, header, index(data))
+                .filter(|at| self.is_list(self.words[*at]))
+                .collect();
+            for at in inner {
+                self.words[at] = self.copy_list(self.words[at]);
+                todo.push(self.words[at]);
+            }
+        }
+        first
     }
 
     /// Keeps what `roots` reach, moving it and updating every reference, and
     /// leaves room for `need` words.
     pub fn collect<'a>(&mut self, need: usize, roots: impl Iterator<Item = &'a mut u64>) {
-        let used = self.next;
-        let mut roots: Vec<&mut u64> = roots.filter(|r| **r != 0).collect();
-        // Everything may survive; the space is trimmed afterwards.
-        let mut to = vec![0; used + need];
+        // Everything may survive; the space is trimmed afterwards. Room for the
+        // largest it can end up, so that trimming never copies again: pages
+        // nothing writes are not given by the system.
+        let mut to = vec![0; ((self.next + need) * 2).max(SMALLEST)];
         let mut free = 1;
-        for root in &mut roots {
-            **root = self.forward(**root, &mut to, &mut free);
+        for root in roots.filter(|r| **r != 0) {
+            *root = forward(&mut self.words, &self.layouts, &mut to, &mut free, *root);
         }
         let mut scan = 1;
         while scan < free {
-            std::mem::swap(&mut self.words, &mut to);
-            let size = self.size(scan as u64);
-            let references = self.references(scan as u64);
-            std::mem::swap(&mut self.words, &mut to);
-            for at in references {
+            let header = to[scan];
+            for at in slots(&self.layouts, header, scan) {
                 if to[at] != 0 {
-                    to[at] = self.forward(to[at], &mut to, &mut free);
+                    let object = to[at];
+                    to[at] = forward(&mut self.words, &self.layouts, &mut to, &mut free, object);
                 }
             }
-            scan += size;
+            scan += size_of(&self.layouts, header);
         }
         // Under stress, no slack: a stale reference lands outside.
         let size = if self.stress {
@@ -549,19 +683,6 @@ impl Heap {
         to.resize(size, 0);
         self.words = to;
         self.next = free;
-    }
-
-    fn forward(&mut self, object: u64, to: &mut [u64], free: &mut usize) -> u64 {
-        let first = self.words[index(object)];
-        if first & MOVED != 0 {
-            return first & !MOVED;
-        }
-        let size = self.size(object);
-        let at = *free;
-        to[at..at + size].copy_from_slice(&self.words[index(object)..index(object) + size]);
-        *free += size;
-        self.words[index(object)] = MOVED | at as u64;
-        at as u64
     }
 
     /// What `emit` prints for the value in `words`.
@@ -764,5 +885,16 @@ mod tests {
         assert_eq!(heap.next, 16);
         let leaf = heap.get(list, 0, 0);
         assert_eq!(heap.words[index(leaf) + 2], 7);
+    }
+
+    #[test]
+    fn a_header_holds_any_count_and_still_tells_it_has_not_moved() {
+        for count in [0, 1 << 31, 1 << 32, (1 << 39) - 1] {
+            let word = header(5, count);
+            assert_eq!(
+                (layout_of(word), count_of(word), word & MOVED),
+                (5, count, 0)
+            );
+        }
     }
 }

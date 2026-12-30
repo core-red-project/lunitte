@@ -916,7 +916,7 @@ fn main(args: []Path) -> void ! IoError, ParseError, BoundsError with cap::read(
     std::fs::write(dir.join("p.lun"), source).unwrap_or_else(|e| panic!("{e}"));
     let (out, err, code) = outcome(&mut lunitte(&dir, &["run", "p.lun", "x"]));
     assert_eq!(code, Some(2), "{out}{err}");
-    assert!(err.contains("mixing what a cursor"), "{err}");
+    assert!(err.contains("cannot be held with what"), "{err}");
 }
 
 #[test]
@@ -1200,7 +1200,8 @@ fn a_closed_pipe_ends_run_quietly() {
 #[test]
 fn a_built_program_with_large_frames_stops_cleanly() {
     let locals: Vec<String> = (0..3000)
-        .map(|i| format!("let v{i} = n + {i};\n"))
+        // A product is kept, not worked out again, so the frame stays large.
+        .map(|i| format!("let v{i} = n * {i};\n"))
         .collect();
     let used: Vec<String> = (0..3000).map(|i| format!("s = s + v{i} % 7;\n")).collect();
     let (locals, used) = (locals.concat(), used.concat());
@@ -1600,4 +1601,285 @@ fn main() {
 }
 "#,
     );
+}
+
+#[test]
+fn equality_has_no_depth_and_ends_on_cycles() {
+    agrees(
+        "equality-deep",
+        r"class Node { pub let value: u64; pub let mut next: Node?; }
+fn chain(n: u64, first: u64) -> Node {
+    let mut head = Node { value: first, next: None };
+    for i in 1..n { head = Node { value: i as u64, next: Some(head) }; }
+    return head;
+}
+fn ring(n: u64) -> Node {
+    let mut first = Node { value: 0, next: None };
+    let mut head = first;
+    for i in 1..n { head = Node { value: i as u64 % 2, next: Some(head) }; }
+    first.next = Some(head);
+    return head;
+}
+fn main() {
+    emit (chain(300, 0) == chain(300, 0), chain(300, 0) == chain(300, 1));
+    let one = ring(2);
+    emit (one == one, ring(2) == ring(2), ring(2) == ring(4), ring(2) == ring(3));
+    emit [chain(3, 0)] == [chain(3, 0)];
+}
+",
+    );
+}
+
+#[test]
+fn a_codec_that_cannot_fail_and_reads_without_meta() {
+    let ((out, err, code), _) = agrees_on_file(
+        "codec-infallible",
+        r"class Seven implements Codec<u32> {
+    pub fn decode(&self, input: &mut Cursor) -> u32 {
+        match input.read::<u16le>() { Ok(v) -> return v as u32, Err(_) -> return 0, }
+    }
+    pub fn encode(&self, value: u32, out: &mut Writer) -> void ! IoError {}
+}
+format F { layout { x: [2]u8 via Seven } }
+fn main(args: []Path) -> void ! IoError, ParseError, BoundsError with cap::read(args[0]) {
+    let file = try File::open(args[0], OpenMode::ReadOnly);
+    let mut c = file.binary().cursor();
+    emit try c.read::<F>();
+    match inspect file using F {
+        Ok(found) -> {
+            let mut a = found;
+            c = file.binary().cursor();
+            a = try c.read::<F>();
+            emit a;
+        },
+        Err(e) -> emit e,
+    }
+}
+",
+        b"ab",
+    );
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert_eq!(out, "{ x: 25185 }\n{ x: 25185 }\n");
+}
+
+#[test]
+fn tuple_types_and_grouped_ones() {
+    agrees(
+        "tuple-types",
+        r#"struct Pair { both: (u32, str), rest: ([]u8)? }
+fn swap<A, B>(p: (A, B)) -> (B, A) {
+    match p { (a, b) -> return (b, a), }
+}
+fn first(all: [](u32, str)) -> ((u32, str))? {
+    for x in all { return Some(x); }
+    return None;
+}
+fn main() {
+    let p = Pair { both: (1, "one"), rest: None };
+    emit p;
+    emit swap(p.both);
+    emit (first([(2, "two")]), first([]));
+    let some: ([]u8)? = Some([1, 2]);
+    emit some;
+}
+"#,
+    );
+}
+
+/// Thousands of references held across calls, so that where compiled code keeps
+/// them has to grow while it is in use.
+#[test]
+fn many_references_held_across_calls() {
+    agrees(
+        "many-roots",
+        r"class N { pub let v: u64; }
+fn down(d: u64) -> u64 {
+    let a = N { v: d };
+    let b = N { v: 1 };
+    let c = N { v: 2 };
+    if d == 0 { return a.v; }
+    let below = down(d - 1);
+    return below + a.v + b.v + c.v;
+}
+fn main() { emit down(2000); }
+",
+    );
+}
+
+/// A loop over bytes finds where they start once, unless its body could move
+/// or grow them.
+#[test]
+fn loops_over_bytes() {
+    agrees(
+        "byte-loops",
+        r"class N { pub let v: u64; }
+fn still(data: []u8) -> u64 {
+    let mut s: u64 = 0;
+    for a in data { for b in data { s = s + a as u64 * b as u64; } }
+    return s;
+}
+fn grows(data: []u8) -> u64 {
+    let mut other = data;
+    let mut s: u64 = 0;
+    for b in data {
+        let n = N { v: b as u64 };
+        other.push(b);
+        s = s + n.v;
+    }
+    return s;
+}
+fn main() {
+    let mut data: []u8 = [];
+    for i in 0..300 { data.push((i % 251) as u8); }
+    emit still(data);
+    emit grows(data);
+    emit data.len();
+}
+",
+    );
+}
+
+/// A ZIP of stored entries, the `n`th being 10 bytes of value `n`.
+fn stored_zip(entries: u8) -> Vec<u8> {
+    let crc = |data: &[u8]| {
+        !data.iter().fold(!0_u32, |crc, b| {
+            (0..8).fold(crc ^ u32::from(*b), |c, _| {
+                (c >> 1) ^ (0xEDB8_8320 & 0_u32.wrapping_sub(c & 1))
+            })
+        })
+    };
+    let (mut zip, mut directory) = (Vec::new(), Vec::new());
+    for n in 0..entries {
+        let (name, data) = (format!("e{n:02}"), [n; 10]);
+        let at = u32::try_from(zip.len()).unwrap_or_else(|e| panic!("{e}"));
+        // Version, flags, method, time and date, then CRC, sizes and name length.
+        let mut common = [20, 0, 0, 0, 0, 0, 0, 0, 0x21, 0].to_vec();
+        common.extend(crc(&data).to_le_bytes());
+        common.extend([10, 0, 0, 0, 10, 0, 0, 0, 3, 0, 0, 0]);
+        zip.extend(b"PK\x03\x04");
+        zip.extend(&common);
+        zip.extend(name.bytes().chain(data));
+        directory.extend(b"PK\x01\x02\x14\x03");
+        directory.extend(&common);
+        directory.extend([0; 10]);
+        directory.extend(at.to_le_bytes());
+        directory.extend(name.bytes());
+    }
+    let mut end = b"PK\x05\x06\0\0\0\0".to_vec();
+    end.extend([entries, 0, entries, 0]);
+    for n in [directory.len(), zip.len()] {
+        end.extend(
+            u32::try_from(n)
+                .unwrap_or_else(|e| panic!("{e}"))
+                .to_le_bytes(),
+        );
+    }
+    end.extend([0, 0]);
+    [zip, directory, end].concat()
+}
+
+/// More entries than stay decompressed, read in turns.
+#[test]
+fn many_archive_entries_in_turns() {
+    let ((out, err, code), _) = agrees_on_file(
+        "zip-turns",
+        r"use std::Archive;
+
+fn main(args: []Path) -> void ! IoError, BoundsError with cap::read(args[0]) {
+    let archive = try Archive::open(args[0]);
+    let all = archive.entries();
+    let mut sum: u64 = 0;
+    for i in 0..3 {
+        for entry in all {
+            let part = try entry.binary()[0..1];
+            for byte in part { sum = sum + byte as u64; }
+            let again = try all[0].binary()[9..10];
+            for byte in again { sum = sum + byte as u64; }
+        }
+    }
+    emit sum;
+    try archive.close();
+    for entry in all { emit (try entry.binary()[0..1]).len(); }
+}
+",
+        &stored_zip(20),
+    );
+    assert!(out.starts_with("570\n"), "{out}{err}");
+    assert_ne!(code, Some(0), "{out}{err}");
+}
+
+#[test]
+fn lazy_fields_stay_in_the_file() {
+    let ((out, err, code), _) = agrees_on_file(
+        "lazy",
+        r"use std::Digest;
+
+format Blob {
+    layout {
+        size: u8,
+        @lazy data: [size]u8,
+    }
+    meta { body: layout.data, length: len(layout.data) }
+}
+
+format Outer {
+    layout { size: u8, @lazy inner: [size]u8 }
+}
+
+fn main(args: []Path) -> void ! IoError, FormatError, BoundsError, ParseError with cap::read(args[0]), cap::write(args[0]) {
+    let mut file = try File::open(args[0], OpenMode::ReadWrite);
+    let b = try inspect file using Blob;
+    emit (b.data.len(), b.meta.body.len(), b.meta.length, b.data);
+    emit (try b.data[0..4]).encode(Encoding::Utf8);
+    let mut c = b.data.cursor();
+    emit (try c.read::<[5]u8>()).encode(Encoding::Utf8);
+    emit (c.position(), c.remaining());
+    let mut hasher = Digest::sha256();
+    for chunk in try b.data.stream(3) { hasher.update(chunk); }
+    emit hasher.finalize().encode(Encoding::Hex);
+
+    // A range of a range.
+    let mut inside = b.data.cursor();
+    let nested = try inside.read::<Outer>();
+    emit (nested.inner.len(), (try nested.inner[0..3]).encode(Encoding::Utf8));
+
+    // What was inspected is no longer what the file holds.
+    let patch = try b.data[0..1];
+    try file.write_all_at(2 as Offset, patch);
+    emit b.data.len();
+    emit (try b.data[0..1]).len();
+}
+",
+        b"\x0c\x0bhello world",
+    );
+    assert_ne!(code, Some(0), "{out}{err}");
+}
+
+#[test]
+fn lazy_fields_are_not_read_from_a_codec_input() {
+    let ((out, err, code), _) = agrees_on_file(
+        "lazy-codec",
+        r"format Inner { layout { @lazy data: [2]u8 } }
+
+class Peeks implements Codec<u64> {
+    pub fn decode(&self, input: &mut Cursor) -> u64 ! ParseError {
+        match input.read::<Inner>() {
+            Ok(inner) -> { return inner.data.len() as u64; },
+            Err(e) -> { return 0; },
+        }
+    }
+    pub fn encode(&self, value: u64, out: &mut Writer) -> void ! IoError {}
+}
+
+format Outer { layout { n: [2]u8 via Peeks } }
+
+fn main(args: []Path) -> void ! IoError, FormatError with cap::read(args[0]) {
+    let file = try File::open(args[0], OpenMode::ReadOnly);
+    emit (try inspect file using Outer).n;
+}
+",
+        b"ab",
+    );
+    assert_ne!(code, Some(0), "{out}{err}");
+    assert!(err.contains("input of a codec"), "{out}{err}");
 }

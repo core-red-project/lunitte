@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 /// Byte strings longer than this stay in the file as a `Value::Blob`.
 const INLINE_BYTES: u64 = 256;
-// shortcut: every parsed value is kept in memory; a lazy report would lift this cap.
+/// Every parsed value is kept in memory, about 120 bytes each.
 const MAX_VALUES: usize = 4_000_000;
 /// Bounds recursion driven by the file's contents.
 const MAX_DEPTH: usize = 64;
@@ -23,6 +23,11 @@ const MAX_DECOMPRESSED: usize = 256 * 1024 * 1024;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Value {
     Int(i128),
+    /// The bytes of a `@lazy` field, which stay in the file.
+    Range {
+        offset: u64,
+        len: u64,
+    },
     /// A `u128` too large for `Int`.
     Wide(u128),
     /// IEEE-754 bits of an `f64`.
@@ -271,6 +276,16 @@ pub fn decode_at(
     Ok((value, eval.pos))
 }
 
+fn length(value: &Value) -> Option<u64> {
+    match value {
+        Value::Bytes(b) => Some(b.len() as u64),
+        Value::Str(s) => Some(s.len() as u64),
+        Value::Blob { len, .. } | Value::Range { len, .. } => Some(*len),
+        Value::List(items) => Some(items.len() as u64),
+        _ => None,
+    }
+}
+
 fn spec_error(message: impl Into<String>) -> LunitteError {
     LunitteError::Spec(message.into())
 }
@@ -471,7 +486,11 @@ impl Evaluator<'_> {
             None => None,
         };
         let start = self.pos;
-        let value = self.spec(&field.spec)?;
+        let value = if field.annotations.iter().any(|a| a.name == "lazy") {
+            self.range(&field.spec)?
+        } else {
+            self.spec(&field.spec)?
+        };
         let end = self.pos;
         if let Some((pos, limit)) = resume {
             (self.pos, self.limit) = (pos, limit);
@@ -528,18 +547,10 @@ impl Evaluator<'_> {
         if conditions.is_empty() {
             return Ok(());
         }
+        // Lent to the conditions as `layout` and taken back: not copied.
         let fields = self.scopes.pop().unwrap_or_default();
-        let fields: BTreeMap<String, Value> = fields
-            .into_iter()
-            .map(|(n, v)| (n.to_string(), v))
-            .collect();
-        let layout = Value::Struct(
-            fields
-                .iter()
-                .map(|(n, v)| (self.intern(n), v.clone()))
-                .collect(),
-        );
-        self.scopes.push(vec![(Arc::from("layout"), layout)]);
+        self.scopes
+            .push(vec![(Arc::from("layout"), Value::Struct(fields))]);
         let mut outcome = Ok(());
         for condition in conditions {
             match self.expr(condition) {
@@ -553,12 +564,11 @@ impl Evaluator<'_> {
             }
             break;
         }
-        self.scopes = vec![
-            fields
-                .into_iter()
-                .map(|(n, v)| (self.intern(&n), v))
-                .collect(),
-        ];
+        let fields = match self.scopes.pop().and_then(|mut s| s.pop()) {
+            Some((_, Value::Struct(fields))) => fields,
+            _ => Vec::new(),
+        };
+        self.scopes = vec![fields];
         outcome
     }
 
@@ -853,6 +863,18 @@ impl Evaluator<'_> {
         Ok(value)
     }
 
+    /// Moves past the `[n]u8` of a `@lazy` field, reading none of it.
+    fn range(&mut self, spec: &FieldSpec) -> Result<Value, LunitteError> {
+        let FieldSpec::Array { len, .. } = spec else {
+            return Err(spec_error("`@lazy` needs a `[n]u8` field"));
+        };
+        let len = self.integer(len)?;
+        self.require(len)?;
+        let offset = self.pos;
+        self.pos += len;
+        Ok(Value::Range { offset, len })
+    }
+
     fn byte(&mut self) -> Result<u8, LunitteError> {
         self.require(1)?;
         let view = self
@@ -1089,8 +1111,8 @@ impl Evaluator<'_> {
             (Value::Bytes(a), Value::Bytes(b)) => Ok(a == b),
             (Value::Str(a), Value::Str(b)) => Ok(a == b),
             (Value::Bool(a), Value::Bool(b)) => Ok(a == b),
-            (Value::Blob { offset, len }, Value::Bytes(b))
-            | (Value::Bytes(b), Value::Blob { offset, len }) => {
+            (Value::Blob { offset, len } | Value::Range { offset, len }, Value::Bytes(b))
+            | (Value::Bytes(b), Value::Blob { offset, len } | Value::Range { offset, len }) => {
                 if *len != b.len() as u64 {
                     return Ok(false);
                 }
@@ -1117,13 +1139,12 @@ impl Evaluator<'_> {
             Expr::Call { callee, args, .. }
                 if matches!(&**callee, Expr::Ident(n) if n == "len") && args.len() == 1 =>
             {
-                let len = match self.expr(&args[0])? {
-                    Value::Bytes(b) => b.len() as u64,
-                    Value::Str(s) => s.len() as u64,
-                    Value::Blob { len, .. } => len,
-                    Value::List(items) => items.len() as u64,
-                    _ => return Err(spec_error("`len` needs bytes, text, or a list")),
+                // A field is measured where it is: a long list is not copied.
+                let len = match self.lookup(&args[0]) {
+                    Some(value) => length(value),
+                    None => length(&self.expr(&args[0])?),
                 };
+                let len = len.ok_or_else(|| spec_error("`len` needs bytes, text, or a list"))?;
                 Ok(Value::Int(i128::from(len)))
             }
             Expr::Call { callee, args, .. } if matches!(&**callee, Expr::Ident(n) if n == "find_last") =>
@@ -1512,14 +1533,22 @@ mod tests {
         // First read succeeds
         assert!(session.read_view(&mut host, Offset(0), Length(8)).is_ok());
 
-        // External write bumps generation; next uncached read must abort
+        // External write bumps generation.
         assert_eq!(
             host.write_all_at(id, Offset(8), b"\x00\x00\x00\x00"),
             Ok(())
         );
+        // A page already read is still what the file held, and asking the file
+        // again, as `inspect` does when it ends, aborts.
+        let Ok(cached) = session.read_view(&mut host, Offset(8), Length(4)) else {
+            panic!("a cached read should succeed");
+        };
+        assert_eq!(cached.as_bytes(), [0, 0, 0, 13]);
         assert_eq!(
-            session.read_view(&mut host, Offset(8), Length(8)),
-            Err(LunitteError::Io(IoError::ConcurrentModification))
+            session.ensure_unchanged(&host),
+            Err(IoError::ConcurrentModification)
         );
+        let past = session.read_into(&mut host, Offset(8), &mut [0; 4]);
+        assert_eq!(past, Err(LunitteError::Io(IoError::ConcurrentModification)));
     }
 }

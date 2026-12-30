@@ -76,15 +76,40 @@ enum Source {
         archive: u64,
         at: zip::Entry,
     },
+    /// Part of another file: a `@lazy` field.
+    Range {
+        of: u64,
+        window: usize,
+    },
 }
 
 /// The resource that stands for the archive entry held in memory.
 const ENTRY: ResourceId = ResourceId(u64::MAX);
 
-/// The host, with one archive entry as a resource of its own.
+/// The first of the resources that stand for the windows.
+const WINDOW: u64 = 1 << 63;
+
+/// Part of a resource, as it was when a `format` found it.
+struct Window {
+    /// Set each time the window is used: its file may have been reopened.
+    of: ResourceId,
+    at: u64,
+    len: u64,
+    seen: ResourceStat,
+}
+
+/// The host, with one archive entry and the windows as resources of their own.
 struct Host {
     inner: Box<dyn HostAdapter>,
     entry: Vec<u8>,
+    windows: Vec<Window>,
+}
+
+impl Host {
+    fn window(&self, id: ResourceId) -> Option<&Window> {
+        let at = id.0.checked_sub(WINDOW).filter(|_| id != ENTRY)?;
+        self.windows.get(usize::try_from(at).ok()?)
+    }
 }
 
 impl HostAdapter for Host {
@@ -98,6 +123,13 @@ impl HostAdapter for Host {
         offset: Offset,
         buf: &mut [u8],
     ) -> Result<ByteCount, IoError> {
+        if let Some(window) = self.window(id) {
+            let (of, at, len) = (window.of, window.at, window.len);
+            self.stat(id)?;
+            let left = usize::try_from(len.saturating_sub(offset.0)).unwrap_or(usize::MAX);
+            let n = buf.len().min(left);
+            return self.read_at(of, Offset(at + offset.0.min(len)), &mut buf[..n]);
+        }
         if id != ENTRY {
             return self.inner.read_at(id, offset, buf);
         }
@@ -109,27 +141,37 @@ impl HostAdapter for Host {
     }
 
     fn write_all_at(&mut self, id: ResourceId, offset: Offset, data: &[u8]) -> Result<(), IoError> {
-        if id == ENTRY {
-            return Err(IoError::PermissionDenied("archive entry".to_owned()));
+        if id == ENTRY || self.window(id).is_some() {
+            return Err(IoError::PermissionDenied("part of a file".to_owned()));
         }
         self.inner.write_all_at(id, offset, data)
     }
 
     fn flush(&mut self, id: ResourceId) -> Result<(), IoError> {
-        if id == ENTRY {
+        if id == ENTRY || self.window(id).is_some() {
             return Ok(());
         }
         self.inner.flush(id)
     }
 
     fn close(&mut self, id: ResourceId) -> Result<(), IoError> {
-        if id == ENTRY {
+        if id == ENTRY || self.window(id).is_some() {
             return Ok(());
         }
         self.inner.close(id)
     }
 
     fn stat(&self, id: ResourceId) -> Result<ResourceStat, IoError> {
+        if let Some(window) = self.window(id) {
+            let now = self.stat(window.of)?;
+            if now != window.seen {
+                return Err(IoError::ConcurrentModification);
+            }
+            return Ok(ResourceStat {
+                size: ByteCount(window.len),
+                generation: now.generation,
+            });
+        }
         if id == ENTRY {
             return Ok(ResourceStat {
                 size: ByteCount(self.entry.len() as u64),
@@ -230,6 +272,11 @@ impl Codecs for Asking<'_> {
 /// How many files keep their reader: each holds up to 1 MiB.
 const MAX_READERS: usize = 4;
 
+/// How many archive entries, and how many of their bytes, stay decompressed
+/// behind the one being read, so that reading several in turns expands each once.
+const KEPT_ENTRIES: usize = 16;
+const KEPT_BYTES: usize = 256 << 20;
+
 /// Deeper than this, a codec is reading itself.
 const MAX_CODECS: usize = 64;
 
@@ -304,14 +351,14 @@ impl Outcome {
                 }
                 if fails { vec![0, list] } else { vec![list] }
             }
-            Self::Built(form, value) => {
+            Self::Built(form, mut value) => {
                 let mut out = vec![0];
-                form.write(heap, &value, &mut out);
+                form.write(heap, &mut value, &mut out);
                 out
             }
-            Self::Reported(error, form, value) => {
+            Self::Reported(error, form, mut value) => {
                 let mut out = vec![0];
-                form.write(heap, &value, &mut out);
+                form.write(heap, &mut value, &mut out);
                 if let Some(error) = error {
                     out[0] = variant(heap, &error);
                 }
@@ -359,13 +406,15 @@ pub struct Files {
     streams: Vec<Stream>,
     /// The file the held entry is of.
     held: Option<u64>,
+    /// Entries read before the held one, the most recent at the end.
+    kept: Vec<(u64, Vec<u8>)>,
     /// What was read last of the files cursors read, the most recent at the
     /// end. A codec reads its own input between two reads of a file.
     readers: Vec<((u64, ResourceId), BinarySession)>,
     /// The open one among the files `walk` found.
     lazy: Option<(u64, ResourceId)>,
-    // shortcut: a digest or a directory lasts until the program ends; free
-    // them with the value when a program makes millions.
+    /// Digests, directories, cursors and streams last until the program ends:
+    /// about 100 bytes for a digest and less for the others.
     digests: Vec<Sha256>,
     directories: Vec<(String, bool)>,
     frames: Vec<Frame>,
@@ -403,6 +452,7 @@ impl Files {
             host: Host {
                 inner: host,
                 entry: Vec::new(),
+                windows: Vec::new(),
             },
             caps,
             arguments,
@@ -419,6 +469,7 @@ impl Files {
             streams: Vec::new(),
             readers: Vec::new(),
             held: None,
+            kept: Vec::new(),
             lazy: None,
             digests: Vec::new(),
             directories: Vec::new(),
@@ -460,27 +511,56 @@ impl Files {
                 self.lazy = Some((file, id));
                 Ok(id)
             }
+            Source::Range { of, window } => {
+                self.host.windows[window].of = self.id(of)?;
+                Ok(ResourceId(WINDOW + window as u64))
+            }
             Source::Input(_) | Source::Entry { .. } if self.held == Some(file) => Ok(ENTRY),
             Source::Input(at) => {
+                self.set_aside();
                 self.host.entry.clone_from(&self.inputs[at]);
                 self.held = Some(file);
                 Ok(ENTRY)
             }
-            // shortcut: one entry is held, so reading two in turns
-            // decompresses each time; keep a small LRU if programs do that.
             Source::Entry { archive, at } => {
                 if !at.readable() {
                     return Err("IoError::Other");
+                }
+                if let Some(found) = self.kept.iter().position(|k| k.0 == file) {
+                    let (_, entry) = self.kept.remove(found);
+                    self.set_aside();
+                    self.host.entry = entry;
+                    self.held = Some(file);
+                    return Ok(ENTRY);
                 }
                 let from = self.id(archive)?;
                 let raw = self
                     .read(from, at.position, at.packed)
                     .map_err(|e| io_name(&e))?;
-                self.held = None;
+                self.set_aside();
                 self.host.entry = at.expand(raw).ok_or("IoError::Corrupted")?;
                 self.held = Some(file);
                 Ok(ENTRY)
             }
+        }
+    }
+
+    /// Frees the held slot, keeping what is in it if it is an archive entry.
+    fn set_aside(&mut self) {
+        let Some(file) = self.held.take() else {
+            return;
+        };
+        let entry = std::mem::take(&mut self.host.entry);
+        if matches!(
+            self.open.get(file as usize).map(|f| &f.source),
+            Some(Source::Entry { .. })
+        ) {
+            self.kept.push((file, entry));
+        }
+        while self.kept.len() > KEPT_ENTRIES
+            || self.kept.iter().map(|k| k.1.len()).sum::<usize>() > KEPT_BYTES
+        {
+            self.kept.remove(0);
         }
     }
 
@@ -635,28 +715,93 @@ impl Files {
         }
     }
 
-    /// Reads the bytes the engine left in the file, `base` bytes into it.
-    // shortcut: a large blob is copied at once; hold it as a range of the file
-    // when that shows up in memory use.
-    fn fetch(&mut self, id: ResourceId, base: u64, value: &mut Value) -> Result<(), IoError> {
+    /// Reads the bytes the engine left in the file, `base` bytes into it, so
+    /// that what the program holds owns them. A `@lazy` field stays there, as
+    /// a file of its own.
+    fn fetch(
+        &mut self,
+        file: u64,
+        id: ResourceId,
+        base: u64,
+        value: &mut Value,
+    ) -> Result<(), LunitteError> {
         match value {
             Value::Blob { offset, len } => {
                 let read = self.read(id, base + *offset, *len)?;
                 *value = Value::Bytes(Arc::new(read));
             }
+            Value::Range { offset, len } => {
+                let range = self.range(file, id, base + *offset, *len)?;
+                *value = Value::Int(i128::from(range));
+            }
             Value::Struct(fields) => {
                 for (_, v) in fields {
-                    self.fetch(id, base, v)?;
+                    self.fetch(file, id, base, v)?;
                 }
             }
             Value::List(items) => {
                 for v in items {
-                    self.fetch(id, base, v)?;
+                    self.fetch(file, id, base, v)?;
                 }
             }
             _ => {}
         }
         Ok(())
+    }
+
+    /// The number of a new file that is `len` bytes of `file`, from `at`.
+    fn range(&mut self, file: u64, id: ResourceId, at: u64, len: u64) -> Result<u64, LunitteError> {
+        // A range of a range is one of the file itself.
+        let (of, window) = match self.open[file as usize].source {
+            Source::Input(_) => {
+                return Err(LunitteError::Spec(
+                    "a `@lazy` field cannot be read from the input of a codec".to_owned(),
+                ));
+            }
+            Source::Range { of, window } => {
+                let outer = &self.host.windows[window];
+                let (inner, start, seen) = (outer.of, outer.at + at, outer.seen);
+                (
+                    of,
+                    Window {
+                        of: inner,
+                        at: start,
+                        len,
+                        seen,
+                    },
+                )
+            }
+            _ => {
+                let seen = self.host.stat(id)?;
+                (
+                    file,
+                    Window {
+                        of: id,
+                        at,
+                        len,
+                        seen,
+                    },
+                )
+            }
+        };
+        self.host.windows.push(window);
+        let window = self.host.windows.len() - 1;
+        Ok(self.add(String::new(), Source::Range { of, window }))
+    }
+
+    /// How many bytes a `Binary` has. A range knows without asking the file.
+    fn len(&mut self, file: u64) -> Outcome {
+        let found = self
+            .open
+            .get(usize::try_from(file).unwrap_or(usize::MAX))
+            .map(|f| f.source);
+        if let Some(Source::Range { window, .. }) = found {
+            return Outcome::Words(vec![self.host.windows[window].len]);
+        }
+        match self.id(file).map(|id| self.size(id)) {
+            Ok(Ok(size)) => Outcome::Words(vec![size]),
+            _ => Outcome::Trap("IoError::ClosedResource".to_owned()),
+        }
     }
 
     /// Whether the signature of the format is there. A file that cannot be
@@ -724,9 +869,9 @@ impl Files {
         let meta = report.meta.into_iter().map(entry).collect();
         fields.push((Arc::from("meta"), Value::Struct(meta)));
         let mut value = Value::Struct(fields);
-        match self.fetch(id, 0, &mut value) {
+        match self.fetch(file, id, 0, &mut value) {
             Ok(()) => Outcome::Built(form, value),
-            Err(e) => self.io(&e, zeros),
+            Err(e) => self.fault(e, DECLARED, zeros),
         }
     }
 
@@ -875,9 +1020,9 @@ impl Files {
             .cloned();
         let entry = |(name, value): (String, Value)| (Arc::from(name.as_str()), value);
         let mut meta = Value::Struct(report.meta.into_iter().map(entry).collect());
-        match self.fetch(id, 0, &mut meta) {
+        match self.fetch(file, id, 0, &mut meta) {
             Ok(()) => Outcome::Reported(error, form, meta),
-            Err(e) => Outcome::Trap(io_name(&e).to_owned()),
+            Err(e) => Outcome::Trap(format!("{e:?}")),
         }
     }
 
@@ -923,8 +1068,8 @@ impl Files {
             Ok(found) => found,
             Err(e) => return self.fault(e, DECLARED, zeros),
         };
-        if let Err(e) = self.fetch(id, position, &mut value) {
-            return self.fault(e.into(), DECLARED, zeros);
+        if let Err(e) = self.fetch(file, id, position, &mut value) {
+            return self.fault(e, DECLARED, zeros);
         }
         if advance && let Some(cursor) = self.cursors.get_mut(cursor as usize) {
             cursor.1 += used;
@@ -937,8 +1082,10 @@ impl Files {
         let Some(&(file, position)) = self.cursors.get(cursor as usize) else {
             return Outcome::Trap("no such cursor".to_owned());
         };
-        let Ok(Ok(size)) = self.id(file).map(|id| self.size(id)) else {
-            return Outcome::Trap("IoError::ClosedResource".to_owned());
+        let size = match self.id(file).map(|id| self.size(id)) {
+            Ok(Ok(size)) => size,
+            Ok(Err(e)) => return Outcome::Trap(io_name(&e).to_owned()),
+            Err(e) => return Outcome::Trap(e.to_owned()),
         };
         let to = match op {
             Native::Position => return Outcome::Words(vec![position]),
@@ -1074,6 +1221,8 @@ impl Files {
                 Some((file, _, done @ false)) => {
                     *done = true;
                     let file = *file;
+                    // An entry of a closed archive cannot be expanded again.
+                    self.kept.clear();
                     self.close(file)
                 }
                 _ => self.raise("IoError::ClosedResource", 0),
@@ -1130,10 +1279,7 @@ impl Files {
                     Err(e) => Outcome::Trap(format!("IoError: {e:?}")),
                 }
             }
-            Native::Len => match self.id(arg(0)).map(|id| self.size(id)) {
-                Ok(Ok(size)) => Outcome::Words(vec![size]),
-                _ => Outcome::Trap("IoError::ClosedResource".to_owned()),
-            },
+            Native::Len => self.len(arg(0)),
             Native::Stream => {
                 if arg(1) == 0 {
                     return Outcome::Trap("a stream needs a chunk size above zero".to_owned());

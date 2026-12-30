@@ -85,7 +85,7 @@ format ZipEntry {
             extra_len: u16le,
             name:      [name_len]u8,
             extra:     [extra_len]u8,
-            payload:   [packed_size]u8,
+            @lazy payload: [packed_size]u8,
         },
     }
 }

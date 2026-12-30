@@ -438,13 +438,9 @@ impl<'a> Vm<'a> {
                 shape,
                 op,
                 args,
-                site,
             } => {
                 let words: Vec<u64> = args.iter().map(|r| reg!(r)).collect();
-                let Some(found) = self.heap.compare(&self.program.shapes, *shape, *op, &words)
-                else {
-                    return Err(trap("values nest too deeply to compare", site));
-                };
+                let found = self.heap.compare(&self.program.shapes, *shape, *op, &words);
                 reg!(dst) = u64::from(found);
             }
             Inst::RefGet(dst, object, at, word) => {
@@ -475,6 +471,11 @@ impl<'a> Vm<'a> {
                 for (word, dst) in dsts.iter().enumerate() {
                     reg!(dst) = self.heap.get(list, at, word);
                 }
+            }
+            // Here the start of the bytes is the object that holds them.
+            Inst::Open(dst, list) => reg!(dst) = self.heap.data(reg!(list)),
+            Inst::Byte { dst, start, index } => {
+                reg!(dst) = self.heap.byte_at(reg!(start), reg!(index) as usize);
             }
             Inst::Step(at) => reg!(at) += 1,
             Inst::Get {
@@ -517,7 +518,7 @@ impl<'a> Vm<'a> {
                 reg!(dst) = self.heap.deep_clone(reg!(src));
             }
             Inst::BytesEq(dst, a, b) => {
-                reg!(dst) = u64::from(self.heap.bytes(reg!(a)) == self.heap.bytes(reg!(b)));
+                reg!(dst) = u64::from(self.heap.same_bytes(reg!(a), reg!(b)));
             }
             Inst::Emit(shape, regs) => {
                 let words: Vec<u64> = regs.iter().map(|r| reg!(r)).collect();

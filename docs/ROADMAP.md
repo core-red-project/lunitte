@@ -80,9 +80,9 @@ Every part is reviewed again, one round each, and its decisions are recorded in
 |---|---|---|
 | 1 | Lexer, parser, modules and annotations | Done: [ADR 0001](adr/0001-annotations-and-front-end.md) |
 | 2 | Types, generics and `match` | Done: [ADR 0002](adr/0002-types-generics-and-match.md) |
-| 3 | IR, virtual machine and collector | Pending |
-| 4 | Native backend and runtime, measured against Rust | Pending |
-| 5 | Binary engine and formats | Pending |
+| 3 | IR, virtual machine and collector | Done: [ADR 0003](adr/0003-ir-virtual-machine-and-collector.md) |
+| 4 | Native backend and runtime, measured against Rust | Done: [ADR 0004](adr/0004-native-backend-and-runtime.md) |
+| 5 | Binary engine and formats | Done: [ADR 0005](adr/0005-binary-engine-and-formats.md) |
 | 6 | Hosts, capabilities and security | Pending |
 | 7 | Formatter, language server, packages, WASM and CLI | Pending |
 | 8 | Specification, examples and documentation | Pending |
@@ -92,13 +92,6 @@ in its round, or reviewed there and replaced by a recorded decision:
 
 | Round | Shortcut | Where |
 |---|---|---|
-| 3 | Two layouts of one `format` in one variable are refused | `lunitte-ir/src/lower.rs` |
-| 4 | Deep recursion in a built program on Linux keeps the shell's stack | `lunitte-cli/src/build.rs` |
-| 4 | A call per call in programs with `defer` | `lunitte-native/src/lib.rs` |
-| 5 | Every parsed value is kept in memory | `lunitte-formats/src/eval.rs` |
-| 5 | Digests and directories last until the program ends | `lunitte-ir/src/files.rs` |
-| 5 | One decompressed ZIP entry is cached | `lunitte-ir/src/files.rs` |
-| 5 | A large blob is copied at once | `lunitte-ir/src/files.rs` |
 | 7 | The language server checks again on every request | `lunitte-cli/src/lsp.rs` |
 | 7 | The language server checks every open file on every change | `lunitte-cli/src/lsp.rs` |
 | 7 | Completion after `.` offers every member of every type | `lunitte-cli/src/lsp.rs` |
@@ -117,23 +110,22 @@ in its round, or reviewed there and replaced by a recorded decision:
   languages in [BENCHMARKS.md](BENCHMARKS.md). A JIT for `run` would need one
   `unsafe` block and is not decided.
 - Refused with an error: holding in one variable or list both what a cursor reads
-  from a `format` with `meta` and what `inspect` gives; `emit` of a result nobody
-  handled; a codec that is a `class` with fields. `check` reports them for what
-  `main` reaches, and in a file without one only for its codecs.
-- `File`, `Cursor`, `Directory`, `Digest` and ZIP handles are freed only when the
-  program ends.
+  from a `format` with `meta` and what `inspect` gives. `check` reports it for
+  what `main` reaches.
+- `File`, `Cursor`, `Directory`, `Digest`, stream and ZIP handles are freed only
+  when the program ends.
 - The collector copies the whole live heap; it is not generational.
 - `build` needs the system's C compiler, and `liblunitte_rt.a` next to the
   `lunitte` binary (or `LUNITTE_RT`). It builds for the machine it runs on;
-  tried on macOS only.
+  tried on macOS and Linux, both arm64.
 - A built program also stops with a stack overflow when functions with very
   large frames fill its stack, at a depth that `run` still accepts.
-- Bytes a `format` reads are copied whole. In a program with `defer`, each call
-  checks for a trap, and each `try` inside a `defer` repeats the ones left.
+- What a `format` reads owns its bytes, however many, unless the field is
+  `@lazy`. In a program with `defer`, each
+  `try` inside a `defer` repeats the ones left.
 - A user codec has no time or memory limit of its own, and `inspect` runs the
   codecs of the spec it is given. They cannot touch files.
 - `Codec::encode` is checked but not called until format serialization.
-- One decompressed ZIP entry is cached: reading two in turns repeats the work.
 - Packages have no registry and no versions: a dependency is a directory or a git
   repository, and two under one name must be the same.
 - The language server finds names, not types: after a `.` it offers the members

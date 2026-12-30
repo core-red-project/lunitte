@@ -799,7 +799,6 @@ impl<'p> Lower<'p> {
                     shape,
                     op: cmp,
                     args,
-                    site,
                 });
             }
             _ => return Err(self.unsupported("comparing these values")),
@@ -856,10 +855,14 @@ impl<'p> Lower<'p> {
                 args: vec![object, cursor],
                 site,
             });
+            let mut supplied = answer.regs;
+            if !matches!(codec.ret, Ty::Fallible(..)) {
+                supplied.insert(0, self.constant(0));
+            }
             self.emit(native(
                 Vec::new(),
                 Native::CodecSupply(codec.kind),
-                answer.regs,
+                supplied,
             ));
             self.end(Term::Jump(again));
             self.goto(next);
@@ -1004,7 +1007,7 @@ impl<'p> Lower<'p> {
                 Native::WriteAll,
                 fails(Ty::Void, &["IoError", "BoundsError"]),
             ),
-            (Ty::File, "stream", 1) => (Native::Stream, Ty::Stream),
+            (Ty::File | Ty::Binary, "stream", 1) => (Native::Stream, Ty::Stream),
             (Ty::Binary, "len", 0) => (Native::Len, U64),
             (Ty::Binary, "cursor", 0) => (Native::Cursor, Ty::Cursor),
             (Ty::File, "path", 0) => (Native::Path, Ty::Str),
@@ -1654,10 +1657,16 @@ impl<'p> Lower<'p> {
     }
 }
 
-/// `ty` as a cursor reads it.
+/// `ty` as a cursor reads it: without the `meta` it would have to compute.
 fn without_meta(ty: Ty) -> Ty {
     match ty {
-        Ty::Record(fields) => Ty::Record(fields.into_iter().filter(|f| f.0 != "meta").collect()),
+        Ty::Record(fields) => Ty::Record(
+            fields
+                .into_iter()
+                // An empty one holds nothing, so both ways of reading agree.
+                .filter(|f| f.0 != "meta" || matches!(&f.1, Ty::Record(m) if m.is_empty()))
+                .collect(),
+        ),
         Ty::List(item) => Ty::List(Box::new(without_meta(*item))),
         other => other,
     }

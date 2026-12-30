@@ -42,7 +42,8 @@ class Ebcdic implements Codec<str> {
 Un codec es una `class` sin campos ni genéricos que implementa `Codec<T>`, con
 `T` entero, float, `bool`, `str` o `[]` de ellos. `decode` se ejecuta aislado:
 solo ve los bytes de su región, sin capacidades ni archivos, y debe consumirlos
-todos. Si devuelve un error o sobran bytes, la estructura del `format` no es
+todos. Un `decode` que no puede fallar omite el `!`. Si devuelve un error o
+sobran bytes, la estructura del `format` no es
 válida; si cae en una trampa, el programa termina. Los codecs pueden leer otros
 codecs hasta 64 niveles.
 
@@ -251,6 +252,25 @@ require { layout.size > 3 }                       // condiciones sobre lo leído
 ### 5.3.1 Límites
 Leer un archivo hostil está acotado: 64 niveles de anidamiento, 4 000 000 de
 valores y 256 MiB descomprimidos. Superarlos es un error estructural.
+
+Lo que dan `inspect` y un cursor es del programa, con todos sus bytes: un
+archivo que no cabe así en memoria se lee con `stream`, un cursor o
+`binary()[a..b]`, o deja sus campos grandes donde están con `@lazy`. Un archivo que cambia mientras se lee es
+`IoError::ConcurrentModification`: se comprueba al volver a leerlo, al terminar
+`inspect` y antes de cada lectura de un cursor.
+
+### 5.3.2 Campos `@lazy`
+
+`@lazy data: [size]u8` recorre el campo sin leerlo; su valor es un `Binary` que
+es ese tramo del archivo, con `len`, `[a..b]`, `cursor` y `stream`. Sus
+posiciones empiezan en 0.
+
+* `len` se conoce sin leer el archivo.
+* `verify` lo cubre como a cualquier campo, leyéndolo sin conservarlo.
+* Si el archivo cambió desde que se leyó el tramo, leerlo es
+  `IoError::ConcurrentModification`; si se cerró, `IoError::ClosedResource`.
+* Solo vale para `[n]u8`: los bytes de `via` no están en el archivo. Leer un
+  campo `@lazy` de la entrada de un codec detiene el programa.
 
 ### 5.4 Operaciones
 

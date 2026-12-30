@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicI64, Ordering};
 const STRESS: &str = "LUNITTE_GC_STRESS";
 
 /// The traps of compiled code, in the order it numbers them.
-pub const TRAPS: [&str; 10] = [
+pub const TRAPS: [&str; 9] = [
     "arithmetic overflow",
     "division by zero",
     "shift by the width of the number or more",
@@ -29,26 +29,36 @@ pub const TRAPS: [&str; 10] = [
     "no `match` arm applies",
     // Where `OUT_OF_BOUNDS` is, which is written apart.
     "",
-    "values nest too deeply to compare",
     // Where `MISSING` is, written apart like `OUT_OF_BOUNDS`.
     "",
 ];
 /// The trap whose message names a field: a constant byte string.
-pub const MISSING: i64 = 9;
+pub const MISSING: i64 = 8;
 /// The trap whose message names the index.
 pub const OUT_OF_BOUNDS: i64 = 7;
+
+/// The words compiled code reads and writes itself, so that the frequent
+/// questions cost no call. It must number them as `lunitte-native` does.
+const BASE: usize = 0;
+/// A function was left by a trap and its caller has not seen it.
+const RAISED: usize = 1;
+/// Where the roots are, how many there are and how many fit.
+const ROOTS: usize = 2;
+const TOP: usize = 3;
+const FIT: usize = 4;
+const CELLS: usize = 5;
 
 struct State {
     heap: Heap,
     data: Data,
-    /// The references compiled code holds across a call that may move them.
+    cells: Box<[u64; CELLS]>,
+    /// The references compiled code holds across a call that may move them:
+    /// the first `cells[TOP]`.
     roots: Vec<u64>,
     words: Vec<u64>,
     out: std::io::BufWriter<std::io::Stdout>,
     /// The first trap, while the `defer`s run.
     trap: Option<String>,
-    /// A function was left by a trap and its caller has not seen it.
-    raised: bool,
     files: Files,
     /// The file operation whose result is not written yet.
     pending: Option<Outcome>,
@@ -62,8 +72,23 @@ thread_local! {
     static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
 }
 
+impl State {
+    /// Says where the heap and the roots are now: both can move.
+    fn moved(&mut self) {
+        self.cells[BASE] = self.heap.words.as_mut_ptr().addr() as u64;
+        self.cells[ROOTS] = self.roots.as_mut_ptr().addr() as u64;
+        self.cells[FIT] = self.roots.len() as u64;
+    }
+}
+
 fn with<T: Default>(run: impl FnOnce(&mut State) -> T) -> T {
-    STATE.with_borrow_mut(|state| state.as_mut().map_or_else(T::default, run))
+    STATE.with_borrow_mut(|state| {
+        state.as_mut().map_or_else(T::default, |state| {
+            let found = run(state);
+            state.moved();
+            found
+        })
+    })
 }
 
 fn at(n: i64) -> usize {
@@ -105,7 +130,8 @@ export! {
         i64::try_from(test_index()).unwrap_or(-1)
     }
 
-    fn lir_start() {
+    /// Returns the address of the cells.
+    fn lir_start() -> i64 {
         let Some(data) = PAYLOAD.with_borrow(|p| Data::decode(p)) else {
             stop("error: this program was built wrong", 2);
         };
@@ -141,23 +167,31 @@ export! {
         };
         let mut heap = Heap::new(data.layouts.clone());
         heap.stress = std::env::var_os(STRESS).is_some();
-        STATE.set(Some(State {
+        let mut state = State {
             heap,
             data,
-            roots: Vec::new(),
+            cells: Box::new([0; CELLS]),
+            roots: vec![0; 1 << 12],
             words: Vec::new(),
             out: std::io::BufWriter::new(std::io::stdout()),
             trap: None,
-            raised: false,
             files,
             pending: None,
             results: Vec::new(),
             stopped: String::new(),
-        }));
+        };
+        state.moved();
+        let cells = state.cells.as_mut_ptr().addr() as i64;
+        STATE.set(Some(state));
+        cells
     }
 
-    fn lir_base() -> i64 {
-        with(|s| s.heap.words.as_mut_ptr().addr() as i64)
+    /// Makes room for `more` roots above those there are.
+    fn lir_more_roots(more: i64) {
+        with(|s| {
+            let need = at(s.cells[TOP] as i64) + at(more);
+            s.roots.resize(need * 2, 0);
+        });
     }
 
     /// Whether `lir_collect` is needed before taking `need` words.
@@ -165,16 +199,22 @@ export! {
         with(|s| i64::from(!s.heap.fits(at(need))))
     }
 
-    fn lir_root(value: i64) {
-        with(|s| s.roots.push(value.cast_unsigned()));
-    }
-
-    fn lir_unroot() -> i64 {
-        with(|s| s.roots.pop().unwrap_or(0).cast_signed())
-    }
-
     fn lir_collect(need: i64) {
-        with(|s| s.heap.collect(at(need), s.roots.iter_mut()));
+        with(|s| {
+            let top = at(s.cells[TOP] as i64);
+            s.heap.collect(at(need), s.roots[..top].iter_mut());
+        });
+    }
+
+    /// A new object of `words` words, or 0 when it takes a collection first.
+    fn lir_try_new(layout: i64, words: i64) -> i64 {
+        with(|s| {
+            if s.heap.fits(at(words)) {
+                s.heap.new_fixed(id(layout)).cast_signed()
+            } else {
+                0
+            }
+        })
     }
 
     fn lir_new(layout: i64) -> i64 {
@@ -206,7 +246,7 @@ export! {
     }
 
     fn lir_bytes_eq(a: i64, b: i64) -> i64 {
-        with(|s| i64::from(s.heap.bytes(a.cast_unsigned()) == s.heap.bytes(b.cast_unsigned())))
+        with(|s| i64::from(s.heap.same_bytes(a.cast_unsigned(), b.cast_unsigned())))
     }
 
     /// One word of what the next `lir_emit` shows.
@@ -233,31 +273,15 @@ export! {
         let message = describe(site, trap, index);
         with(|s| {
             s.trap.get_or_insert(message);
-            s.raised = true;
+            s.cells[RAISED] = 1;
         });
-    }
-
-    fn lir_raised() -> i64 {
-        with(|s| i64::from(s.raised))
-    }
-
-    fn lir_caught() {
-        with(|s| s.raised = false);
-    }
-
-    fn lir_unwind() {
-        with(|s| s.raised = true);
     }
 
     /// Whether a frame at `sp` leaves the stack too little room. `main` calls
     /// it first, which says where the stack starts.
     fn lir_deep(sp: i64) -> i64 {
-        /// Under what the link asks for on macOS, and the usual limit elsewhere.
-        const ROOM: i64 = if cfg!(target_os = "macos") {
-            56 << 20
-        } else {
-            6 << 20
-        };
+        /// Under the stack the program starts its thread with.
+        const ROOM: i64 = 56 << 20;
         /// For the `defer`s of a stack that overflowed.
         const SPARE: i64 = 1 << 20;
         static BASE: AtomicI64 = AtomicI64::new(0);
@@ -336,7 +360,7 @@ export! {
             let op = OPS[at(op).min(OPS.len() - 1)];
             let found = s.heap.compare(&s.data.shapes, id(shape), op, &s.words);
             s.words.clear();
-            found.map_or(2, i64::from)
+            i64::from(found)
         })
     }
 
@@ -365,8 +389,13 @@ export! {
         }
         with(|s| {
             s.trap.get_or_insert(message);
-            s.raised = true;
+            s.cells[RAISED] = 1;
         });
+    }
+
+    /// The system gave no thread to run on.
+    fn lir_no_thread() {
+        stop("error: cannot start a thread to run on", 2);
     }
 
     fn lir_finish() -> i64 {

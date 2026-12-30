@@ -333,6 +333,15 @@ pub enum Inst {
         list: Reg,
         index: Reg,
     },
+    /// Where the bytes of a list start, as a plain word that a collection does
+    /// not update. Only around a loop that neither allocates nor calls.
+    Open(Reg, Reg),
+    /// Byte `index` from where `Open` said.
+    Byte {
+        dst: Reg,
+        start: Reg,
+        index: Reg,
+    },
     /// Adds one to the index of a `for`, which the length bounds.
     Step(Reg),
     /// The words of an element.
@@ -370,7 +379,6 @@ pub enum Inst {
         shape: u32,
         op: CmpOp,
         args: Vec<Reg>,
-        site: u32,
     },
     Assert(Reg, u32),
     /// Stops when the register is 0: there is no field of the name that the
@@ -425,6 +433,11 @@ impl Inst {
                 read(b);
                 read(c);
             }
+            Self::Open(_, list) => read(list),
+            Self::Byte { start, index, .. } => {
+                read(start);
+                read(index);
+            }
             Self::Get { list, index, .. } | Self::Each { list, index, .. } => {
                 read(list);
                 read(index);
@@ -457,6 +470,8 @@ impl Inst {
             | Self::Not(d, _)
             | Self::New(d, _)
             | Self::Load(d, ..)
+            | Self::Open(d, _)
+            | Self::Byte { dst: d, .. }
             | Self::Bytes(d, _)
             | Self::NewList(d, _)
             | Self::Len(d, _)

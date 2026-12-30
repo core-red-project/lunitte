@@ -258,11 +258,22 @@ pub struct Param {
 pub enum TypeExpr {
     Path(Vec<String>),
     Void,
-    Ref { mutable: bool, inner: Box<Self> },
-    Array { len: Box<Expr>, elem: Box<Self> },
+    Ref {
+        mutable: bool,
+        inner: Box<Self>,
+    },
+    Array {
+        len: Box<Expr>,
+        elem: Box<Self>,
+    },
     Slice(Box<Self>),
     Optional(Box<Self>),
-    Generic { path: Vec<String>, args: Vec<Self> },
+    Generic {
+        path: Vec<String>,
+        args: Vec<Self>,
+    },
+    /// `(A, B)`, of two or more: one in parentheses is only grouped.
+    Tuple(Vec<Self>),
 }
 
 /// Block of statements.

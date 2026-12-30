@@ -283,6 +283,7 @@ impl<'a> Resolver<'a> {
                 self.expr(len);
                 self.ty(elem);
             }
+            TypeExpr::Tuple(items) => items.iter_mut().for_each(|t| self.ty(t)),
             TypeExpr::Void => {}
         }
     }

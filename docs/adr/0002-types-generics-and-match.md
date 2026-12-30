@@ -34,6 +34,9 @@ misspelled variant bound a name that matched everything.
   types a type holds and the methods a value can be asked for, and refuses a
   cycle that makes a type larger.
 
+- A tuple type is written `(A, B)`, and parentheses around one type group it,
+  so an optional list has a name of its own: `([]u8)?`.
+
 ## Consequences
 
 - The growth check does not see which calls can happen: a recursion that would

@@ -22,6 +22,8 @@ format Png {
         },
 
         chunks: repeat chunk as current {
+            // Checked by its CRC and left in the file.
+            @lazy data: [len]u8,
             crc: u32be verify CRC32 { covers: kind..data },
         } until current.kind == b"IEND",
     }

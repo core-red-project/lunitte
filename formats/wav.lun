@@ -23,7 +23,7 @@ format Wave {
                     bits:        u16le,
                     extension:   [size - 16]u8,
                 },
-                _ -> [size]u8,
+                _ -> struct { @lazy data: [size]u8 },
             },
             pad: [size % 2]u8,
         } until end,

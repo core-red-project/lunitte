@@ -141,6 +141,8 @@ cap_spec       := "with" cap_expr ("," cap_expr)*
   `struct`: su tamaño sería infinito. Las estructuras recursivas son `class`.
 * `impl Tipo { }` añade métodos a un `struct`; `impl Interfaz for Tipo { }` lo adapta.
 * Genéricos: `fn max<T: Ord>(a: T, b: T) -> T`. Opcionales: `T?`; no hay `null` implícito.
+* El tipo de una tupla se escribe `(A, B)`. Unos paréntesis con un solo tipo
+  agrupan: `[]u8?` es una lista de opcionales y `([]u8)?` una lista opcional.
   * Un límite es una interfaz, con sus argumentos: `X: Show<T>` exige que `X`
     implemente `Show<T>` y puede decidir `T`. Se comprueba donde se crea un valor,
     donde se llama a la función y en cada tipo escrito (`Box<u8>?` incluido).
@@ -157,7 +159,12 @@ cap_spec       := "with" cap_expr ("," cap_expr)*
     implementa la interfaz.
   * La inferencia no depende del orden: los literales sin tipo y `None` toman el
     que decidan los demás argumentos (`pick(1, x)` es como `pick(x, 1)`).
-* `==` compara contenido y `===` identidad.
+* `==` compara contenido y `===` identidad. `==` no tiene límite de profundidad
+  y termina sobre datos con ciclos: dos valores son iguales si ningún camino
+  desde ellos llega a algo distinto.
+* `emit` no admite, ni dentro de otro valor, un resultado sin manejar.
+* Lo que un cursor lee de un `format` con `meta` no tiene `meta`: no puede
+  guardarse donde se guarda lo que da `inspect`.
 * Las firmas se declaran; dentro de una función los tipos se infieren.
 * No hay conversiones implícitas (`as`). El desbordamiento aritmético es un error.
 * Módulos: un archivo es un módulo. Ver §6.1.
@@ -358,6 +365,7 @@ El compilador define:
 
 | Anotación | Dónde | Efecto |
 |---|---|---|
+| `@lazy` | campo `[n]u8` de un `layout` | Sus bytes se quedan en el archivo: es un `Binary`. |
 | `@override` | método | Obligatoria al redefinir un método heredado. |
 | `@test`, `@test(args: [..])` | función | La ejecuta `lunitte test`. |
 | `@deprecated("motivo")` | declaración, campo, variante o método | Usarlo produce un aviso, salvo desde algo también obsoleto. |

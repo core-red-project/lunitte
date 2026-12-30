@@ -15,8 +15,9 @@ const MAX_PAGES: usize = 16;
 ///
 /// Guarantees:
 /// - Reads are performed on demand through a bounded page cache.
-/// - Snapshot consistency (`ResourceStat`) is checked on every read;
-///   concurrent modifications abort with `IoError::ConcurrentModification`.
+/// - Snapshot consistency (`ResourceStat`) is checked whenever the resource is
+///   read again; a concurrent modification aborts with
+///   `IoError::ConcurrentModification`. Cached pages are what it held before.
 #[derive(Debug)]
 pub struct BinarySession {
     id: ResourceId,
@@ -92,7 +93,6 @@ impl BinarySession {
             _ => return Err(out_of_range.into()),
         }
         let byte_len = usize::try_from(len.0).map_err(|_| out_of_range)?;
-        self.ensure_unchanged(host)?;
         let offset = Offset(self.base + offset.0);
 
         let page = offset.0 / PAGE_SIZE;
@@ -101,12 +101,16 @@ impl BinarySession {
             return Ok(ByteView::new(&[]));
         }
         if start + len.0 > PAGE_SIZE {
+            self.ensure_unchanged(host)?;
             self.scratch.resize(byte_len, 0);
             fill(host, self.id, offset, &mut self.scratch)?;
             return Ok(ByteView::new(&self.scratch));
         }
 
+        // A page already read is what the file held then, so only going back to
+        // the file asks whether it changed. A caller asks again when it is done.
         if !self.pages.contains_key(&page) {
+            self.ensure_unchanged(host)?;
             // Parsing is mostly sequential, so the lowest page is the stalest.
             if self.pages.len() >= MAX_PAGES {
                 self.pages.pop_first();

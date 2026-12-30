@@ -618,8 +618,15 @@ impl<'p> Lower<'p> {
             // What is wanted, the cursor over it, and the codec.
             let mut refs = vec![false, false, true];
             let first = refs.len() as u32;
+            // The error of a codec that cannot fail is a word nobody writes.
+            let fails = matches!(codec.ret, Ty::Fallible(..));
+            if !fails {
+                refs.push(false);
+            }
+            let returned = refs.len() as u32;
             refs.extend(&answer);
-            let dsts: Vec<Reg> = (first..refs.len() as u32).collect();
+            let supplied: Vec<Reg> = (first..refs.len() as u32).collect();
+            let dsts: Vec<Reg> = (returned..refs.len() as u32).collect();
             let code = vec![
                 Inst::Native {
                     dsts: vec![0, 1],
@@ -637,7 +644,7 @@ impl<'p> Lower<'p> {
                 Inst::Native {
                     dsts: Vec::new(),
                     op: Native::CodecSupply(codec.kind),
-                    args: dsts,
+                    args: supplied,
                     site,
                 },
             ];
@@ -750,7 +757,8 @@ impl<'p> Lower<'p> {
     fn form(&mut self, ty: &Ty) -> Result<Form> {
         Ok(match ty {
             Ty::Quad | Ty::Int(128, _) => Form::Wide,
-            Ty::Bool | Ty::Int(..) | Ty::Float(_) => Form::Word,
+            // A `Binary` is the number of its file.
+            Ty::Bool | Ty::Int(..) | Ty::Float(_) | Ty::Binary => Form::Word,
             Ty::Str => Form::Str,
             Ty::Bytes => Form::Bytes,
             Ty::List(item) => {
@@ -779,8 +787,9 @@ impl<'p> Lower<'p> {
             let mut subst = found.subst.clone();
             subst.insert("Self".to_owned(), owner.clone());
             let ret = self.returned(found.decl, &subst)?;
-            let Ty::Fallible(value, _) = &ret else {
-                return Err(self.unsupported("a codec that cannot fail"));
+            let value = match &ret {
+                Ty::Fallible(value, _) => value,
+                infallible => infallible,
             };
             let Some(kind) = answer_kind(value) else {
                 return Err(self.unsupported("what this codec returns"));
@@ -871,6 +880,12 @@ impl<'p> Lower<'p> {
     fn written(&self, ty: &TypeExpr, subst: &Subst) -> Result<Ty> {
         Ok(match ty {
             TypeExpr::Void => Ty::Void,
+            TypeExpr::Tuple(items) => Ty::Tuple(
+                items
+                    .iter()
+                    .map(|t| self.written(t, subst))
+                    .collect::<Result<_>>()?,
+            ),
             TypeExpr::Slice(elem) | TypeExpr::Array { elem, .. } => {
                 list_of(self.written(elem, subst)?)
             }
@@ -1653,6 +1668,11 @@ impl<'p> Lower<'p> {
                 Self::unify(p, &BYTE, generics, subst);
             }
             (TypeExpr::Ref { inner, .. }, f) => Self::unify(inner, behind(f), generics, subst),
+            (TypeExpr::Tuple(items), Ty::Tuple(f)) => {
+                for (p, f) in items.iter().zip(f) {
+                    Self::unify(p, f, generics, subst);
+                }
+            }
             (
                 TypeExpr::Generic { args, .. },
                 Ty::Struct(_, f) | Ty::Class(_, f) | Ty::Interface(_, f) | Ty::Enum(_, f),
@@ -2390,6 +2410,9 @@ impl<'p> Lower<'p> {
         {
             self.frame.blocks[copy.0].0[copy.1] = Inst::Move(held, list.regs[0]);
         }
+        if list.ty == Ty::Bytes {
+            self.hold_start(held, test, after);
+        }
         self.goto(after);
         Ok(())
     }
@@ -2410,6 +2433,70 @@ impl<'p> Lower<'p> {
             }
         }
         found
+    }
+
+    /// In a loop over bytes where nothing can move the heap or grow the list,
+    /// finds where the bytes start once, before it.
+    fn hold_start(&mut self, held: Reg, test: u32, after: u32) {
+        let still = |inst: &Inst| {
+            matches!(
+                inst,
+                Inst::Const(..)
+                    | Inst::Move(..)
+                    | Inst::Bin(..)
+                    | Inst::Cmp(..)
+                    | Inst::Cast { .. }
+                    | Inst::Not(..)
+                    | Inst::Float(..)
+                    | Inst::Convert { .. }
+                    | Inst::Load(..)
+                    | Inst::Store(..)
+                    | Inst::Len(..)
+                    | Inst::Get { .. }
+                    | Inst::Each { .. }
+                    | Inst::Set { .. }
+                    | Inst::Open(..)
+                    | Inst::Byte { .. }
+                    | Inst::Step(..)
+                    | Inst::BytesEq(..)
+                    | Inst::Assert(..)
+                    | Inst::Present(..)
+            )
+        };
+        // The loop: its blocks and those made since, all but the one it leaves by.
+        let inside = |at: usize| at >= test as usize && at != after as usize;
+        let loops = self.frame.blocks.iter().enumerate().filter(|b| inside(b.0));
+        if loops.flat_map(|(_, b)| &b.0).any(|i| !still(i)) {
+            return;
+        }
+        let start = self.reg(false);
+        for (at, (code, ..)) in self.frame.blocks.iter_mut().enumerate() {
+            if !inside(at) {
+                continue;
+            }
+            for inst in code {
+                if let Inst::Each {
+                    dsts, list, index, ..
+                } = inst
+                    && *list == held
+                {
+                    *inst = Inst::Byte {
+                        dst: dsts[0],
+                        start,
+                        index: *index,
+                    };
+                }
+            }
+        }
+        // The block that jumps into the loop.
+        let entry = self
+            .frame
+            .blocks
+            .iter()
+            .position(|b| matches!(&b.1, Some(Term::Jump(to)) if *to == test));
+        if let Some(entry) = entry {
+            self.frame.blocks[entry].0.push(Inst::Open(start, held));
+        }
     }
 
     fn for_stream(&mut self, binding: &str, stream: &Val, body: &'p ast::Block) -> Result {
@@ -3020,12 +3107,13 @@ impl<'p> Lower<'p> {
         Ok(())
     }
 
-    /// What a cursor reads of a `format` has no `meta`, so it is held unlike
-    /// what `inspect` gives: one cannot go where the other is.
-    // shortcut: refused; give both the same layout when a program needs it.
+    /// What a cursor reads of a `format` with `meta` does not have it, so it
+    /// is another kind of value than what `inspect` gives.
     fn same_record(&self, wanted: &Ty, found: &Ty) -> Result {
         if matches!(wanted, Ty::Record(_)) && wanted != found {
-            return Err(self.unsupported("mixing what a cursor and `inspect` read"));
+            return Err(self.fail(
+                "what a cursor reads has no `meta`: it cannot be held with what `inspect` gives",
+            ));
         }
         Ok(())
     }

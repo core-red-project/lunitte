@@ -272,7 +272,7 @@ fn format_constructs_are_typed() {
     rejects(&use_it("emit v.body.a;"), "has no field `a`");
     rejects(
         "format F { layout { a: [1]u8 via Nope } }",
-        "unknown type `Nope`",
+        "`Nope` is not a codec",
     );
     rejects("format F { layout { n: u8 via Deflate } }", "via on a non");
     rejects("format F { layout { n: u8 derive open(1) } }", "open(..)");
@@ -709,5 +709,73 @@ fn an_annotation_as_an_argument() {
     rejects(
         "annotation a(x: a = @a()); fn f() {}",
         "cannot contain itself",
+    );
+}
+
+#[test]
+fn a_result_cannot_be_emitted_however_deep() {
+    let f = "fn f() -> u8 ! IoError { return 1; }";
+    rejects(&format!("{f} fn g() {{ emit [f()]; }}"), "cannot emit");
+    rejects(
+        &format!("{f} fn g() {{ emit (1, Some(f())); }}"),
+        "cannot emit",
+    );
+}
+
+#[test]
+fn tuples_and_grouping_are_written_types() {
+    accepts("fn f() -> (u32, str) { return (1, \"a\"); } fn g(x: ([]u8)?) {}");
+    rejects("fn f() -> (u32, str) { return (1, 2); }", "expected");
+    rejects("fn f(x: ([]u8)?) -> []u8 { return x; }", "found `([]u8)?`");
+    rejects("struct S { a: (S, u8) }", "cannot contain itself");
+}
+
+#[test]
+fn a_read_record_is_not_an_inspected_one() {
+    let format = "format F { layout { n: u8 } meta { twice: layout.n } }";
+    // Checked even though nothing calls `g`.
+    let g = |body: &str| {
+        format!(
+            "{format} fn g(file: File, c: &mut Cursor) -> void ! IoError, ParseError, BoundsError \
+             with cap::read(file) {{ {body} }}"
+        )
+    };
+    rejects(
+        &g(
+            "match inspect file using F { Ok(found) -> { let mut a = found; a = try c.read::<F>(); emit a; }, Err(e) -> emit e, }",
+        ),
+        "has no `meta`",
+    );
+    // Every way of putting the two together.
+    for mix in ["let l = [a, b];", "let mut x = a; x = b;"] {
+        rejects(
+            &g(&format!(
+                "match inspect file using F {{ Ok(a) -> {{ let b = try c.read::<F>(); {mix} }}, Err(e) -> emit e, }}"
+            )),
+            "has no `meta`",
+        );
+    }
+    rejects(&g("let a = try c.read::<F>(); emit a.meta;"), "meta");
+    accepts(&g("let a = try c.read::<F>(); emit a.n;"));
+}
+
+#[test]
+fn lazy_is_for_bytes_still_in_the_file() {
+    accepts("format F { layout { n: u8, @lazy data: [n]u8 } meta { d: layout.data } }");
+    for field in [
+        "a: u8",
+        "a: [4]u16le",
+        "a: [4]u8 via Zlib",
+        "a: [4]u8 via Deflate",
+    ] {
+        rejects(
+            &format!("format F {{ layout {{ @lazy {field} }} }}"),
+            "`@lazy` needs",
+        );
+    }
+    rejects("struct S { @lazy a: u8 }", "`@lazy` is not valid here");
+    rejects(
+        "format F { layout { @lazy(1) a: [4]u8 } }",
+        "`@lazy` is not valid here",
     );
 }

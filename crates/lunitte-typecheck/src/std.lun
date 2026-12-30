@@ -26,6 +26,7 @@ class File {
 class Binary {
     pub fn cursor(&self) -> Cursor;
     pub fn len(&self) -> ByteCount;
+    pub fn stream(&self, chunk: usize) -> Stream;
 }
 
 class Cursor {

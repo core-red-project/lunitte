@@ -1,0 +1,9 @@
+(("(12, 12, 12, Binary)
+\u{b}hel
+\u{b}hell
+(5, 7)
+7ba35b875d67cfed6d93512bb5c4372175f72c49fde2df64c7b6c39e34c9dcb9
+(11, \"hel\")
+12
+", "p.lun:36:5: runtime error: IoError: ConcurrentModification
+", Some(2)), [12, 11, 11, 101, 108, 108, 111, 32, 119, 111, 114, 108, 100])
