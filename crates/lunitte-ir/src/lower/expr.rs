@@ -340,12 +340,18 @@ impl<'p> Lower<'p> {
                     return self.wide(op, from.regs, &to);
                 }
                 let out = self.result(to.clone(), false);
+                let (source, target) = (int_of(&from.ty), int_of(&to));
+                // A conversion that cannot fail is the same word.
+                if target.covers(source) {
+                    self.emit(Inst::Move(out.regs[0], from.regs[0]));
+                    return Ok(out);
+                }
                 let site = self.frame.site;
                 self.emit(Inst::Cast {
                     dst: out.regs[0],
                     src: from.regs[0],
-                    from: int_of(&from.ty),
-                    to: int_of(&to),
+                    from: source,
+                    to: target,
                     site,
                 });
                 Ok(out)

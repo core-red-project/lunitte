@@ -89,6 +89,8 @@ pub(crate) struct Code {
 
 pub(crate) struct Run {
     pub code: Vec<Inst>,
+    /// How the block ends, once the jumps after it are joined to it.
+    pub end: Term,
     /// The comparison that decides the `Branch` the block ends in: its
     /// operator, whether signed, and what it compares.
     pub test: Option<(CmpOp, bool, Reg, Reg)>,
@@ -100,7 +102,8 @@ pub(crate) fn prepare(f: &Function) -> Code {
     let (reads, writes) = counts(&mut f);
     let mut start = vec![0; f.refs.len()];
     let params = f.params;
-    let blocks = f
+    let pads: Vec<_> = f.blocks.iter().map(|b| b.pad).collect();
+    let mut blocks: Vec<Run> = f
         .blocks
         .into_iter()
         .map(|mut block| {
@@ -122,9 +125,39 @@ pub(crate) fn prepare(f: &Function) -> Code {
             }
             Run {
                 code: block.code,
+                end: block.end,
                 test,
             }
         })
         .collect();
+    join(&mut blocks, &pads);
     Code { start, blocks }
+}
+
+/// Longest block that is copied to where a jump leads to it.
+const SHORT: usize = 4;
+
+/// Copies a short block to the end of the one that jumps to it, so that a loop
+/// does not go around through blocks that are empty or hold one instruction.
+/// Both have to run the same `defer`s on a trap.
+fn join(blocks: &mut [Run], pads: &[Option<u32>]) {
+    for at in 0..blocks.len() {
+        // Bounded: blocks may jump in a circle.
+        for _ in 0..4 {
+            let Term::Jump(to) = blocks[at].end else {
+                break;
+            };
+            let to = to as usize;
+            if to == at || pads[to] != pads[at] || blocks[to].code.len() > SHORT {
+                break;
+            }
+            let (code, end, test) = (
+                blocks[to].code.clone(),
+                blocks[to].end.clone(),
+                blocks[to].test,
+            );
+            blocks[at].code.extend(code);
+            (blocks[at].end, blocks[at].test) = (end, test);
+        }
+    }
 }

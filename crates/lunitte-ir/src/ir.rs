@@ -42,6 +42,16 @@ impl IntTy {
         signed: true,
     };
 
+    /// Whether every value of `from` is one of `self`.
+    #[must_use]
+    pub fn covers(self, from: Self) -> bool {
+        if self.signed == from.signed {
+            self.bits >= from.bits
+        } else {
+            self.signed && self.bits > from.bits
+        }
+    }
+
     /// Whether the word holding a value of `from` also is one of `self`.
     #[must_use]
     pub fn holds(self, from: Self, word: u64) -> bool {
@@ -596,6 +606,32 @@ impl Program {
             codecs: self.codecs.clone(),
             wires: self.wires.clone(),
             forms: self.forms.clone(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::IntTy;
+
+    /// A conversion that `covers` drops has no check left, so it has to hold
+    /// the smallest and largest value of where it comes from.
+    #[test]
+    fn what_covers_a_type_holds_its_ends() {
+        let all = [8, 16, 32, 64]
+            .into_iter()
+            .flat_map(|bits| [false, true].map(|signed| IntTy { bits, signed }));
+        for from in all.clone() {
+            let span = 1_i128 << from.bits;
+            let ends = if from.signed {
+                [-span / 2, span / 2 - 1]
+            } else {
+                [0, span - 1]
+            };
+            for to in all.clone() {
+                let holds = ends.iter().all(|v| to.holds(from, *v as u64));
+                assert_eq!(to.covers(from), holds, "{from:?} to {to:?}");
+            }
         }
     }
 }

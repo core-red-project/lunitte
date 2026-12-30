@@ -306,7 +306,7 @@ impl<'a> Vm<'a> {
                 if self.ticks == 0 && self.deadline.is_some_and(|d| Instant::now() >= d) {
                     return Err(exceeded(limits::TIME_EXCEEDED));
                 }
-                match &function.blocks[block].end {
+                match &runs[block].end {
                     Term::Jump(to) => (block, at) = (*to as usize, 0),
                     Term::Branch(c, yes, no) => {
                         let holds = match runs[block].test {
