@@ -46,6 +46,10 @@ fn form(out: &mut Vec<u8>, f: &Form) {
             number(out, *layout as usize);
             form(out, item);
         }
+        Form::Held(inner) => {
+            out.push(7);
+            form(out, inner);
+        }
         Form::Record(fields) => {
             out.push(4);
             number(out, fields.len());
@@ -64,10 +68,6 @@ fn shape(out: &mut Vec<u8>, s: &Shape) {
         Shape::Float => out.push(10),
         Shape::Quad => out.push(11),
         Shape::Identity => out.push(12),
-        Shape::Absent(words) => {
-            out.push(13);
-            number(out, *words as usize);
-        }
         Shape::File => out.push(16),
         Shape::Directory => out.push(17),
         Shape::Handle(name) => {
@@ -76,6 +76,10 @@ fn shape(out: &mut Vec<u8>, s: &Shape) {
         }
         Shape::Behind(inner) => {
             out.push(15);
+            shape(out, inner);
+        }
+        Shape::Held(inner) => {
+            out.push(19);
             shape(out, inner);
         }
         Shape::Maybe(inner) => {
@@ -309,6 +313,7 @@ impl Reader<'_> {
             5 => Form::Wide,
             1 => Form::Str,
             2 => Form::Bytes,
+            7 => Form::Held(Box::new(self.form()?)),
             3 => Form::List(self.number()?, Box::new(self.form()?)),
             4 => Form::Record(self.all(|r| Some((r.string()?, r.form()?)))?),
             _ => return None,
@@ -325,8 +330,8 @@ impl Reader<'_> {
             10 => Shape::Float,
             11 => Shape::Quad,
             12 => Shape::Identity,
-            13 => Shape::Absent(self.number()?),
             14 => Shape::Maybe(Box::new(self.shape()?)),
+            19 => Shape::Held(Box::new(self.shape()?)),
             15 => Shape::Behind(Box::new(self.shape()?)),
             16 => Shape::File,
             17 => Shape::Directory,

@@ -43,10 +43,10 @@ pub enum Shape {
     Quad,
     /// What `identity` finds: the name of a `format`, then the file.
     Identity,
-    /// A layer no clause asked for: this many words with nothing in them.
-    Absent(u32),
     /// A value, or nothing when its first word is 0.
     Maybe(Box<Shape>),
+    /// A word that says whether there is a value, then its words.
+    Held(Box<Shape>),
     /// What is elsewhere: an object, and the position of the value in it.
     Behind(Box<Shape>),
     /// A number of the runtime, shown as the path it has.
@@ -73,8 +73,8 @@ impl Shape {
         match self {
             Self::Int(t) if t.bits == 128 => 2,
             Self::Quad | Self::Identity | Self::Behind(_) => 2,
-            Self::Absent(words) => *words as usize,
             Self::Maybe(inner) => inner.words(),
+            Self::Held(inner) => 1 + inner.words(),
             Self::Int(_)
             | Self::Float
             | Self::Bool
@@ -505,9 +505,7 @@ impl Heap {
     ) -> bool {
         match shape {
             // A layer no clause asked for holds zeros.
-            Shape::Int(_) | Shape::Bool | Shape::Absent(_) => {
-                a[..shape.words()] == b[..shape.words()]
-            }
+            Shape::Int(_) | Shape::Bool => a[..shape.words()] == b[..shape.words()],
             // Two handles can stand for the same number.
             Shape::File | Shape::Directory | Shape::Handle(_) => {
                 self.number(a[0]) == self.number(b[0])
@@ -517,6 +515,13 @@ impl Heap {
             Shape::Str | Shape::Bytes | Shape::Identity => self.same_bytes(a[0], b[0]),
             Shape::Tuple(items) => self.each(items.iter(), a, b, pending),
             Shape::Struct(_, fields) => self.each(fields.iter().map(|f| &f.1), a, b, pending),
+            Shape::Held(inner) => {
+                if a[0] == 0 || b[0] == 0 {
+                    a[0] == b[0]
+                } else {
+                    self.same(inner, &a[1..], &b[1..], pending)
+                }
+            }
             Shape::Maybe(inner) => {
                 if a[0] == 0 || b[0] == 0 {
                     a[0] == b[0]
@@ -797,7 +802,6 @@ impl Heap {
                 self.write(shapes, out, &Shape::Str, words, depth + 1);
                 out.push_str(" }");
             }
-            Shape::Absent(_) => out.push_str("void"),
             Shape::File | Shape::Directory => {
                 let paths = &self.paths[usize::from(matches!(shape, Shape::Directory))];
                 if let Some(path) = paths.get(index(self.number(words[0]))) {
@@ -808,6 +812,13 @@ impl Heap {
             Shape::Behind(inner) => {
                 let words = self.lent(inner, words);
                 self.write(shapes, out, inner, &words, depth);
+            }
+            Shape::Held(inner) => {
+                if words[0] == 0 {
+                    out.push_str("void");
+                } else {
+                    self.write(shapes, out, inner, &words[1..], depth);
+                }
             }
             Shape::Maybe(inner) => {
                 if words[0] == 0 {

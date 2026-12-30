@@ -895,6 +895,8 @@ fn lowers(program: &Program, facts: &Facts) -> Result<(), Problem> {
     lower(program, facts)
         .map(drop)
         .and_then(|()| tests())
+        // Last, so that what a root reaches is reported as `run` would.
+        .and_then(|()| lunitte_ir::lower_all(program, facts))
         .map_err(|e| Problem {
             module: e.module,
             span: e.span,

@@ -12,7 +12,7 @@ install:
 
 # Run CLI against the syntax baseline example
 dev:
-    cargo run -p lunitte-cli -- lex example.txt
+    cargo run -p lunitte-cli -- lex examples/tour.lun
 
 # Produce build artifacts for all workspace crates
 build:

@@ -1,0 +1,221 @@
+// A walk through the language: a declared format, layered inspection, cursors and
+// streams, directories and archives, patching, and annotations over user types.
+//
+//     lunitte run  examples/tour.lun image.png archive.zip photos
+//     lunitte test examples/tour.lun
+use std::{Archive, Digest, Directory, File};
+
+/// What each outcome of an audit is called in a report.
+@target(variant)
+annotation label(title: str, failure: bool = false);
+
+// 1. DECLARATIVE: identity, structure, meta and checksums
+format Png {
+    mime: "image/png",
+    ext:  ["png"],
+
+    sig @0 {
+        b"\x89PNG\r\n\x1a\n"
+    }
+
+    // `chunk` is an intrinsic construct:
+    //   { len: u32be, kind: [4]u8, data: [len]u8, crc: u32be }
+    // `crc verify` distinguishes reading a checksum from verifying it.
+    layout @8 {
+        ihdr: chunk b"IHDR" {
+            data: struct {
+                width:       u32be,
+                height:      u32be,
+                bit_depth:   u8,
+                color_type:  u8,
+                compression: u8,
+                filter:      u8,
+                interlace:   u8,
+            },
+            crc: u32be verify CRC32 { covers: kind..data },
+        },
+
+        // `as current` scopes each repeated element; `until` is inclusive (includes IEND)
+        chunks: repeat chunk as current {
+            data: [len]u8,
+            crc:  u32be verify CRC32 { covers: kind..data },
+        } until current.kind == b"IEND",
+    }
+
+    meta {
+        width:     layout.ihdr.data.width,
+        height:    layout.ihdr.data.height,
+        bit_depth: layout.ihdr.data.bit_depth,
+    }
+}
+
+// 2. LAYERED INSPECTION, CAPABILITIES AND EXPLICIT ERRORS
+enum AuditReport {
+    @label("valid PNG")
+    Valid(u32),
+    @label("damaged PNG", failure: true)
+    Corrupt(Signature),
+    @label("not a PNG")
+    Unknown(Signature),
+}
+
+fn audit_image(path: Path) -> AuditReport ! IoError, FormatError
+    with cap::read(path)
+{
+    let file = try File::open(path, OpenMode::ReadOnly);
+    defer file.close();
+
+    // Each layer is read only if asked for, and `inspect` never writes.
+    let report = inspect file { identity, structure using Png };
+
+    match (report.identity.matches(Png), report.structure.ok) {
+        (true, true) -> {
+            let png = try inspect file using Png;
+            return AuditReport::Valid(png.meta.width);
+        },
+        (true, false) -> return AuditReport::Corrupt(report.identity.sig),
+        (false, _) -> return AuditReport::Unknown(report.identity.sig),
+    }
+}
+
+// 3. VIEWS, CURSORS AND STREAMS
+struct CustomHeader {
+    magic:          []u8,
+    version:        u16,
+    flags:          u16,
+    payload_length: u32,
+}
+
+fn inspect_header(file: &File) -> str ! IoError, BoundsError {
+    let bin: Binary = file.binary();
+    let header: ByteView = try bin[0..16];
+    return header.encode(Encoding::Hex);
+}
+
+fn parse_custom(bin: &Binary) -> CustomHeader ! ParseError, BoundsError {
+    let mut cursor = bin.cursor();
+
+    let magic          = try cursor.read::<[4]u8>();
+    let version        = try cursor.read::<u16be>();
+    let flags          = try cursor.read::<u16be>();
+    let payload_length = try cursor.read::<u32be>();
+
+    return CustomHeader { magic, version, flags, payload_length };
+}
+
+fn hash_large_file(file: &File) -> []u8 ! IoError {
+    let stream: Stream = file.stream(64 * 1024);
+    let mut hasher = Digest::sha256();
+
+    // `try stream` propagates read errors met while iterating.
+    for chunk: ByteView in try stream {
+        hasher.update(chunk);
+    }
+
+    return hasher.finalize();
+}
+
+// 4. DIRECTORIES AND ARCHIVES: identity is not decided by the name
+fn scan_package(path: Path) -> void ! IoError
+    with cap::read(path)
+{
+    let archive = try Archive::open(path);
+    defer archive.close();
+
+    for entry in archive.entries() {
+        emit inspect entry { path, identity, meta { size } };
+    }
+}
+
+fn find_pngs(path: Path) -> void ! IoError
+    with cap::read(path)
+{
+    let dir = try Directory::open(path);
+    defer dir.close();
+
+    for file: File in try dir.walk() {
+        if file.matches(Png) {
+            emit file.path();
+        }
+    }
+}
+
+// 5. MUTATION IS SEPARATE: close explicitly when a flush error matters
+fn patch_header(path: Path, magic: ByteView) -> void ! IoError, BoundsError
+    with cap::read(path), cap::write(path)
+{
+    let mut file = try File::open(path, OpenMode::ReadWrite);
+
+    try file.write_all_at(0 as Offset, magic);
+    try file.flush();
+    try file.close();
+}
+
+fn main(args: []Path) -> void ! IoError, FormatError, BoundsError, ParseError
+    with cap::read(args[0]), cap::read(args[1]), cap::read(args[2])
+{
+    match try audit_image(args[0]) {
+        Valid(width) -> emit ("valid, pixels wide:", width),
+        Corrupt(found) -> emit ("damaged", found),
+        Unknown(found) -> emit ("not a PNG", found),
+    }
+
+    let file = try File::open(args[0], OpenMode::ReadOnly);
+    defer file.close();
+    emit try inspect_header(&file);
+    let bin = file.binary();
+    let header = try parse_custom(&bin);
+    emit header.version;
+    emit (try hash_large_file(&file)).encode(Encoding::Hex);
+
+    try scan_package(args[1]);
+    try find_pngs(args[2]);
+
+    // Read back while compiling: the titles are all the program keeps.
+    for entry in label::members(AuditReport) {
+        match entry {
+            (name, label) -> emit (name, label.title, label.failure),
+        }
+    }
+}
+
+@test
+fn every_outcome_has_a_title() {
+    let mut failures = 0;
+    for entry in label::members(AuditReport) {
+        match entry {
+            (_, label) if label.failure -> failures = failures + 1,
+            _ -> {},
+        }
+    }
+    assert(failures == 1);
+}
+
+@test(args: ["fixtures/not_a.png"])
+fn a_text_file_is_not_a_png(args: []Path) -> void ! IoError, FormatError
+    with cap::read(args[0])
+{
+    let found = match try audit_image(args[0]) {
+        Unknown(_) -> true,
+        _ -> false,
+    };
+    assert(found);
+}
+
+@test(args: ["fixtures/tiny.png"])
+fn a_png_is_read_at_every_level(args: []Path) -> void ! IoError, FormatError, BoundsError, ParseError
+    with cap::read(args[0])
+{
+    let width = match try audit_image(args[0]) {
+        Valid(width) -> width,
+        _ -> 0,
+    };
+    assert(width == 2);
+
+    let file = try File::open(args[0], OpenMode::ReadOnly);
+    defer file.close();
+    let bin = file.binary();
+    let header = try parse_custom(&bin);
+    assert(header.magic == b"\x89PNG");
+    assert((try hash_large_file(&file)).len() == 32);
+}

@@ -20,6 +20,8 @@ pub enum Form {
     Record(Vec<(String, Form)>),
     /// A handle of a file, for the number of one.
     Handle,
+    /// 1 and the value, or all zeros when there is none.
+    Held(Box<Form>),
 }
 
 impl Form {
@@ -29,6 +31,7 @@ impl Form {
         match self {
             Self::Record(fields) => fields.iter().map(|f| f.1.words()).sum(),
             Self::Wide => 2,
+            Self::Held(inner) => 1 + inner.words(),
             _ => 1,
         }
     }
@@ -41,6 +44,7 @@ impl Form {
             (Self::Bytes, Value::Bytes(b)) => text(b.len()),
             (Self::Bytes, Value::List(items)) => text(items.len()),
             (Self::Handle, _) => Heap::HANDLE,
+            (Self::Held(inner), _) => inner.need(value),
             (Self::List(_, item), Value::List(items)) => {
                 // The data grows by doubling.
                 Heap::NEW_LIST
@@ -91,6 +95,10 @@ impl Form {
                     }
                 }
                 out.push(list);
+            }
+            (Self::Held(inner), _) => {
+                out.push(1);
+                inner.write(heap, value, out);
             }
             (Self::Record(fields), _) => {
                 for (name, form) in fields {

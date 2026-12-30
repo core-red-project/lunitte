@@ -100,6 +100,7 @@ fn damaged_input_is_refused_not_crashed_on() {
         "examples/audit.lun",
         "examples/audit_pngs.lun",
         "examples/list_zip.lun",
+        "examples/tour.lun",
         "formats/zip.lun",
     ];
 

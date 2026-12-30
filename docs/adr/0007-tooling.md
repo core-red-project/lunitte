@@ -21,13 +21,16 @@ gave it. The language server carried the last three shortcuts of Foundation.
   discards them all, since a module or a manifest may have appeared.
 - After a `.`, the file is checked with a marker where the name is being typed,
   and the checker says what a value of that type has. Completion, go to
-  definition and hover use it. The parser needs no error recovery.
+  definition and hover use it. The parser needs no error recovery: a top-level
+  declaration that does not parse is left out of that check, and so is the rest
+  of the one being typed in when it is what fails.
 
 ## Consequences
 
 - Typing checks only the programs that read the file being typed.
-- Completion after a `.` costs one more check, and up to six when the statement
-  is unfinished.
-- A file broken somewhere else still offers every member.
+- Completion after a `.` costs one more check, a few when the statement is
+  unfinished: about a millisecond on `examples/tour.lun`.
+- A statement that does not parse before the cursor, in the same declaration,
+  still offers every member.
 - A formatted file is a new file: it keeps its permissions, and hard links to the
   old one keep the old text. On WASI permissions are not kept.

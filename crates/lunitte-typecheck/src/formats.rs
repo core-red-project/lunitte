@@ -3,7 +3,7 @@
 use crate::checker::TypeError;
 use crate::types::{Record, Type};
 use lunitte_core::PrimitiveType;
-use lunitte_syntax::ast::{BinaryOp, Expr, FieldSpec, FormatDecl, LayoutField, TypeExpr};
+use lunitte_syntax::ast::{BinaryOp, Expr, FieldSpec, FormatDecl, LayoutField, TypeExpr, UnaryOp};
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
@@ -239,11 +239,19 @@ impl<'a> FormatCheck<'a> {
                 self.expr(index);
             }
             Expr::As { expr, .. } => self.expr(expr),
-            Expr::Binary { left, right, .. } => {
+            Expr::Binary { op, left, right } if *op != BinaryOp::Same => {
                 self.expr(left);
                 self.expr(right);
             }
-            _ => {}
+            Expr::Unary { op, expr } if !matches!(op, UnaryOp::Ref | UnaryOp::RefMut) => {
+                self.expr(expr);
+            }
+            Expr::Int(_) | Expr::Bytes(_) | Expr::Str(_) | Expr::Bool(_) => {}
+            // What the engine cannot evaluate is refused here, not on a file.
+            _ => self.errors.push(TypeError::Invalid {
+                context: self.format.to_owned(),
+                message: "a `format` cannot use this kind of expression".to_owned(),
+            }),
         }
     }
 }
@@ -444,6 +452,14 @@ pub(crate) fn primitive_type(primitive: PrimitiveType) -> Type {
     }
 }
 
+/// What one item of a list is.
+fn element(list: Type) -> Type {
+    match list {
+        Type::Slice(item) | Type::Array(item) => *item,
+        _ => Type::Unknown,
+    }
+}
+
 fn meta_type(expr: &Expr, layout: &Type) -> Type {
     match expr {
         Expr::Field { target, field } => match meta_type(target, layout) {
@@ -454,6 +470,12 @@ fn meta_type(expr: &Expr, layout: &Type) -> Type {
             _ => Type::Unknown,
         },
         Expr::Ident(name) if name == "layout" => layout.clone(),
+        Expr::Index { target, .. } => element(meta_type(target, layout)),
+        Expr::Call { callee, args, .. }
+            if matches!(&**callee, Expr::Ident(n) if n == "find") && !args.is_empty() =>
+        {
+            element(meta_type(&args[0], layout))
+        }
         Expr::Int(_) => Type::Int(Some("u64")),
         Expr::Call { callee, .. } if matches!(&**callee, Expr::Ident(n) if n == "len") => {
             Type::Int(Some("usize"))
@@ -461,7 +483,7 @@ fn meta_type(expr: &Expr, layout: &Type) -> Type {
         Expr::Bool(_) => Type::Bool,
         Expr::Str(_) => Type::Str,
         Expr::Bytes(_) => Type::Slice(Box::new(Type::Int(Some("u8")))),
-        Expr::As { expr, .. } => meta_type(expr, layout),
+        Expr::As { expr, .. } | Expr::Unary { expr, .. } => meta_type(expr, layout),
         Expr::Binary { op, left, .. } => match op {
             BinaryOp::Add
             | BinaryOp::Sub

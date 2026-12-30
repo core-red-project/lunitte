@@ -1,0 +1,10 @@
+("(\"valid, pixels wide:\", 2)
+89504e470d0a1a0a0000000d49484452
+3338
+fe441064620b1ee5d9e3360bd9faeba0216ed8b32ea6326c53dba191bbc70b72
+{ identity: { format: \"unknown\" }, structure: void, meta: { size: 2 } }
+../fixtures/tiny.png
+(\"Valid\", \"valid PNG\", false)
+(\"Corrupt\", \"damaged PNG\", true)
+(\"Unknown\", \"not a PNG\", false)
+", "", Some(0))

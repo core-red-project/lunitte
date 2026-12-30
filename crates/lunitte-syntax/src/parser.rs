@@ -1806,20 +1806,27 @@ mod tests {
 
     #[test]
     fn parses_example_baseline_end_to_end() {
-        let src = include_str!("../../../example.txt");
+        let src = include_str!("../../../examples/tour.lun");
         let Ok(tokens) = lex(src) else {
-            panic!("example.txt should lex cleanly");
+            panic!("tour.lun should lex cleanly");
         };
         let Ok(program) = parse(&tokens) else {
             if let Err(err) = parse(&tokens) {
-                panic!("example.txt should parse cleanly: {err}");
+                panic!("tour.lun should parse cleanly: {err}");
             }
             unreachable!();
         };
-        assert_eq!(program.items.len(), 10);
-        assert!(matches!(&program.items[0], Item::Format(f) if f.name == "Png"));
-        assert!(matches!(&program.items[1], Item::Fn(f) if f.name == "audit_image"));
-        assert!(matches!(&program.items[7], Item::Fn(f) if f.name == "patch_header"));
+        for name in ["Png", "AuditReport", "audit_image", "patch_header", "main"] {
+            assert!(
+                program.items.iter().any(|item| match item {
+                    Item::Format(f) => f.name == name,
+                    Item::Enum(e) => e.name == name,
+                    Item::Fn(f) => f.name == name,
+                    _ => false,
+                }),
+                "{name}"
+            );
+        }
     }
 
     #[test]

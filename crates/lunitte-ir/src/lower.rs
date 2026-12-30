@@ -59,10 +59,13 @@ enum Ty {
     Ref(Box<Ty>),
     /// What `identity` finds: the name of a `format`, then the file.
     Identity,
-    /// A layer of a report that no clause asked for.
-    Absent(Box<Ty>),
     /// A value that may not be there: its first word is then 0.
     Maybe(Box<Ty>),
+    /// A word that says whether there is a value, then the value: a layer of a
+    /// report no clause asked for, or a key of `meta` that could not be computed.
+    Held(Box<Ty>),
+    /// The `meta` of a report: an object that says which keys it has.
+    Metadata,
     /// What a `format` reads: its fields, held like those of a `struct`.
     Record(Vec<(String, Ty)>),
     /// What a call that can fail yields: the error, or 0, and the value.
@@ -84,6 +87,15 @@ fn structure() -> Ty {
         ("err".to_owned(), Ty::Maybe(Box::new(error))),
     ])
 }
+/// The layers of `inspect file { .. }`.
+fn report() -> [(String, Ty); 3] {
+    [
+        ("identity".to_owned(), Ty::Identity),
+        ("structure".to_owned(), structure()),
+        ("meta".to_owned(), Ty::Metadata),
+    ]
+}
+
 const I64: Ty = Ty::Int(64, true);
 const BYTE: Ty = Ty::Int(8, false);
 
@@ -321,6 +333,8 @@ struct Lower<'p> {
     classes: BTreeMap<Ty, u32>,
     lists: HashMap<Ty, u32>,
     variants: HashMap<(Ty, String), u32>,
+    /// The layout of each set of `meta` keys.
+    metas: HashMap<Ty, u32>,
     boxes: HashMap<Ty, u32>,
     /// The slots of the method tables: a name, whether a call through it can
     /// fail, and what its generics are bound to.
@@ -341,6 +355,12 @@ pub fn lower(program: &ast::Program, facts: &Facts) -> Result<Program> {
 /// Lowers only the codecs the formats of `program` name, which needs no `main`.
 pub fn lower_codecs(program: &ast::Program, facts: &Facts) -> Result<Program> {
     lower_as(program, facts, Roots::Codecs).map(|(out, _)| out)
+}
+
+/// Lowers everything that has no type parameter, called or not, so that what
+/// cannot be compiled is known before anything calls it.
+pub fn lower_all(program: &ast::Program, facts: &Facts) -> Result<()> {
+    lower_as(program, facts, Roots::All).map(drop)
 }
 
 /// Lowers every `@test` function at once, which needs no `main`. Each comes with
@@ -366,6 +386,16 @@ enum Roots {
     Main,
     Codecs,
     Tests,
+    All,
+}
+
+/// Whether `decl` takes a `Writer`, as `encode` of a codec does. Nothing can
+/// make one, so nothing calls it.
+fn writes(decl: &FnDecl) -> bool {
+    decl.params.iter().any(|p| {
+        matches!(&p.ty, TypeExpr::Ref { inner, .. }
+            if matches!(&**inner, TypeExpr::Path(path) if path.len() == 1 && path[0] == "Writer"))
+    })
 }
 
 fn lower_as(program: &ast::Program, facts: &Facts, roots: Roots) -> Result<(Program, Vec<Test>)> {
@@ -438,6 +468,7 @@ fn lower_with<'p>(
         lists: HashMap::new(),
         variants: HashMap::new(),
         boxes: HashMap::new(),
+        metas: HashMap::new(),
         methods: Vec::new(),
         virtuals: BTreeSet::new(),
         reflections: BTreeMap::new(),
@@ -537,6 +568,10 @@ fn lower_with<'p>(
             l.codecs(&used)?;
             l.out.main = l.entry(main, module)?;
         }
+        Roots::All => {
+            l.codecs(&used)?;
+            l.every(program)?;
+        }
         Roots::Tests => {
             l.codecs(&used)?;
             for item in &program.items {
@@ -591,6 +626,61 @@ impl<'p> Lower<'p> {
             return Ok(function);
         }
         self.guard(decl, function)
+    }
+
+    /// Every function and method that needs no type argument.
+    fn every(&mut self, program: &'p ast::Program) -> Result {
+        for (item, module) in program.items.iter().zip(&program.modules) {
+            let (name, generics, methods) = match item {
+                Item::Fn(d) if d.generics.is_empty() && !writes(d) => {
+                    self.instance(d, module.clone(), Subst::new(), None)?;
+                    continue;
+                }
+                Item::Struct(d) => (d.name.clone(), &d.generics, Vec::new()),
+                Item::Enum(d) => (d.name.clone(), &d.generics, Vec::new()),
+                Item::Class(d) => (
+                    d.name.clone(),
+                    &d.generics,
+                    d.methods.iter().map(|f| &f.name).collect(),
+                ),
+                Item::Impl(d) if d.generics.is_empty() => {
+                    let Some(name) = path_of(&d.target) else {
+                        continue;
+                    };
+                    let methods: Vec<&String> = d.methods.iter().map(|f| &f.name).collect();
+                    (name, &d.generics, methods)
+                }
+                _ => continue,
+            };
+            // A generic type has no one set of fields to compile against.
+            if !generics.is_empty() || !self.concrete(&name) {
+                continue;
+            }
+            let owner = self.named(&name, Vec::new())?;
+            for method in methods {
+                let Some(found) = self.method(&owner, method)? else {
+                    continue;
+                };
+                if found.decl.generics.is_empty()
+                    && found.decl.body.is_some()
+                    && !writes(found.decl)
+                {
+                    let mut subst = found.subst.clone();
+                    subst.insert("Self".to_owned(), owner.clone());
+                    self.instance(found.decl, found.module, subst, Some(owner.clone()))?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn concrete(&self, name: &str) -> bool {
+        match self.types.get(name) {
+            Some(Decl::Struct(d)) => d.generics.is_empty(),
+            Some(Decl::Class(d)) => d.generics.is_empty(),
+            Some(Decl::Enum(d)) => d.generics.is_empty(),
+            _ => false,
+        }
     }
 
     fn fail(&self, message: impl Into<String>) -> LowerError {
@@ -772,6 +862,7 @@ impl<'p> Lower<'p> {
                     .map(|(n, t)| Ok((n.clone(), self.form(t)?)))
                     .collect::<Result<_>>()?,
             ),
+            Ty::Held(inner) => Form::Held(Box::new(self.form(inner)?)),
             _ => return Err(self.unsupported("reading a value of this type")),
         })
     }
@@ -864,9 +955,15 @@ impl<'p> Lower<'p> {
             "Directory" => return Ok(Ty::Directory),
             "Archive" => return Ok(Ty::Archive),
             "Path" => return Ok(Ty::Str),
+            "ByteView" => return Ok(Ty::Bytes),
             "Identity" => return Ok(Ty::Identity),
             "Signature" => return Ok(signature()),
             "Structure" => return Ok(structure()),
+            "Metadata" => return Ok(Ty::Metadata),
+            "InspectReport" => {
+                let layers = report().map(|(n, t)| (n, Ty::Held(Box::new(t))));
+                return Ok(Ty::Record(layers.to_vec()));
+            }
             _ => {}
         }
         Ok(match self.types.get(name) {
@@ -1043,7 +1140,11 @@ impl<'p> Lower<'p> {
             Ty::Bool | Ty::Int(..) | Ty::Float(_) => out.push(false),
             Ty::Ref(_) => out.extend([true, false]),
             Ty::Identity => out.extend([true, true]),
-            Ty::Absent(inner) | Ty::Maybe(inner) => self.words(inner, out, depth + 1)?,
+            Ty::Held(inner) => {
+                out.push(false);
+                self.words(inner, out, depth + 1)?;
+            }
+            Ty::Maybe(inner) => self.words(inner, out, depth + 1)?,
             Ty::Record(fields) => {
                 for (_, t) in fields {
                     self.words(t, out, depth + 1)?;
@@ -1051,7 +1152,8 @@ impl<'p> Lower<'p> {
             }
             // A handle of the runtime is an object too, so the collector sees
             // when nothing holds it.
-            Ty::File
+            Ty::Metadata
+            | Ty::File
             | Ty::Binary
             | Ty::Stream
             | Ty::Cursor
@@ -1107,8 +1209,8 @@ impl<'p> Lower<'p> {
             Ty::Ref(inner) => Shape::Behind(Box::new(self.shape(inner, depth + 1)?)),
             Ty::Bool => Shape::Bool,
             Ty::Identity => Shape::Identity,
-            Ty::Absent(inner) => Shape::Absent(self.kinds(inner)?.len() as u32),
             Ty::Maybe(inner) => Shape::Maybe(Box::new(self.shape(inner, depth + 1)?)),
+            Ty::Held(inner) => Shape::Held(Box::new(self.shape(inner, depth + 1)?)),
             Ty::Int(..) => Shape::Int(int_of(ty)),
             Ty::Quad => Shape::Quad,
             Ty::Float(_) => Shape::Float,
@@ -1130,7 +1232,7 @@ impl<'p> Lower<'p> {
                     .map(|(n, t)| Ok((n, self.shape(&t, depth + 1)?)))
                     .collect::<Result<_>>()?,
             ),
-            Ty::Class(..) | Ty::Interface(..) | Ty::Enum(..) => Shape::Object,
+            Ty::Class(..) | Ty::Interface(..) | Ty::Enum(..) | Ty::Metadata => Shape::Object,
             Ty::Fallible(..) => return Err(self.unsupported("showing a result")),
             Ty::File => Shape::File,
             Ty::Directory => Shape::Directory,

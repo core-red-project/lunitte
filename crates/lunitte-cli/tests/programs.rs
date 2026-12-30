@@ -2041,3 +2041,111 @@ fn a_reader_that_left_is_not_a_crash() {
     let done = child.wait_with_output().unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(String::from_utf8_lossy(&done.stderr), "");
 }
+
+#[test]
+fn the_examples_pass_their_tests_and_the_tour_runs_both_ways() {
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    for example in ["examples/audit.lun", "examples/tour.lun"] {
+        for native in [None, Some("--native")] {
+            let mut args = vec!["test", example];
+            args.extend(native);
+            let done = outcome(lunitte(&repo, &args).env("LUNITTE_RT", runtime_library()));
+            assert_eq!(done.2, Some(0), "{example} {native:?}: {done:?}");
+        }
+    }
+    let fixtures = repo.join("examples/fixtures");
+    let args = ["run", "../tour.lun", "tiny.png", "hello.zip", "../fixtures"];
+    let ran = outcome(&mut lunitte(&fixtures, &args));
+    assert_eq!(ran.2, Some(0), "{ran:?}");
+    let exe = Path::new(env!("CARGO_TARGET_TMPDIR")).join("tour");
+    let exe_name = exe.to_string_lossy();
+    let built = outcome(
+        lunitte(&fixtures, &["build", "../tour.lun", "-o", &exe_name])
+            .env("LUNITTE_RT", runtime_library()),
+    );
+    assert_eq!(built.2, Some(0), "{built:?}");
+    let native = outcome(Command::new(&exe).current_dir(&fixtures).args(&args[2..]));
+    assert_eq!(native, ran);
+    expected("tour", &ran);
+}
+
+#[test]
+fn a_format_computes_meta_or_says_it_cannot() {
+    let ((out, err, code), _) = agrees_on_file(
+        "meta",
+        r#"
+use std::File;
+
+format Good {
+    layout { n: u8, d: [n]u8 }
+    meta { first: layout.d[0], even: !(layout.n % 2 == 1), mask: ~layout.n & 7 }
+}
+format Short { layout { n: u8, d: [n]u8 } meta { tenth: layout.d[9] } }
+format Refused { sig @0 { b"XX" } layout { n: u8 } meta { n: layout.n } }
+
+fn main(args: []Path) -> void ! IoError, FormatError with cap::read(args[0]) {
+    let file = try File::open(args[0], OpenMode::ReadOnly);
+    defer file.close();
+    let good = try inspect file using Good;
+    emit good.meta;
+    let refused = inspect file { structure using Refused, meta using Refused };
+    emit (refused.structure.ok, refused.meta);
+    let short = inspect file { structure using Short, meta using Short };
+    emit (short.structure.ok, short.meta);
+    let typed = try inspect file using Short;
+    emit typed.meta;
+}
+"#,
+        b"\x02ab",
+    );
+    assert_eq!(code, Some(1), "{out}{err}");
+    assert!(err.contains("FormatError"), "{err}");
+}
+
+#[test]
+fn a_report_and_its_meta_are_values() {
+    let ((out, err, code), _) = agrees_on_file(
+        "reports",
+        r"
+use std::File;
+
+format Sized { layout { n: u8, d: [n]u8 } meta { n: layout.n, tenth: layout.d[9] } }
+format Other { layout { z: u8 } meta { z: layout.z } }
+
+struct Kept { report: InspectReport, older: []Metadata }
+
+fn id<T>(x: T) -> T { return x; }
+
+fn look(path: Path) -> InspectReport ! IoError with cap::read(path) {
+    let file = try File::open(path, OpenMode::ReadOnly);
+    defer file.close();
+    return inspect file { structure using Sized, meta using Sized, meta using Other };
+}
+
+fn main(args: []Path) -> void ! IoError with cap::read(args[0]) {
+    let report = try look(args[0]);
+    let file = try File::open(args[0], OpenMode::ReadOnly);
+    let sized = inspect file { meta { size } };
+    emit Kept { report: report, older: [report.meta, sized.meta] };
+    emit (id(report.meta) == report.meta, report.meta == sized.meta);
+    emit [report, id(try look(args[0]))][1].structure.ok;
+    emit sized.structure;
+}
+",
+        b"\x02ab",
+    );
+    assert_eq!(code, Some(2), "{out}{err}");
+    assert!(err.contains("there is no `structure` here"), "{err}");
+}
+
+#[test]
+fn check_compiles_what_nothing_calls() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("uncalled");
+    std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{e}"));
+    let deep = format!("{}u8", "[]".repeat(40));
+    let source = format!("fn never(x: {deep}) {{ emit x; }}\n");
+    std::fs::write(dir.join("p.lun"), source).unwrap_or_else(|e| panic!("{e}"));
+    let (_, err, code) = outcome(&mut lunitte(&dir, &["check", "p.lun"]));
+    assert_eq!(code, Some(2), "{err}");
+    assert!(err.contains("a type this deep"), "{err}");
+}

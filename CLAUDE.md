@@ -19,7 +19,7 @@ Cargo workspace (`edition = "2024"`, `rust-version = "1.93"`, `unsafe_code = "fo
 - `crates/lunitte-cli`: Command-line interface (`lunitte lex`, `lunitte parse`, `lunitte check`, `lunitte run`, `lunitte test`, `lunitte build`, `lunitte inspect`, `lunitte fmt`, `lunitte lsp`, `lunitte fetch`, `lunitte update`, `lunitte --version`). `tests/expected/` holds what its programs must print (`LUNITTE_BLESS=1` rewrites it).
 - `wasm/`: JavaScript host of the `wasm32-wasip1` build, and its test.
 - `bench/`, `scripts/`: PGO training program, Python-twin benchmarks, release build.
-- `examples/`: Programs that must pass `lunitte check`; `audit_pngs`, `list_zip` and `patch_header` also run.
+- `examples/`: Programs that must pass `lunitte check`; `audit`, `audit_pngs`, `list_zip`, `patch_header` and `tour` also run.
 - `formats/`: Bundled `.lun` format declarations (PNG, ZIP, ELF64).
 - `spec/`: Language, binary model, and runtime specifications.
 - `docs/ROADMAP.md`: stages up to v1.0 and MVP acceptance criteria.
@@ -31,7 +31,7 @@ Cargo workspace (`edition = "2024"`, `rust-version = "1.93"`, `unsafe_code = "fo
 - `just format`: Format all Rust code.
 - `just wasm`: build for WebAssembly and test the JavaScript host (needs Node).
 - `just release` / `just bench`: profile-guided build; compare it with CPython.
-- `just dev`: Lex `example.txt` via `lunitte-cli`.
+- `just dev`: Lex `examples/tour.lun` via `lunitte-cli`.
 
 ## Where things go
 

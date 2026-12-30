@@ -17,7 +17,7 @@ The current MVP.
 | Compiler and interpreter: `lunitte build` through Cranelift, `lunitte run` on a VM over a typed IR with a garbage collector | Done |
 | Static type checking, with diagnostics that give line and column | Done |
 | Format registry and binary layouts, validated on PNG, ZIP and ELF | Done |
-| `format` design: [language](../spec/LANGUAGE_SPEC.md) §6–7, [binary model](../spec/BINARY_MODEL.md) §5–6, [runtime](../spec/RUNTIME_SPEC.md) §5 | Done |
+| `format` design: [language](../spec/LANGUAGE_SPEC.md) §4–7, [binary model](../spec/BINARY_MODEL.md) §2–5, [runtime](../spec/RUNTIME_SPEC.md) §5 | Done |
 | File I/O, streams and cursors | Done |
 | First bundled formats | Done |
 | Security model: capabilities, bounded input, no `unsafe` blocks | Done |
@@ -85,7 +85,7 @@ Every part is reviewed again, one round each, and its decisions are recorded in
 | 5 | Binary engine and formats | Done: [ADR 0005](adr/0005-binary-engine-and-formats.md) |
 | 6 | Hosts, capabilities and security | Done: [ADR 0006](adr/0006-hosts-capabilities-and-security.md) |
 | 7 | Formatter, language server, packages, WASM and CLI | Done: [ADR 0007](adr/0007-tooling.md) |
-| 8 | Specification, examples and documentation | Pending |
+| 8 | Specification, examples and documentation | Done: [ADR 0008](adr/0008-specification-examples-and-documentation.md) |
 
 No shortcut marked in the code (`shortcut:`) outlives Foundation. Each is closed
 in its round, or reviewed there and replaced by a recorded decision. None is
@@ -121,11 +121,14 @@ left.
 - What differs between the arms of a `match` in a `format` cannot be read from a
   program: the bundled WAV gives no access to its samples.
 - `Codec::encode` is checked but not called until format serialization.
+- The names in the condition of `find` are checked when a file is read, not by
+  `check`.
+- `check` compiles generic code only with the types it is used with.
 - Packages have no registry and no versions: a dependency is a directory or a git
   repository, and two under one name must be the same.
 - The language server finds declarations by name and hover gives a type only for
-  a `let`. After a `.`, when the file is broken elsewhere and the type cannot be
-  known, it offers the members of every type. It runs on Unix paths only.
+  a `let`. After a `.`, when a statement before the cursor does not parse, it
+  offers the members of every type. It runs on Unix paths only.
 - `fmt` keeps line breaks as written; it does not wrap long lines.
 - WASM runs `check`, `run` and `inspect`, not `build`.
 - `inspect` memory grows with the number of parsed items (every value is retained): a

@@ -6,7 +6,7 @@ use lunitte_core::{
     BoundsError, ByteCount, Endianness, HostAdapter, Length, LunitteError, Offset, ParseError,
     PrimitiveType, TextEncoding,
 };
-use lunitte_syntax::ast::{BinaryOp, Expr, FieldSpec, FormatDecl, LayoutField, TypeExpr};
+use lunitte_syntax::ast::{BinaryOp, Expr, FieldSpec, FormatDecl, LayoutField, TypeExpr, UnaryOp};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -1163,8 +1163,21 @@ impl Evaluator<'_> {
                     .map_err(|_| ParseError::ConstraintFailed)?;
                 let item = match self.expr(target)? {
                     Value::List(mut items) if index < items.len() => items.swap_remove(index),
-                    Value::List(_) => return Err(ParseError::ConstraintFailed.into()),
-                    _ => return Err(spec_error("only lists can be indexed")),
+                    Value::Bytes(bytes) => bytes
+                        .get(index)
+                        .map(|b| Value::Int(i128::from(*b)))
+                        .ok_or(ParseError::ConstraintFailed)?,
+                    Value::Blob { offset, len } | Value::Range { offset, len }
+                        if (index as u64) < len =>
+                    {
+                        let at = Offset(offset + index as u64);
+                        let view = self.session.read_view(self.host, at, Length(1))?;
+                        Value::Int(i128::from(view.as_bytes()[0]))
+                    }
+                    Value::List(_) | Value::Blob { .. } | Value::Range { .. } => {
+                        return Err(ParseError::ConstraintFailed.into());
+                    }
+                    _ => return Err(spec_error("only lists and bytes can be indexed")),
                 };
                 Ok(item)
             }
@@ -1181,8 +1194,17 @@ impl Evaluator<'_> {
             Expr::Ident(_) | Expr::Field { .. } => self
                 .lookup(expr)
                 .cloned()
-                .ok_or_else(|| spec_error(format!("unknown field in {expr:?}"))),
+                .ok_or_else(|| spec_error(format!("unknown field `{}`", path_of(expr)))),
             Expr::As { expr, .. } => self.expr(expr),
+            Expr::Unary { op, expr } => match (op, self.expr(expr)?) {
+                (UnaryOp::Not, Value::Bool(v)) => Ok(Value::Bool(!v)),
+                (UnaryOp::BitNot, Value::Int(v)) => Ok(Value::Int(!v)),
+                (UnaryOp::Neg, Value::Int(v)) => v
+                    .checked_neg()
+                    .map(Value::Int)
+                    .ok_or_else(|| ParseError::InvalidValue.into()),
+                _ => Err(spec_error("`!` needs a boolean, `-` and `~` an integer")),
+            },
             Expr::Binary { op, left, right } => {
                 let (left, right) = (self.expr(left)?, self.expr(right)?);
                 let math = |f: fn(i128, i128) -> Option<i128>| match (&left, &right) {
@@ -1246,8 +1268,17 @@ impl Evaluator<'_> {
                     .read_view(self.host, Offset(self.pos), Length(len))?;
                 Ok(Value::Bytes(Arc::new(view.as_bytes().to_vec())))
             }
-            _ => Err(spec_error(format!("unsupported expression {expr:?}"))),
+            _ => Err(spec_error("unsupported expression")),
         }
+    }
+}
+
+/// `a.b` as written, for messages.
+fn path_of(expr: &Expr) -> String {
+    match expr {
+        Expr::Ident(name) => name.clone(),
+        Expr::Field { target, field } => format!("{}.{field}", path_of(target)),
+        _ => "?".to_owned(),
     }
 }
 
@@ -1449,9 +1480,9 @@ mod tests {
     #[test]
     fn inspects_valid_png_and_extracts_meta() {
         let mut registry = FormatRegistry::new();
-        let src = include_str!("../../../example.txt");
+        let src = include_str!("../../../examples/tour.lun");
         let Ok(count) = registry.register_source(src) else {
-            panic!("example.txt should register cleanly");
+            panic!("tour.lun should register cleanly");
         };
         assert_eq!(count, 1);
         let Some(png_fmt) = registry.get("Png") else {
@@ -1483,8 +1514,8 @@ mod tests {
     #[test]
     fn separates_valid_signature_from_corrupt_crc() {
         let mut registry = FormatRegistry::new();
-        let Ok(_) = registry.register_source(include_str!("../../../example.txt")) else {
-            panic!("example.txt should register");
+        let Ok(_) = registry.register_source(include_str!("../../../examples/tour.lun")) else {
+            panic!("tour.lun should register");
         };
         let Some(png_fmt) = registry.get("Png") else {
             panic!("Png format missing");

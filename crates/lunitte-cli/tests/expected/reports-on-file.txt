@@ -1,0 +1,5 @@
+(("Kept { report: { identity: void, structure: { ok: true, err: void }, meta: { n: 2, tenth: void, z: 2 } }, older: [{ n: 2, tenth: void, z: 2 }, { size: 3 }] }
+(true, false)
+true
+", "p.lun:24:5: runtime error: there is no `structure` here
+", Some(2)), [2, 97, 98])

@@ -170,7 +170,9 @@ fn run(program: &Program) -> Result<Checker, Diagnostic> {
     checker.declare(&prelude, true);
     checker.declare(program, false);
     checker.reflected = reflect::collect(program);
+    checker.writing_std = true;
     checker.resolve(&prelude, true);
+    checker.writing_std = false;
     checker.resolve(program, false);
     checker.hierarchy(program);
     checker.bodies(program);
@@ -196,6 +198,8 @@ fn item_name(item: &Item) -> String {
 
 #[derive(Default)]
 pub(crate) struct Checker {
+    /// The types of the standard library are being read, not a program's.
+    writing_std: bool,
     pub table: Table,
     pub facts: Facts,
     pub reflected: std::collections::BTreeMap<String, Reflected>,
@@ -465,7 +469,12 @@ impl Checker {
                 Type::Tuple(items.iter().map(|t| self.ty(t, generics)).collect())
             }
             TypeExpr::Ref { mutable, inner } => {
-                Type::Ref(*mutable, Box::new(self.ty(inner, generics)))
+                // The one place a `Writer` is named: what `encode` writes to.
+                let inner = match &**inner {
+                    TypeExpr::Path(p) if p.len() == 1 && p[0] == "Writer" => Type::named("Writer"),
+                    inner => self.ty(inner, generics),
+                };
+                Type::Ref(*mutable, Box::new(inner))
             }
             TypeExpr::Array { elem, .. } => Type::Array(Box::new(self.ty(elem, generics))),
             TypeExpr::Slice(elem) => Type::Slice(Box::new(self.ty(elem, generics))),
@@ -501,6 +510,14 @@ impl Checker {
             if let Some(record) = self.table.formats.get(name) {
                 return record.clone();
             }
+        }
+        // Values a program may hold but has no way to keep under a type.
+        if !self.writing_std
+            && matches!(name, "Format" | "Writer")
+            && self.table.defs.get(name).is_some_and(|d| d.prelude)
+        {
+            self.report(name, format!("`{name}` cannot be written as a type"));
+            return Type::Unknown;
         }
         match self.table.defs.get(name) {
             Some(def) if def.generics.len() == args.len() => {

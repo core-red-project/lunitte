@@ -1,7 +1,7 @@
 //! Expressions and calls.
 
 use super::{
-    BYTE, Lower, Result, Subst, Ty, U64, Val, error_names, int_of, list_of, signature, structure,
+    BYTE, Lower, Result, Subst, Ty, U64, Val, error_names, int_of, list_of, report, signature,
 };
 use crate::decode::Wire;
 use crate::ir::{BinOp, CmpOp, Convert, FloatOp, Inst, IntTy, Native, Term};
@@ -150,7 +150,8 @@ impl<'p> Lower<'p> {
     fn inspect_clauses(&mut self, target: &'p Expr, clauses: &'p [InspectClause]) -> Result<Val> {
         let file = self.value_of(target)?.regs[0];
         let (mut identity, mut found) = (None, None);
-        let (mut meta, mut held) = (Vec::new(), Vec::new());
+        let (mut asked, mut meta, mut held) = (false, Vec::new(), Vec::new());
+        let one = self.constant(1);
         // Each `format` is read once, however many clauses name it.
         let mut reports: Vec<(&str, u32, Val)> = Vec::new();
         for clause in clauses {
@@ -158,9 +159,11 @@ impl<'p> Lower<'p> {
                 let name = self.native(Native::Identify, vec![file], &Ty::Str)?;
                 identity = Some(vec![name.regs[0], file]);
             }
+            asked |= clause.name == "meta";
             if clause.name == "meta" && clause.nested.iter().any(|n| n == "size") {
                 let size = self.native(Native::Len, vec![file], &U64)?;
-                meta.push(("size".to_owned(), U64));
+                meta.push(("size".to_owned(), Ty::Held(Box::new(U64))));
+                held.push(one);
                 held.extend(size.regs);
             }
             let Some(format) = &clause.using_format else {
@@ -173,9 +176,15 @@ impl<'p> Lower<'p> {
                 let Ty::Record(fields) = self.checked(record)? else {
                     return Err(self.unsupported("this `inspect`"));
                 };
-                let Some((_, ty)) = fields.into_iter().find(|f| f.0 == "meta") else {
+                let Some((_, Ty::Record(keys))) = fields.into_iter().find(|f| f.0 == "meta") else {
                     return Err(self.unsupported("this `inspect`"));
                 };
+                // A report has each key or has not, apart from the others.
+                let ty = Ty::Record(
+                    keys.into_iter()
+                        .map(|(n, t)| (n, Ty::Held(Box::new(t))))
+                        .collect(),
+                );
                 let form = self.form_id(&ty)?;
                 let id = self.format_id(format)?;
                 let error = self.reg(true);
@@ -201,24 +210,56 @@ impl<'p> Lower<'p> {
                 held.extend(values.regs);
             }
         }
-        let mut regs = Vec::new();
-        let mut layer = |this: &mut Self, ty: Ty, found: Option<Vec<u32>>| -> Result<Ty> {
-            if let Some(found) = found {
-                regs.extend(found);
-                return Ok(ty);
-            }
-            regs.extend(this.zeros(&ty)?.regs);
-            Ok(Ty::Absent(Box::new(ty)))
+        let meta = if asked {
+            let keys = Val {
+                ty: Ty::Record(meta),
+                regs: held,
+            };
+            Some(vec![self.metadata(&keys)?])
+        } else {
+            None
         };
-        let identity = layer(self, Ty::Identity, identity)?;
-        let structure = layer(self, structure(), found)?;
-        regs.extend(held);
-        let ty = Ty::Record(vec![
-            ("identity".to_owned(), identity),
-            ("structure".to_owned(), structure),
-            ("meta".to_owned(), Ty::Record(meta)),
-        ]);
-        Ok(Val { ty, regs })
+        // Each layer is a word that says whether it was asked for, then it.
+        let mut regs = Vec::new();
+        let mut layers = Vec::new();
+        for ((name, ty), found) in report().into_iter().zip([identity, found, meta]) {
+            let ty = Ty::Held(Box::new(ty));
+            if let Some(found) = found {
+                regs.push(one);
+                regs.extend(found);
+            } else {
+                regs.extend(self.zeros(&ty)?.regs);
+            }
+            layers.push((name, ty));
+        }
+        Ok(Val {
+            ty: Ty::Record(layers),
+            regs,
+        })
+    }
+
+    /// The keys of `meta` as a value of its own, whatever `format`s gave them.
+    fn metadata(&mut self, keys: &Val) -> Result<u32> {
+        let layout = if let Some(layout) = self.metas.get(&keys.ty) {
+            *layout
+        } else {
+            let refs = self.kinds(&keys.ty)?;
+            let shape = self.shape(&keys.ty, 0)?;
+            let shape = self.shape_id(shape);
+            let layout = self.out.layouts.len() as u32;
+            self.out
+                .layouts
+                .push(crate::heap::Layout::Fixed { refs, shape });
+            self.out.methods.push(Vec::new());
+            self.metas.insert(keys.ty.clone(), layout);
+            layout
+        };
+        let object = self.reg(true);
+        self.emit(Inst::New(object, layout));
+        for (n, r) in keys.regs.iter().enumerate() {
+            self.emit(Inst::Store(object, n as u32, *r));
+        }
+        Ok(object)
     }
 
     /// `list[start..end]`, a new list.
@@ -417,12 +458,11 @@ impl<'p> Lower<'p> {
                 };
                 // What a report does not hold stops whoever asks for it.
                 Ok(match out.ty.clone() {
-                    Ty::Absent(inner) => {
-                        let never = self.constant(0);
-                        self.present(never, field);
+                    Ty::Held(inner) => {
+                        self.present(out.regs[0], field);
                         Val {
                             ty: *inner,
-                            regs: out.regs,
+                            regs: out.regs[1..].to_vec(),
                         }
                     }
                     Ty::Maybe(inner) => {

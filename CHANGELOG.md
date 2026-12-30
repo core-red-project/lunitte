@@ -26,6 +26,8 @@ yet is listed in [the roadmap](docs/ROADMAP.md).
   slice, read with a cursor or stream. The bundled ZIP and WAV formats use it.
 - Bundled formats: PNG, ZIP and ZIP64, ELF64, WAV, AIFF, MP4/M4A/MOV and UTF-8
   text.
+- Layered reports, which are values: a key of `meta` that cannot be computed is
+  `void`.
 
 #### Language
 

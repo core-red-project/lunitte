@@ -1,0 +1,5 @@
+(("{ first: 97, even: true, mask: 5 }
+(false, { n: void })
+(true, { tenth: void })
+", "error: `main` failed with FormatError::Parse
+", Some(1)), [2, 97, 98])

@@ -1,4 +1,4 @@
-# Lunitte Language Specification (v0.1 Draft)
+# Lunitte Language Specification
 
 > **Purpose:** Define the base grammar, lexical model, expressions, error system, capabilities, and inspection guarantees of **Lunitte** (a hybrid model: declarative for formats and inspections, imperative for control and mutations).
 
@@ -15,14 +15,19 @@ Lunitte separates code into two complementary planes:
 ## 2. Tokens and Reserved Words
 
 ### Keywords
-* **Declarative:** `format`, `sig`, `layout`, `meta`, `struct`, `chunk`, `repeat`, `as`, `until`, `verify`, `covers`, `inspect`, `using`.
-* **Imperative & control:** `fn`, `let`, `mut`, `return`, `match`, `if`, `else`, `for`, `in`, `try`, `defer`, `with`, `emit`.
-* **Types / literals:** `true`, `false`, `void`, `str`, `bool`, `u8`, `i8`, `u16le`, `u16be`, `i16le`, `i16be`, `u32le`, `u32be`, `i32le`, `i32be`, `u64le`, `u64be`, `i64le`, `i64be`, `f32le`, `f32be`, `f64le`, `f64be`, `Offset`, `Length`, `ByteCount`.
+Reserved everywhere; none of them can be used as a name:
+
+`as`, `chunk`, `covers`, `defer`, `else`, `emit`, `false`, `fn`, `for`, `format`, `if`, `in`, `inspect`, `layout`, `let`, `match`, `meta`, `mut`, `repeat`, `return`, `sig`, `struct`, `true`, `try`, `until`, `using`, `verify`, `void`, `with`.
+
+Words with a meaning only where the grammar expects them, and names elsewhere: `abstract`, `annotation`, `bits`, `break`, `class`, `continue`, `derive`, `enum`, `extends`, `implements`, `impl`, `interface`, `open`, `protected`, `pub`, `require`, `use`, `value`, `via`, `while`.
+
+Type names such as `u8`, `str` or `Offset` are not keywords.
 
 ### Literals and Key Operators
 * **Integers:** decimal, `0x`, `0o`, and `0b`, with `_` digit separators (`1_000`).
 * **Strings:** `"..."`, always UTF-8; supports the escapes below and `\u{…}`.
   An `\xHH` that does not form valid UTF-8 is an error: use `b"..."` for raw bytes.
+* **Floats:** digits with a fraction or an exponent (`1.5`, `2e-3`).
 * **Identifiers:** ASCII letters, digits, and `_`, not starting with a digit.
 * **Comments:** `//` to end of line.
 * **Binary literals:** `b"..."` (supports `\xHH`, `\r`, `\n`, `\t`, `\0`, `\\`, `\"` escapes).
@@ -65,16 +70,30 @@ The expression `inspect <resource> { ... }` produces a typed report and **must s
 1. **Reuse:** Equivalent queries within the same `inspect` block reuse already-computed results.
 2. **On-Demand (Lazy):** Only the regions required to resolve the requested fields are read.
 3. **Region Caching:** Byte ranges already read during the block may remain cached for the duration of the inspection.
-4. **Layer Independence:** Structural validation (`structure`) is never assumed from identity (`identity`), nor vice versa. A `meta` key that fails to compute becomes an error for that key alone, without invalidating `identity`, `structure`, or other keys.
+4. **Layer Independence:** Structural validation (`structure`) is never assumed from identity (`identity`), nor vice versa. A `meta` that cannot be computed invalidates neither `identity` nor `structure`, and is never filled with made-up values (see below).
 5. **Read-Only:** `inspect` is strictly immutable; it cannot modify the inspected resource.
 6. **Consistency Policy:** If the underlying resource changes (size, mtime, or generation) during an `inspect` execution, the runtime must abort the inspection with `IoError::ConcurrentModification` (or operate on a consistent snapshot if provided by the host), preventing identity from one version from being mixed with structure from another.
 
+### 4.1 Forms
+
+| Expression | Result |
+|---|---|
+| `inspect file using F` | a value of `F`, its `layout` fields and `meta`; `! FormatError, IoError` |
+| `inspect file { identity, structure using F, meta using F }` | a report with one layer per clause |
+
+A clause may be `identity`, `structure using F`, `meta using F`, `path` or `meta { size }`.
+
+* A report is an `InspectReport`, whose layers are `identity` (`Identity`), `structure` (`Structure`) and `meta` (`Metadata`). `report.identity.matches(F)` and `report.identity.sig` come from the first; `report.structure.ok` and `report.structure.err` (a `FormatError`) from the second. Asking for a layer no clause named stops the program.
+* `Metadata` is shown with `emit` or compared. Each key stands on its own: one that cannot be computed is `void`, and so is every key of a `format` the file is not.
+* `inspect file using F` yields a value only if every `meta` key can be computed; otherwise it fails with the `FormatError` of the first one.
+* `InspectReport` and `Metadata` are types like any other. `Format` cannot be written as a type, nor `Writer` except as `&mut Writer`.
+
 ---
 
-## 5. Summary EBNF Grammar (v0.1)
+## 5. Summary EBNF Grammar
 
 ```ebnf
-program        := (annotation* declaration)*
+program        := (annotation* "pub"? declaration)*
 declaration    := format_decl | fn_decl | struct_decl | class_decl | enum_decl
                 | interface_decl | impl_decl | use_decl | annotation_decl
 struct_decl    := "struct" IDENT generics? "{" (annotation* IDENT ":" type_expr ","?)* "}"
@@ -93,6 +112,10 @@ annotation     := "@" IDENT ("(" (ann_arg ("," ann_arg)* ","?)? ")")?
 ann_arg        := (IDENT ":")? expr
 params         := annotation* IDENT ":" type_expr ("," annotation* IDENT ":" type_expr)*
 generics       := "<" IDENT (":" type_expr ("+" type_expr)*)? ("," ...)* ">"
+type_expr      := ("&" "mut"?)? type_atom "?"*
+type_atom      := "void" | path ("<" types ">")? | "(" types ")" | "[" expr? "]" type_expr
+types          := type_expr ("," type_expr)*
+path           := IDENT ("::" IDENT)*
 format_decl    := "format" IDENT ("extends" IDENT)? "{" format_body "}"
 format_body    := (meta_kv | sig_block | layout_block | meta_block | require_block)*
 require_block  := "require" "{" expr ("," expr)* ","? "}"
@@ -250,28 +273,7 @@ Ranges that together cover an entire integer type of up to 64 bits are sufficien
 * Code types do not carry byte order (`u16`). Only `format` types and `cursor.read::<u16be>()` / `peek` carry endianness.
 * `cursor.read` and `peek` accept a primitive, a `format`, or `[n]T` of either, with `n` computed at runtime (`read::<[count]u16le>()`). Offsets declared by a `format` read this way are relative to the cursor's position.
 
-```lunitte
-interface Auditable {
-    fn audit(&self) -> Report ! FormatError;
-}
-
-open class ZipFile implements Auditable {
-    protected let file: File;
-
-    open fn audit(&self) -> Report ! FormatError {
-        let zip = try inspect self.file using Zip;
-        return Report::entries(zip.entries.count());
-    }
-}
-
-class JarFile extends ZipFile {
-    @override
-    fn audit(&self) -> Report ! FormatError {
-        let base = try super.audit();
-        return base.require("META-INF/MANIFEST.MF");
-    }
-}
-```
+[`examples/audit.lun`](../examples/audit.lun) shows these together, and [`examples/tour.lun`](../examples/tour.lun) the rest of the language.
 
 ## 7. Annotations and `@`
 

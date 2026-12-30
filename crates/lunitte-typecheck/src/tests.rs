@@ -26,7 +26,7 @@ fn rejects(src: &str, needle: &str) {
 
 #[test]
 fn typechecks_example_baseline_cleanly() {
-    accepts(include_str!("../../../example.txt"));
+    accepts(include_str!("../../../examples/tour.lun"));
 }
 
 #[test]
@@ -778,4 +778,20 @@ fn lazy_is_for_bytes_still_in_the_file() {
         "format F { layout { @lazy(1) a: [4]u8 } }",
         "`@lazy` is not valid here",
     );
+}
+
+#[test]
+fn what_cannot_run_is_refused_by_check() {
+    rejects(
+        "format F { layout { a: u8, b: value (a, a) } }",
+        "cannot use this kind of expression",
+    );
+    for name in ["Format", "Writer"] {
+        rejects(
+            &format!("struct S {{ x: {name}? }}"),
+            "cannot be written as a type",
+        );
+    }
+    accepts("fn f(view: ByteView) -> u64 { return view.len() as u64; }");
+    accepts("struct Kept { report: InspectReport?, metas: []Metadata }");
 }

@@ -1,23 +1,27 @@
-# Lunitte Runtime Specification (v0.1 Draft)
+# Lunitte Runtime Specification
 
-> **Purpose:** Define the family of 10 native abstractions, resource ownership/lifecycle, the error model, and the platform-agnostic `HostAdapter` contract for running Lunitte on Native OS, Web, and Custom Hosts.
+> **Purpose:** Define the native abstractions, resource ownership/lifecycle, the error model, and the platform-agnostic `HostAdapter` contract for running Lunitte on Native OS, Web, and Custom Hosts.
 
 ---
 
-## 1. The 10 Native Abstractions
+## 1. The Native Abstractions
 
 | Type | Responsibility | Ownership / Lifecycle |
 | :--- | :--- | :--- |
 | `File` | Physical or virtual file resource | Owned resource (explicit `close()` or `defer`). |
-| `Binary` | Addressable byte sequence | Borrowed from or tied to the parent `File`/`ArchiveEntry`. |
-| `ByteView` | Zero-copy immutable region view | Managed reference. Using it after closing the resource is an error. |
-| `Stream` | Incremental byte stream | Consumes chunks on demand; tied to the parent `File`. |
+| `Binary` | Addressable byte sequence | Tied to the parent `File`. |
+| `ByteView` | Immutable bytes, another name for `[]u8` | A value of the program. |
+| `Cursor` | A position in a `Binary`, reading typed values | Tied to the parent `File`. |
+| `Stream` | Incremental byte stream | Consumes chunks on demand; tied to the parent `File` or archive entry. |
+| `Digest` | A SHA-256 being computed | Value of the program. |
 | `Directory` | Hierarchical resource collection | Owned resource; `walk()` respects `cap::read`. |
-| `Archive` | Resource container (ZIP, TAR, etc.) | Owned resource; its `entry` values do not outlive closing the `Archive`. |
+| `Archive` | A ZIP | Owned resource; its entries do not outlive closing it. |
 | `Format` | Declarative format description | Immutable, registered in the Format Registry. |
-| `Metadata` | Extracted structural/associated info | Independent value (may outlive the resource). |
-| `Signature` | Detected structural identity | Independent value; supports `.matches(...)`. |
-| `Encoding` | Textual representation (`Hex`, `Utf8`, `Base64`) | Value type / encoding strategy. |
+| `Metadata` | The `meta` of a report | Independent value (may outlive the resource). |
+| `Signature` | Detected structural identity | Independent value. |
+| `Encoding` | `Hex`, `Utf8` or `Base64` | Value. |
+
+Their members are declared in [`std.lun`](../crates/lunitte-typecheck/src/std.lun).
 
 ---
 
@@ -37,24 +41,22 @@ A file may have `identity.matches(Png) == true` and `structure.ok == false`.
 The Lunitte specification **knows nothing** about `std::fs`, POSIX, Win32, or Web File APIs. All external access goes through the `HostAdapter` contract:
 
 ```rust
-// Conceptual representation of the contract implemented by each host:
+// The contract each host implements (crates/lunitte-core):
 pub trait HostAdapter {
-    fn open(&mut self, path: &Path, mode: OpenMode, caps: &CapSet) -> Result<ResourceId, IoError>;
+    fn open(&mut self, path: &str, mode: OpenMode, caps: &CapSet) -> Result<ResourceId, IoError>;
     fn read_at(&mut self, id: ResourceId, offset: Offset, buf: &mut [u8]) -> Result<ByteCount, IoError>;
     fn write_all_at(&mut self, id: ResourceId, offset: Offset, data: &[u8]) -> Result<(), IoError>;
     fn flush(&mut self, id: ResourceId) -> Result<(), IoError>;
     fn close(&mut self, id: ResourceId) -> Result<(), IoError>;
     fn stat(&self, id: ResourceId) -> Result<ResourceStat, IoError>;
-    fn list_dir(&self, path: &Path, caps: &CapSet) -> Result<Vec<DirEntry>, IoError>;
+    fn list_dir(&self, path: &str, caps: &CapSet) -> Result<Vec<DirEntry>, IoError>;
 }
 ```
 
-### Planned Adapters
+### Adapters
 1. **`lunitte-host-native`:** Implements `HostAdapter` over the operating system filesystem.
 2. **WASM Host** (`wasm/lunitte.mjs`): the CLI compiled for `wasm32-wasip1` uses the same native adapter; the WASI calls it imports are served by this module over memory, `File` / `Blob.slice()`, or OPFS (`FileSystemSyncAccessHandle`), or by a WASI runtime over the filesystem. A `Blob` is read-only, and in the browser `Blob` and OPFS require a Web Worker. `build` does not exist on WASM.
 3. **`lunitte-host-memory` (Testing / Custom):** Implements `HostAdapter` over an in-memory VFS for deterministic testing and embedding.
-
----
 
 ### What a Program May Touch
 * Capabilities are enforced by the runtime on open, not only by `check`: a path not declared by `main` yields `IoError::PermissionDenied`, compared literally as written.
@@ -70,11 +72,15 @@ pub trait HostAdapter {
 
 ## 4. Typed Error Taxonomy
 
-* **`IoError`:** `NotFound`, `PermissionDenied`, `UnexpectedEof`, `ConcurrentModification`, `ClosedResource`, `Corrupted` (an archive entry or compressed file does not match its size or CRC32), `Other(String)`.
-* **`BoundsError`:** `OutOfRange { offset, requested, available }`.
+The errors a program names, as [`std.lun`](../crates/lunitte-typecheck/src/std.lun) declares them. Their variants carry no data.
+
+* **`IoError`:** `NotFound`, `PermissionDenied`, `UnexpectedEof`, `ConcurrentModification`, `ClosedResource`, `Corrupted` (an archive entry or compressed file does not match its size or CRC32), `Other`.
+* **`BoundsError`:** `OutOfRange`.
 * **`ParseError`:** `UnexpectedTag`, `InvalidLength`, `Truncated`, `LimitExceeded`.
-* **`IntegrityError`:** `ChecksumMismatch { expected, actual }`.
-* **`CapabilityError`:** `MissingReadCap(Path)`, `MissingWriteCap(Path)`.
+* **`IntegrityError`:** `ChecksumMismatch`.
+* **`FormatError`:** what `inspect` finds wrong with a file: `Signature`, `Bounds`, `Parse`, `Integrity`.
+
+A capability a program lacks is found by `check`; at run time it is `IoError::PermissionDenied`. The CLI's messages add the details the variants leave out.
 
 ---
 

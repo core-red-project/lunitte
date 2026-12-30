@@ -290,15 +290,21 @@ impl Server {
         }
         let path = file.to_string_lossy();
         let (root, name) = project(&path);
-        ["", ";", ");", ")", "));", " {}"].iter().find_map(|close| {
-            let patched = format!("{}{PROBE}{close}{}", &text[..start], &text[end..]);
-            let mut sources = vec![Source {
-                module: name.clone(),
-                path: path.clone().into_owned(),
-                text: patched,
-            }];
-            let program = link(&root, &name, &|f| self.read(f), &mut sources).ok()?;
-            lunitte_typecheck::members(&program)
+        // What follows as written; then without the rest of the declaration,
+        // which may be what does not parse.
+        let cut = cut_short(text, start, end);
+        [&text[end..], &cut].iter().find_map(|rest| {
+            ["", ";", ");", ")", "));", " {}"].iter().find_map(|close| {
+                let patched = format!("{}{PROBE}{close}{rest}", &text[..start]);
+                let mut sources = vec![Source {
+                    module: name.clone(),
+                    path: path.clone().into_owned(),
+                    text: mended(&patched, Some(start)),
+                }];
+                let read = |f: &Path| self.read(f).map(|text| mended(&text, None));
+                let program = link(&root, &name, &read, &mut sources).ok()?;
+                lunitte_typecheck::members(&program)
+            })
         })
     }
 
@@ -966,6 +972,85 @@ fn uri(file: &Path) -> String {
     out
 }
 
+fn parses(text: &str) -> bool {
+    lunitte_syntax::lex(text).is_ok_and(|tokens| lunitte_syntax::parse(&tokens).is_ok())
+}
+
+/// Where each top-level declaration starts: a line with something in its first
+/// column, its annotations included.
+fn top_level(text: &str) -> Vec<usize> {
+    let mut starts = vec![0];
+    let (mut at, mut annotated) = (0, false);
+    for line in text.split_inclusive('\n') {
+        if line.starts_with(|c: char| c.is_alphabetic() || c == '@') {
+            if !annotated && at > 0 {
+                starts.push(at);
+            }
+            annotated = line.starts_with('@');
+        }
+        at += line.len();
+    }
+    starts
+}
+
+/// `text` with the declarations that do not parse blanked, so that one broken
+/// elsewhere says nothing about the rest. The one at `keep` stays. Every other
+/// byte stays where it was.
+fn mended(text: &str, keep: Option<usize>) -> String {
+    if parses(text) {
+        return text.to_owned();
+    }
+    let starts = top_level(text);
+    let ends = starts.iter().copied().skip(1).chain([text.len()]);
+    let mut out = String::with_capacity(text.len());
+    for (&from, to) in starts.iter().zip(ends) {
+        let part = &text[from..to];
+        if keep.is_some_and(|at| (from..to).contains(&at)) || parses(part) {
+            out.push_str(part);
+        } else {
+            for c in part.chars() {
+                if c == '\n' {
+                    out.push(c);
+                } else {
+                    out.extend(std::iter::repeat_n(' ', c.len_utf8()));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// What follows the line of `end`, without the rest of its declaration: the
+/// braces left open at `start` closed, then the declarations after it.
+fn cut_short(text: &str, start: usize, end: usize) -> String {
+    let starts = top_level(text);
+    let from = starts
+        .iter()
+        .rev()
+        .find(|&&s| s <= start)
+        .copied()
+        .unwrap_or(0);
+    let next = starts
+        .iter()
+        .find(|&&s| s > start)
+        .copied()
+        .unwrap_or(text.len());
+    let open = lunitte_syntax::lex(&text[from..start]).map_or(0, |tokens| {
+        tokens.iter().fold(0_usize, |open, t| match t.kind {
+            TokenKind::LBrace => open + 1,
+            TokenKind::RBrace => open.saturating_sub(1),
+            _ => open,
+        })
+    });
+    let line = text[end..next].find('\n').map_or(next, |n| end + n);
+    format!(
+        "{}\n{}\n{}",
+        &text[end..line],
+        "}".repeat(open),
+        &text[next..]
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Server, path, uri};
@@ -1056,7 +1141,7 @@ mod tests {
     #[test]
     fn after_a_dot_only_the_members_of_that_type_are_offered() {
         let file = std::env::temp_dir().join("lunitte-lsp-members.lun");
-        let head = "struct A { wide: u8 }\nstruct B { tall: u8 }\nimpl A { fn grow(&self) {} fn new() {} }\nfn f(x: u8) {}\n";
+        let head = "fn broken( {\n}\nstruct A { wide: u8 }\nstruct B { tall: u8 }\nimpl A { fn grow(&self) {} fn new() {} }\nfn f(x: u8) {}\n";
         let offered = |line: &str| {
             let text = format!(
                 "{head}fn main() {{\n    let a = A {{ wide: 1 }};\n    let l: []u8 = [1];\n    {line}\n}}\n"
@@ -1074,6 +1159,21 @@ mod tests {
             assert_eq!(offered(line), ["grow", "wide"], "{line}");
         }
         assert_eq!(offered("l.|"), ["count", "encode", "len", "push"]);
+        // Broken after the cursor, in this function or in another one.
+        for line in [
+            "a.|\n    let = ;",
+            "a.|\n}\nfn half( {",
+            "a.|\n}\nfn open() { if x {",
+        ] {
+            assert_eq!(offered(line), ["grow", "wide"], "{line}");
+        }
+    }
+
+    #[test]
+    fn what_does_not_parse_is_left_out() {
+        let text = "fn a() {}\nfn b( {\n@test\nfn c() {}\n";
+        let left = super::mended(text, None);
+        assert_eq!(left, "fn a() {}\n       \n@test\nfn c() {}\n");
     }
 
     #[test]

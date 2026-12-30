@@ -474,11 +474,16 @@ fn invalid(signed: bool, report: &InspectReport) -> Option<&'static str> {
     if signed && !report.identity.matched {
         return Some("FormatError::Signature");
     }
-    Some(match report.structure.error.as_ref()? {
+    report.structure.error.as_ref().map(format_error)
+}
+
+/// The `FormatError` a program is told of.
+fn format_error(error: &LunitteError) -> &'static str {
+    match error {
         LunitteError::Bounds(_) => "FormatError::Bounds",
         LunitteError::Integrity(_) => "FormatError::Integrity",
         _ => "FormatError::Parse",
-    })
+    }
 }
 
 /// The open files of a program and what it may open.
@@ -1040,7 +1045,10 @@ impl Files {
             Ok(report) => report,
             Err(e) => return self.fault(e, DECLARED, zeros),
         };
-        if let Some(error) = invalid(decl.sig.is_some(), &report) {
+        // A typed value has every key of `meta`, or there is no value.
+        if let Some(error) = invalid(decl.sig.is_some(), &report)
+            .or_else(|| report.meta_errors.values().next().map(format_error))
+        {
             return self.raise(error, zeros);
         }
         let entry = |(name, value): (String, Value)| (Arc::from(name.as_str()), value);
@@ -1175,11 +1183,18 @@ impl Files {
             Ok(report) => report,
             Err(e) => return Outcome::Trap(format!("{e:?}")),
         };
-        let error = invalid(decl.sig.is_some(), &report)
+        let failed = invalid(decl.sig.is_some(), &report);
+        let error = failed
             .and_then(|name| self.tables.errors.iter().find(|e| e.name == name))
             .cloned();
         let entry = |(name, value): (String, Value)| (Arc::from(name.as_str()), value);
-        let mut meta = Value::Struct(report.meta.into_iter().map(entry).collect());
+        // A file that is not a valid `format` has no key of its `meta`.
+        let computed = if failed.is_none() {
+            report.meta
+        } else {
+            std::collections::BTreeMap::default()
+        };
+        let mut meta = Value::Struct(computed.into_iter().map(entry).collect());
         match self.fetch(file, id, 0, &mut meta) {
             Ok(()) => Outcome::Reported(error, form, meta),
             Err(e) => Outcome::Trap(format!("{e:?}")),

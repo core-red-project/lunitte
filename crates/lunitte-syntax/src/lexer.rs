@@ -404,14 +404,14 @@ mod tests {
 
     #[test]
     fn lexes_example_baseline_without_errors() {
-        let src = include_str!("../../../example.txt");
+        let src = include_str!("../../../examples/tour.lun");
         let Ok(tokens) = lex(src) else {
-            panic!("example.txt should lex cleanly");
+            panic!("tour.lun should lex cleanly");
         };
         assert!(tokens.len() > 50);
         assert!(matches!(
             tokens.first().map(|t| &t.kind),
-            Some(TokenKind::Keyword(Keyword::Format))
+            Some(TokenKind::Ident(word)) if word == "use"
         ));
         assert!(matches!(
             tokens.last().map(|t| &t.kind),

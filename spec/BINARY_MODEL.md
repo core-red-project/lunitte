@@ -1,6 +1,6 @@
-# Lunitte Binary Model Specification (v0.1 Draft)
+# Lunitte Binary Model Specification
 
-> **Purpose:** Define binary types, length/offset primitives, `ByteView`, `Cursor`, `format`/`chunk`/`repeat`/`verify` semantics, and validate the model's expressiveness against **PNG**, **ELF**, and **ZIP**.
+> **Purpose:** Define binary types, length/offset primitives, `ByteView`, `Cursor`, `format`/`chunk`/`repeat`/`verify` semantics, and show how **PNG**, **ELF**, and **ZIP** are expressed with them.
 
 ---
 
@@ -20,9 +20,9 @@
 | Integers | `u24`, `u40`, `u48`, `u128` and their `i` counterparts, with `le`/`be` suffix |
 | Bits | `u1`…`u64` inside `bits { }`, with `msb` or `lsb` ordering |
 | Floats | `f16`, `bf16`, `f80`, `f128` |
-| Fixed-point | `fixed<16,16>`, `fixed<2,14>` |
+| Fixed-point | `fixed<16,16>`, `fixed<2,14>`: 8, 16, 32 or 64 bits in all, with `le`/`be` |
 | Variable-length | `vlq`, `zigzag`, `synchsafe` |
-| Text | `utf8`, `utf16le`, `utf16be`, `ascii`, `latin1`; fixed, null-terminated, or length-prefixed |
+| Text | `utf8`, `utf16le`, `utf16be`, `ascii`, `latin1`, whose length in bytes comes from `[n]`; with a `z` suffix (`utf8z`) they end at a NUL |
 | Time | `unix32`, `unix64`, `dos_datetime`, `filetime`, `hfs_time` |
 | Identifiers | `fourcc`, `uuid`, `guid` |
 | Other | `bool`, `bcd` |
@@ -38,7 +38,7 @@ class Ebcdic implements Codec<str> {
 }
 ```
 
-A codec is a fieldless, non-generic `class` implementing `Codec<T>`, where `T` is an integer, float, `bool`, `str`, or `[]` of them. `decode` runs in isolation: it sees only the bytes of its region, with no capabilities or files, and must consume all of them. A `decode` that cannot fail omits `!`. If it returns an error or leaves trailing bytes, the `format` structure is invalid; if it traps, the program terminates. Codecs may read other codecs up to 64 levels deep.
+A codec is a fieldless, non-generic `class` implementing `Codec<T>`, where `T` is an integer, float, `bool`, `str`, or `[]` of them. `decode` runs in isolation: it sees only the bytes of its region, with no capabilities or files, and must consume all of them. A `decode` that cannot fail omits `!`. It may raise only `ParseError`, so a `BoundsError` from reading its cursor is matched and turned into one. If it returns an error or leaves trailing bytes, the `format` structure is invalid; if it traps, the program terminates. Codecs may read other codecs up to 64 levels deep.
 
 ### 1.2 Dimensional Types (`Offset`, `Length`, `ByteCount`)
 To prevent mixing absolute positions, field sizes, and byte counts:
@@ -52,7 +52,7 @@ To prevent mixing absolute positions, field sizes, and byte counts:
 | :--- | :--- | :--- |
 | `[N]u8` (e.g. `[4]u8`) | `FixedArray<u8, N>` | Static array of exactly `N` bytes known at compile time. |
 | `[len]u8` | `DynamicSequence<u8, len>` | Sequence whose length depends on a prior field in the layout. |
-| `ByteView` | Zero-copy borrowed view | Immutable window over a region of `Binary` or `Stream`. Owns no memory and copies no bytes. |
+| `ByteView` | Byte view | Immutable bytes: a slice of a `Binary` or a chunk of a `Stream`. Another name for `[]u8`. |
 | `Stream` | Incremental stream | Sequence of `ByteView`s produced in chunks without loading the entire resource. |
 
 ---
@@ -73,11 +73,11 @@ The shorthand `chunk b"IHDR" { data: struct { ... }, crc: ... }` is syntactic su
 1. Verifies `kind == b"IHDR"`.
 2. Validates that `len` matches the byte size of `data: struct { ... }`.
 
+A `chunk` block declares only `data` and `crc`; `data` must occupy exactly `len` bytes.
+
 ### 2.2 `repeat ... as ... until`
 * `repeat <spec> as <ident> { ... } until <cond>` binds `<ident>` in the scope of each iteration.
 * `<cond>` is evaluated **after** parsing the current element, so the element that satisfies `until` **is included** in the collection (e.g. `IEND` in PNG).
-
-A `chunk` only declares `data` and `crc`; `data` must occupy exactly `len` bytes.
 
 ### 2.3 `verify` (Checksums and Integrity)
 Reading a checksum does not imply verifying it. The `verify` clause declares an integrity check:
@@ -105,59 +105,19 @@ For formats with cross-referenced tables or complex conditional logic:
 
 ---
 
-## 4. Stress-Testing the Model: PNG, ELF, and ZIP
+## 4. PNG, ELF, and ZIP
 
-To confirm the DSL requires no format-specific special cases:
+No format needs a special case in the language.
 
 ### 4.1 PNG (Sequential Chunks + CRC)
-Already expressed in [example.txt](file:///Users/ti/Downloads/Core%20Red/lunitte/example.txt): `sig @0`, `layout @8`, `chunk b"IHDR"`, `repeat chunk as current until current.kind == b"IEND"`, `verify CRC32`.
+[`formats/png.lun`](../formats/png.lun): `sig @0`, `layout @8`, `chunk b"IHDR"`, `repeat chunk as current … until current.kind == b"IEND"`, `verify CRC32`.
 
 ### 4.2 ELF64 (Absolute Offsets + Referenced Tables)
-```lunitte
-format Elf64 {
-    mime: "application/x-elf",
-    sig @0 { b"\x7FELF" }
+[`formats/elf.lun`](../formats/elf.lun) reads the header and jumps to its tables with the same `@` mechanism:
 
-    layout @0 {
-        ident: struct {
-            magic:   [4]u8 == b"\x7FELF",
-            class:   u8 == 2,
-            endian:  u8 == 1,
-            version: u8 == 1,
-            osabi:   u8,
-            pad:     [8]u8,
-        },
-        header: struct {
-            e_type:      u16le,
-            e_machine:   u16le,
-            e_version:   u32le,
-            e_entry:     u64le,
-            e_phoff:     u64le,
-            e_shoff:     u64le,
-            e_flags:     u32le,
-            e_ehsize:    u16le,
-            e_phentsize: u16le,
-            e_phnum:     u16le,
-            e_shentsize: u16le,
-            e_shnum:     u16le,
-            e_shstrndx:  u16le,
-        },
-        sections @(header.e_shoff as Offset): [header.e_shnum]struct {
-            sh_name:      u32le,
-            sh_type:      u32le,
-            sh_flags:     u64le,
-            sh_addr:      u64le,
-            sh_offset:    u64le,
-            sh_size:      u64le,
-            sh_link:      u32le,
-            sh_info:      u32le,
-            sh_addralign: u64le,
-            sh_entsize:   u64le,
-        },
-    }
-}
+```lunitte
+sections @(header.e_shoff as Offset): [header.e_shnum]struct { ... },
 ```
-*Note:* `@(header.e_shoff as Offset)` demonstrates that the same `@offset` mechanism resolves jumps to arbitrary tables without special cases.
 
 ### 4.3 ZIP (Central Directory from End of File)
 ```lunitte
@@ -173,7 +133,7 @@ The full declaration is in [`formats/zip.lun`](../formats/zip.lun): `find_last` 
 
 ## 5. Bidirectional `format`
 
-A single declaration both reads and writes. The compiler rejects any `format` it does not know how to invert.
+A single declaration describes both directions. **Reading is implemented; writing (§5.1, §5.2 and `write` and `edit` in §5.4) is not yet**: `check` refuses `Png::write` and `File::edit`, and `Codec::encode` is checked but never called. See stage 3 of the [roadmap](../docs/ROADMAP.md). The rules below are what writing will obey.
 
 ### 5.1 Laws
 1. `decode(encode(v)) == v` for every value `encode` accepts.
@@ -227,7 +187,8 @@ require { layout.size > 3 }                       // constraints over parsed val
 
 * Another `format`'s name may be used as a field type, including one imported via `use`.
 * `name: value expr` is a computed field: it reads no bytes. Combined with `match`, it lets a value come from different places (e.g., ZIP64).
-* `remaining` is the number of bytes left in the current region; `find(list, cond)` returns the first element matching `cond`; `list[i]` indexes.
+* `remaining` is the number of bytes left in the current region; `find(list, cond)` returns the first element of a list of structs matching `cond`, which names that element's fields; `list[i]` indexes a list or bytes.
+* Expressions in a `format` are literals, field names, `.`, `[i]`, `as`, the operators of code except `===`, and `len`, `find`, `find_last` and `peek`.
 * From a `match`, only fields common to all arms are accessible.
 * `until end` consumes the rest of the current region (the file, or the bytes of a `via`).
 

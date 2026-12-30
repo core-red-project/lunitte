@@ -137,7 +137,8 @@ fn counts_pixels() { ... }
 Programs declare their own, read them back while compiling, and `lunitte test`
 runs the `@test` functions, on the files they name. See [examples/audit.lun](examples/audit.lun).
 
-More programs: [audit PNGs](examples/audit_pngs.lun) and
+[examples/tour.lun](examples/tour.lun) walks through the whole language. More
+programs: [audit PNGs](examples/audit_pngs.lun) and
 [patch a header](examples/patch_header.lun). The language is specified in
 [spec/](spec/).
 
