@@ -42,7 +42,10 @@ fn main() {
 fn every_trap_matches() {
     for (name, body) in [
         ("overflow", "let a: u8 = 200; emit a + 100;"),
-        ("wide", "let a: i64 = 9223372036854775807; emit a * 2;"),
+        (
+            "overflow-i64",
+            "let a: i64 = 9223372036854775807; emit a * 2;",
+        ),
         ("division", "let a: u32 = 0; emit 10 / a;"),
         ("shift", "let a: u32 = 40; let one: u32 = 1; emit one << a;"),
         ("cast", "let a: i64 = -1; emit a as u64;"),
@@ -440,11 +443,10 @@ fn main(args: []Path) -> void ! IoError with cap::read(args[0]) {
     let said = env(&mut lunitte(&dir, &["run", "p.lun", "data"]));
     expected("modules", &said);
     assert_eq!(said.2, Some(0), "{said:?}");
-    let built =
-        outcome(lunitte(&dir, &["build", "p.lun", "-o", "p"]).env("LUNITTE_RT", runtime_library()));
-    assert_eq!(built.2, Some(0), "{}{}", built.0, built.1);
-    let native = env(Command::new(dir.join("p")).current_dir(&dir).arg("data"));
-    assert_eq!(native, said);
+    for program in built(&dir, "p.lun", "p") {
+        let native = env(Command::new(program).current_dir(&dir).arg("data"));
+        assert_eq!(native, said);
+    }
 }
 
 #[test]
@@ -947,4 +949,22 @@ fn main() {
     );
     assert_eq!(code, Some(2), "{out}{err}");
     assert!(err.contains("arithmetic overflow"), "{err}");
+}
+
+/// A trap in a method reached through an interface goes up past the caller.
+#[test]
+fn a_trap_in_a_virtual_call_stops_the_caller() {
+    let (out, err, code) = agrees(
+        "virtual-trap",
+        r#"interface Get { fn get(&self, n: u64) -> u64; }
+class A implements Get { pub fn get(&self, n: u64) -> u64 { return 10 / n; } }
+fn bye() { emit "deferred"; }
+fn main() {
+    defer bye();
+    let g: &Get = A { };
+    emit ("after", g.get(0));
+}
+"#,
+    );
+    assert_eq!(code, Some(2), "{out}{err}");
 }

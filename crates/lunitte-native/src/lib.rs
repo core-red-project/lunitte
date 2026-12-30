@@ -1,5 +1,5 @@
-//! Compiles a program to an object file for this machine: every function of the
-//! typed IR becomes machine code. Objects are read and written where they are;
+//! Compiles a program for this machine: every function of the typed IR becomes
+//! machine code, through Cranelift ([`object`]) or through LLVM ([`llvm`]). Objects are read and written where they are;
 //! the runtime allocates, collects, shows and traps. The object defines `main`
 //! and the runtime never calls into it, so linking the two needs no `unsafe`.
 
@@ -13,6 +13,7 @@
 )]
 
 mod instruction;
+mod llvm;
 mod memory;
 mod numeric;
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
@@ -30,6 +31,8 @@ use lunitte_ir::ir::{
 };
 use lunitte_ir::vm::MAX_FRAMES;
 use std::collections::{BTreeSet, HashMap};
+
+pub use llvm::llvm;
 
 pub struct Object {
     pub bytes: Vec<u8>,
@@ -392,6 +395,39 @@ fn live_out(f: &Function) -> Vec<(BTreeSet<Reg>, BTreeSet<Reg>)> {
     out
 }
 
+/// For each instruction of each block, the references a collection inside it
+/// must keep: those read after it, and those a trap would need.
+fn roots(f: &Function) -> Vec<Vec<BTreeSet<Reg>>> {
+    let is_ref = |r: &Reg| f.refs[*r as usize];
+    f.blocks
+        .iter()
+        .zip(live_out(f))
+        .map(|(block, (mut live, pad))| {
+            match &block.end {
+                Term::Return(values) => live.extend(values.iter().copied().filter(is_ref)),
+                Term::Branch(c, ..) => live.extend([*c].into_iter().filter(is_ref)),
+                _ => {}
+            }
+            let mut needed = vec![BTreeSet::new(); block.code.len()];
+            for (n, inst) in block.code.iter().enumerate().rev() {
+                needed[n].clone_from(&live);
+                for w in inst.writes() {
+                    needed[n].remove(&w);
+                    live.remove(&w);
+                }
+                live.extend(inst.reads().into_iter().filter(is_ref));
+                live.extend(&pad);
+                needed[n].extend(&pad);
+                // An allocation also needs what it is about to read.
+                if matches!(inst, Inst::Clone(..) | Inst::Push(..)) {
+                    needed[n].extend(inst.reads().into_iter().filter(is_ref));
+                }
+            }
+            needed
+        })
+        .collect()
+}
+
 /// Above this many registers, a frame may be too large for the count of calls
 /// to keep the stack within bounds.
 const LARGE_FRAME: usize = 256;
@@ -507,38 +543,12 @@ impl Code<'_, '_> {
         self.b.ins().jump(blocks[0], &[]);
         let deeper = |code: &mut Self| code.b.ins().iadd_imm(depth, 1);
 
-        let after = live_out(f);
+        let roots = roots(f);
         for (at, block) in f.blocks.iter().enumerate() {
             self.b.switch_to_block(blocks[at]);
-            // The references live after each instruction, found backwards.
             self.pad = block.pad.map(|p| blocks[p as usize]);
-            let (mut live, pad) = after[at].clone();
-            match &block.end {
-                Term::Return(values) => {
-                    live.extend(values.iter().copied().filter(|r| f.refs[*r as usize]));
-                }
-                Term::Branch(c, ..) if f.refs[*c as usize] => {
-                    live.insert(*c);
-                }
-                _ => {}
-            }
-            let mut needed = vec![BTreeSet::new(); block.code.len()];
-            for (n, inst) in block.code.iter().enumerate().rev() {
-                needed[n].clone_from(&live);
-                for w in inst.writes() {
-                    needed[n].remove(&w);
-                    live.remove(&w);
-                }
-                live.extend(inst.reads().into_iter().filter(|r| f.refs[*r as usize]));
-                live.extend(&pad);
-                needed[n].extend(&pad);
-            }
-            for (inst, mut roots) in block.code.iter().zip(needed) {
-                // An allocation also needs what it is about to read.
-                if matches!(inst, Inst::Clone(..) | Inst::Push(..)) {
-                    roots.extend(inst.reads().into_iter().filter(|r| f.refs[*r as usize]));
-                }
-                self.instruction(inst, &roots, &deeper);
+            for (inst, roots) in block.code.iter().zip(&roots[at]) {
+                self.instruction(inst, roots, &deeper);
             }
             match &block.end {
                 Term::Jump(to) => {

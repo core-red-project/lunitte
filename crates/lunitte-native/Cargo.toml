@@ -1,6 +1,6 @@
 [package]
 name = "lunitte-native"
-description = "Compiles the Lunitte IR to an object file with Cranelift"
+description = "Compiles the Lunitte IR with Cranelift, or to LLVM IR"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

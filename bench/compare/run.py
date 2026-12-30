@@ -26,6 +26,7 @@ LANGUAGES = {
     "Rust checked": ("rust", "rs", ["rustc", "-C", "opt-level=3", "-C", "overflow-checks=on"]),
     "Swift": ("swift", "swift", ["swiftc", "-O"]),
     "Lunitte build": ("lunitte", "lun", [LUNITTE, "build"]),
+    "Lunitte release": ("lunitte", "lun", [LUNITTE, "build", "--release"]),
     "Lunitte run": ("lunitte", "lun", None),
 }
 

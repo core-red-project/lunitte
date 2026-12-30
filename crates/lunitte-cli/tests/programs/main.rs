@@ -54,6 +54,27 @@ fn runtime_library() -> PathBuf {
         .clone()
 }
 
+/// Builds `target` in `dir` as `name`, and again with `--release`, returning
+/// both executables. `LUNITTE_NO_CLANG` leaves the second out, on a machine
+/// with no `clang`.
+fn built(dir: &Path, target: &str, name: &str) -> Vec<PathBuf> {
+    let release = format!("{name}-release");
+    let mut builds = vec![(name, None)];
+    if std::env::var_os("LUNITTE_NO_CLANG").is_none() {
+        builds.push((release.as_str(), Some("--release")));
+    }
+    builds
+        .into_iter()
+        .map(|(name, flag)| {
+            let mut args = vec!["build", target, "-o", name];
+            args.extend(flag);
+            let said = outcome(lunitte(dir, &args).env("LUNITTE_RT", runtime_library()));
+            assert_eq!(said.2, Some(0), "{name}: {}{}", said.0, said.1);
+            dir.join(name)
+        })
+        .collect()
+}
+
 /// What a program must say, kept in `expected/`. Set `LUNITTE_BLESS` to write
 /// it again after a deliberate change.
 fn expected(name: &str, said: &impl std::fmt::Debug) {
@@ -66,18 +87,17 @@ fn expected(name: &str, said: &impl std::fmt::Debug) {
     assert_eq!(said, kept, "{name}");
 }
 
-/// What `run` and the built program say, which must be the same and expected.
+/// What `run` and the built programs say, which must be the same and expected.
 fn agrees(name: &str, source: &str) -> Outcome {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("ir-{name}"));
     std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{e}"));
     std::fs::write(dir.join("p.lun"), source).unwrap_or_else(|e| panic!("{e}"));
     let said = outcome(lunitte(&dir, &["run", "p.lun"]).env("LUNITTE_GC_STRESS", "1"));
     expected(name, &said);
-    let built =
-        outcome(lunitte(&dir, &["build", "p.lun", "-o", "p"]).env("LUNITTE_RT", runtime_library()));
-    assert_eq!(built.2, Some(0), "{name}: {}{}", built.0, built.1);
-    let native = outcome(Command::new(dir.join("p")).env("LUNITTE_GC_STRESS", "1"));
-    assert_eq!(native, said, "{name}: compiled\n{source}");
+    for program in built(&dir, "p.lun", "p") {
+        let native = outcome(Command::new(&program).env("LUNITTE_GC_STRESS", "1"));
+        assert_eq!(native, said, "{}\n{source}", program.display());
+    }
     said
 }
 
@@ -162,10 +182,9 @@ fn agrees_on_file(name: &str, source: &str, content: &[u8]) -> (Outcome, Vec<u8>
     };
     let said = run(&mut lunitte(&dir, &["run", "p.lun", "data"]));
     expected(&format!("{name}-on-file"), &said);
-    let built =
-        outcome(lunitte(&dir, &["build", "p.lun", "-o", "p"]).env("LUNITTE_RT", runtime_library()));
-    assert_eq!(built.2, Some(0), "{name}: {}{}", built.0, built.1);
-    let native = run(Command::new(dir.join("p")).current_dir(&dir).arg("data"));
-    assert_eq!(native, said, "{name}: compiled");
+    for program in built(&dir, "p.lun", "p") {
+        let native = run(Command::new(&program).current_dir(&dir).arg("data"));
+        assert_eq!(native, said, "{}", program.display());
+    }
     said
 }

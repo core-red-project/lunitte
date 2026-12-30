@@ -73,17 +73,22 @@ fn main() -> ExitCode {
         "test" => test_command(args.collect()),
         "check" => one_file("check", args, run_check),
         "build" => {
-            let rest: Vec<String> = args.collect();
+            let (release, rest): (Vec<_>, Vec<_>) = args.partition(|a| a == "--release");
+            let release = !release.is_empty();
             match rest
                 .iter()
                 .map(String::as_str)
                 .collect::<Vec<_>>()
                 .as_slice()
             {
-                [path] => build::run_build(path, None),
-                [path, "-o", output] | ["-o", output, path] => build::run_build(path, Some(output)),
+                [path] => build::run_build(path, None, release),
+                [path, "-o", output] | ["-o", output, path] => {
+                    build::run_build(path, Some(output), release)
+                }
                 _ => {
-                    eprintln!("error: usage: lunitte build <file|directory> [-o <output>]");
+                    eprintln!(
+                        "error: usage: lunitte build <file|directory> [-o <output>] [--release]"
+                    );
                     ExitCode::from(EXIT_ERROR)
                 }
             }
@@ -376,6 +381,7 @@ fn print_usage() {
     say!("  lunitte run <file> [args...]               Run `main`");
     say!("  lunitte test <file|dir>                    Run the `@test` functions");
     say!("  lunitte build <file|dir> [-o <out>]        Compile to an executable");
+    say!("                [--release]                  Optimized by LLVM; needs clang");
     say!("  lunitte inspect <spec> <format> <target>   Inspect a file using a format");
     say!("  lunitte --version                          Print version information");
     say!("");

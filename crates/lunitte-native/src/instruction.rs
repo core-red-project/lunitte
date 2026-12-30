@@ -477,9 +477,10 @@ impl Code<'_, '_> {
         self.b.switch_to_block(after);
         let results = self.b.block_params(after).to_vec();
         self.restore(roots);
+        self.moved();
+        self.check_raised();
         for (d, v) in dsts.iter().zip(results) {
             self.set(*d, v);
         }
-        self.moved();
     }
 }

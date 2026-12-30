@@ -65,6 +65,8 @@ yet is listed in [the roadmap](docs/ROADMAP.md).
 - `lunitte run`: a virtual machine over a typed intermediate representation,
   with a garbage collector.
 - `lunitte build`: a native executable, through Cranelift.
+- `lunitte build --release`: a faster executable, through LLVM, with the same
+  checks. It needs `clang`.
 - `lunitte inspect`, `lunitte lex` and `lunitte parse`.
 - `lunitte fmt`: indentation and spacing, keeping comments and line breaks.
 - `lunitte lsp`: diagnostics, formatting, symbols, go to definition, hover and

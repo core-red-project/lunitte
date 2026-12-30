@@ -173,11 +173,10 @@ fn main(args: []Path) -> void ! IoError with cap::read(args[0]) {
     let env = |command: &mut Command| outcome(command.env("LUNITTE_GC_STRESS", "1"));
     let said = env(&mut lunitte(&dir, &["run", "p.lun", "tree"]));
     expected("directories", &said);
-    let built =
-        outcome(lunitte(&dir, &["build", "p.lun", "-o", "p"]).env("LUNITTE_RT", runtime_library()));
-    assert_eq!(built.2, Some(0), "{}{}", built.0, built.1);
-    let native = env(Command::new(dir.join("p")).current_dir(&dir).arg("tree"));
-    assert_eq!(native, said);
+    for program in built(&dir, "p.lun", "p") {
+        let native = env(Command::new(program).current_dir(&dir).arg("tree"));
+        assert_eq!(native, said);
+    }
     assert!(said.1.contains("ClosedResource"), "{said:?}");
 }
 

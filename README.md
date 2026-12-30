@@ -76,6 +76,7 @@ Part of the Core Red Project realm within the Sxnnyside Project ecosystem.
 - Rust 1.93 (`rust-toolchain.toml` selects it)
 - [`just`](https://github.com/casey/just)
 - A system C compiler, for `lunitte build`
+- `clang` 15 or later, for `lunitte build --release`
 
 ### From Source
 
@@ -106,7 +107,7 @@ lunitte parse <file>
 lunitte check <file>
 lunitte run [limits] <file> [args...]
 lunitte test <file|dir> [--native] [limits]
-lunitte build <file|dir> [-o <output>]
+lunitte build <file|dir> [-o <output>] [--release]
 lunitte inspect <spec> <format> <target>
 lunitte fmt <file|dir>... [--check]
 lunitte lsp

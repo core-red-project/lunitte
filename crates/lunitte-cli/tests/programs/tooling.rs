@@ -89,12 +89,11 @@ fn a_built_program_with_large_frames_stops_cleanly() {
         fn main() {{ emit r(9000); }}"
     );
     let dir = project("frames", &[("p.lun", &source)]);
-    let built =
-        outcome(lunitte(&dir, &["build", "p.lun", "-o", "p"]).env("LUNITTE_RT", runtime_library()));
-    assert_eq!(built.2, Some(0), "{built:?}");
-    let (_, err, status) = outcome(&mut Command::new(dir.join("p")));
-    assert_eq!(status, Some(2), "{err}");
-    assert!(err.contains("stack overflow"), "{err}");
+    for program in built(&dir, "p.lun", "p") {
+        let (_, err, status) = outcome(&mut Command::new(program));
+        assert_eq!(status, Some(2), "{err}");
+        assert!(err.contains("stack overflow"), "{err}");
+    }
 }
 
 #[test]
@@ -133,10 +132,9 @@ fn packages_build_and_run() {
     let app = dir.join("app");
     let said = outcome(&mut lunitte(&app, &["run", "."]));
     assert_eq!(said, ("9\n".to_owned(), String::new(), Some(0)));
-    let built =
-        outcome(lunitte(&app, &["build", ".", "-o", "p"]).env("LUNITTE_RT", runtime_library()));
-    assert_eq!(built.2, Some(0), "{}{}", built.0, built.1);
-    assert_eq!(outcome(&mut Command::new(app.join("p"))), said);
+    for program in built(&app, ".", "p") {
+        assert_eq!(outcome(&mut Command::new(program)), said);
+    }
     write(
         "shapes/square.lun",
         "pub struct Square { pub side: nope }\n",
@@ -275,11 +273,10 @@ fn a_program_is_stopped_at_its_limits() {
         let wanted = ("1\n".to_owned(), format!("error: {message}\n"), Some(2));
         let run = outcome(&mut lunitte(&dir, &["run", flag, value, &file]));
         assert_eq!(run, wanted, "{name}");
-        let compile = ["build", &file, "-o", name];
-        let built = outcome(lunitte(&dir, &compile).env("LUNITTE_RT", runtime_library()));
-        assert_eq!(built.2, Some(0), "{name}: {}{}", built.0, built.1);
-        let native = outcome(Command::new(dir.join(name)).env(variable, value));
-        assert_eq!(native, wanted, "{name}: compiled");
+        for program in built(&dir, &file, name) {
+            let native = outcome(Command::new(&program).env(variable, value));
+            assert_eq!(native, wanted, "{}", program.display());
+        }
 
         // In `test` each test has the limits to itself: the next one runs.
         let tests = format!("@test\nfn stopped() {{\n {body}\n}}\n@test\nfn after() {{}}\n");
@@ -483,15 +480,14 @@ fn every_member_of_the_standard_library_runs() {
     run.extend(args);
     let ran = outcome(lunitte(&dir, &run).env("LUNITTE_GC_STRESS", "1"));
     expected("std", &ran);
-    let built =
-        outcome(lunitte(&dir, &["build", "p.lun", "-o", "p"]).env("LUNITTE_RT", runtime_library()));
-    assert_eq!(built.2, Some(0), "{}{}", built.0, built.1);
-    fresh();
-    let native = outcome(
-        Command::new(dir.join("p"))
-            .current_dir(&dir)
-            .args(args)
-            .env("LUNITTE_GC_STRESS", "1"),
-    );
-    assert_eq!(native, ran);
+    for program in built(&dir, "p.lun", "p") {
+        fresh();
+        let native = outcome(
+            Command::new(program)
+                .current_dir(&dir)
+                .args(args)
+                .env("LUNITTE_GC_STRESS", "1"),
+        );
+        assert_eq!(native, ran);
+    }
 }

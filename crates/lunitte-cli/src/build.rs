@@ -1,4 +1,4 @@
-//! `lunitte build`: the object file, and its link with the runtime.
+//! `lunitte build`: the code of the program, and its link with the runtime.
 
 use crate::{EXIT_ERROR, Loaded, load, locate};
 use lunitte_syntax::Item;
@@ -39,8 +39,16 @@ fn runtime_library() -> PathBuf {
     )
 }
 
-/// Links `object` with the runtime using the system's C compiler.
-fn link_executable(object: &Path, output: &Path) -> Result<(), String> {
+/// Which compiler makes the code of a program.
+enum Backend {
+    /// Cranelift makes the object here; the system's C compiler links it.
+    Cranelift,
+    /// LLVM IR, which `clang` compiles and links.
+    Llvm,
+}
+
+/// Links `code` with the runtime. `clang` also compiles it, when it is LLVM IR.
+fn link_executable(code: &Path, output: &Path, backend: &Backend) -> Result<(), String> {
     let library = runtime_library();
     if !library.is_file() {
         return Err(format!(
@@ -48,18 +56,31 @@ fn link_executable(object: &Path, output: &Path) -> Result<(), String> {
             library.display()
         ));
     }
-    let linker = env::var_os("CC").unwrap_or_else(|| "cc".into());
+    let (variable, usual) = match backend {
+        Backend::Cranelift => ("CC", "cc"),
+        Backend::Llvm => ("CLANG", "clang"),
+    };
+    let linker = env::var_os(variable).unwrap_or_else(|| usual.into());
     let mut command = std::process::Command::new(&linker);
-    command.arg(object).arg(&library).arg("-o").arg(output);
+    if matches!(backend, Backend::Llvm) {
+        // The module names no target: `clang` fills in this machine's. Fusing
+        // a multiply and an add would round unlike `run`.
+        command.args(["-O2", "-Wno-override-module", "-ffp-contract=off"]);
+    }
+    command.arg(code).arg(&library).arg("-o").arg(output);
     if cfg!(target_os = "macos") {
         command.arg("-Wl,-dead_strip");
     } else {
         command.args(["-Wl,--gc-sections", "-lgcc_s", "-lutil", "-lrt"]);
         command.args(["-lpthread", "-lm", "-ldl", "-lc"]);
     }
-    let done = command
-        .status()
-        .map_err(|e| format!("cannot run `{}`: {e}", linker.to_string_lossy()))?;
+    let done = command.status().map_err(|e| {
+        let name = linker.to_string_lossy();
+        match backend {
+            Backend::Cranelift => format!("cannot run `{name}`: {e}"),
+            Backend::Llvm => format!("`--release` needs clang: cannot run `{name}`: {e}"),
+        }
+    })?;
     if !done.success() {
         return Err("linking failed".to_owned());
     }
@@ -69,27 +90,18 @@ fn link_executable(object: &Path, output: &Path) -> Result<(), String> {
 /// A new file in the temporary directory that runs the tests of `program`, one
 /// per run, as `LUNITTE_TEST` says.
 pub fn build_tests(loaded: &Loaded, program: &lunitte_ir::ir::Program) -> Result<PathBuf, String> {
-    let object = write_object(&object_of(loaded, program)?.bytes)?;
+    let data = data_of(loaded, program);
+    let object = write_temporary(&lunitte_native::object(program, &data)?.bytes, "o")?;
     let output = object.with_extension("test");
-    let linked = link_executable(&object, &output);
+    let linked = link_executable(&object, &output, &Backend::Cranelift);
     let _ = fs::remove_file(&object);
     linked.map(|()| output)
 }
 
-/// The object of a program, which carries no source and no interpreter.
-fn compile_object(loaded: &Loaded) -> Result<lunitte_native::Object, String> {
+/// What a built program carries for the runtime: no source and no interpreter.
+fn data_of(loaded: &Loaded, program: &lunitte_ir::ir::Program) -> Vec<u8> {
     let entry = &loaded.target.entry;
-    let program = lunitte_ir::lower(&loaded.program, &loaded.facts)
-        .map_err(|e| format!("{} error: {}", locate(entry, &e.module, e.span), e.message))?;
-    object_of(loaded, &program)
-}
-
-fn object_of(
-    loaded: &Loaded,
-    program: &lunitte_ir::ir::Program,
-) -> Result<lunitte_native::Object, String> {
-    let entry = &loaded.target.entry;
-    let data = lunitte_ir::blob::Data {
+    lunitte_ir::blob::Data {
         layouts: program.layouts.clone(),
         shapes: program.shapes.clone(),
         bytes: program.bytes.clone(),
@@ -101,17 +113,34 @@ fn object_of(
             .map(|s| locate(entry, &s.module, s.span))
             .collect(),
         tests: program.tests.iter().map(|t| t.1.clone()).collect(),
-    };
-    lunitte_native::object(program, &data.encode())
+    }
+    .encode()
 }
 
-/// Writes the object to a new file: one that is already there, or a link put in
+/// Compiles the loaded program and links it as `output`.
+fn compile(loaded: &Loaded, output: &Path, backend: &Backend) -> Result<(), String> {
+    let entry = &loaded.target.entry;
+    let program = lunitte_ir::lower(&loaded.program, &loaded.facts)
+        .map_err(|e| format!("{} error: {}", locate(entry, &e.module, e.span), e.message))?;
+    let data = data_of(loaded, &program);
+    let file = match backend {
+        Backend::Cranelift => {
+            write_temporary(&lunitte_native::object(&program, &data)?.bytes, "o")?
+        }
+        Backend::Llvm => write_temporary(lunitte_native::llvm(&program, &data).as_bytes(), "ll")?,
+    };
+    let linked = link_executable(&file, output, backend);
+    let _ = fs::remove_file(&file);
+    linked
+}
+
+/// Writes `bytes` to a new file: one that is already there, or a link put in
 /// its place, is never written through.
-fn write_object(bytes: &[u8]) -> Result<PathBuf, String> {
+fn write_temporary(bytes: &[u8], extension: &str) -> Result<PathBuf, String> {
     let unique = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
-    let name = format!("lunitte_{}_{unique}.o", std::process::id());
+    let name = format!("lunitte_{}_{unique}.{extension}", std::process::id());
     let file = env::temp_dir().join(name);
     fs::File::options()
         .write(true)
@@ -122,7 +151,7 @@ fn write_object(bytes: &[u8]) -> Result<PathBuf, String> {
     Ok(file)
 }
 
-pub fn run_build(path: &str, output: Option<&str>) -> ExitCode {
+pub fn run_build(path: &str, output: Option<&str>, release: bool) -> ExitCode {
     let loaded = match load(path) {
         Ok(loaded) => loaded,
         Err(code) => return code,
@@ -145,13 +174,12 @@ pub fn run_build(path: &str, output: Option<&str>) -> ExitCode {
         );
         return ExitCode::from(EXIT_ERROR);
     }
-    let object = compile_object(&loaded);
-    let built = object.and_then(|object| {
-        let file = write_object(&object.bytes)?;
-        let linked = link_executable(&file, &output);
-        let _ = fs::remove_file(&file);
-        linked
-    });
+    let backend = if release {
+        Backend::Llvm
+    } else {
+        Backend::Cranelift
+    };
+    let built = compile(&loaded, &output, &backend);
     match built {
         Ok(()) => {
             say!("built {}", output.display());

@@ -14,7 +14,7 @@ The current MVP.
 
 | Scope | State |
 |---|---|
-| Compiler and interpreter: `lunitte build` through Cranelift, `lunitte run` on a VM over a typed IR with a garbage collector | Done |
+| Compiler and interpreter: `lunitte build` through Cranelift, `--release` through LLVM, `lunitte run` on a VM over a typed IR with a garbage collector | Done |
 | Static type checking, with diagnostics that give line and column | Done |
 | Format registry and binary layouts, validated on PNG, ZIP and ELF | Done |
 | `format` design: [language](../spec/LANGUAGE_SPEC.md) §4–7, [binary model](../spec/BINARY_MODEL.md) §2–5, [runtime](../spec/RUNTIME_SPEC.md) §5 | Done |
@@ -86,6 +86,7 @@ Every part is reviewed again, one round each, and its decisions are recorded in
 | 6 | Hosts, capabilities and security | Done: [ADR 0006](adr/0006-hosts-capabilities-and-security.md) |
 | 7 | Formatter, language server, packages, WASM and CLI | Done: [ADR 0007](adr/0007-tooling.md) |
 | 8 | Specification, examples and documentation | Done: [ADR 0008](adr/0008-specification-examples-and-documentation.md) |
+| 9 | LLVM backend for `--release` | Done: [ADR 0009](adr/0009-llvm-backend-through-clang.md) |
 
 No shortcut marked in the code (`shortcut:`) outlives Foundation. Each is closed
 in its round, or reviewed there and replaced by a recorded decision. None is

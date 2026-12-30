@@ -118,9 +118,9 @@ Whoever runs a program may limit it; the program cannot set its own limits.
 * In `test` each test has the limits to itself. Each codec run by `inspect` has its own memory.
 
 ### 6.2 Executables
-`lunitte build <file|dir> [-o <output>]` produces a native executable for the host machine. It behaves like `lunitte run`: same permissions, output, messages, exit codes, traps, and `defer`.
+`lunitte build <file|dir> [-o <output>] [--release]` produces a native executable for the host machine. It behaves like `lunitte run`: same permissions, output, messages, exit codes, traps, and `defer`. `--release` optimizes more and takes longer to compile; it changes nothing the program does.
 
 * The entire program is compiled to machine code from the same intermediate representation that `run` executes: there is no interpreter inside the executable.
 * The executable embeds the text of its `format` declarations, not the rest of the sources, and does not need `.lun` files at runtime.
-* Linking uses the system C compiler (`cc`, or `CC`) and the runtime library shipped alongside `lunitte` (or `LUNITTE_RT`).
+* Linking uses the system C compiler (`cc`, or `CC`) and the runtime library shipped alongside `lunitte` (or `LUNITTE_RT`). With `--release` the program is compiled and linked by `clang` (or `CLANG`), version 15 or later.
 * The program runs on a thread with its own stack so recursion reaches the same depth on every platform.
