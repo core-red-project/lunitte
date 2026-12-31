@@ -3,6 +3,8 @@
 Goal: a viable, fast, low-level language with files as first-class citizens.
 The MVP is the whole of the Foundation stage, tooling included.
 
+---
+
 Binary parsing is one part of Lunitte. Its architecture is designed to address
 file format engineering, digital forensics, archive processing, asset pipelines,
 metadata extraction and developer tooling. The stages say in what order; only
@@ -27,6 +29,8 @@ The current MVP.
 | Language server: `lunitte lsp` | Done |
 | WASM host: WASI runtimes and the browser | Done |
 | Package system: directory and git dependencies with a lock file | Done |
+| Language server: references, rename, signature help, workspace symbols, and hover for every declaration | Done |
+| Binaries on GitHub Releases: `lunitte` and its runtime library | Pending |
 
 ## 2. File Intelligence — v0.2–0.3
 
@@ -63,7 +67,15 @@ The current MVP.
 - Advanced media container inspection.
 - Asset pipeline tooling.
 - Advanced integrity verification.
-- Developer tooling ecosystem.
+- Developer tooling ecosystem:
+  - Language server: semantic tokens and code actions.
+  - Tree-sitter grammar, for Neovim, Zed and other editors.
+  - Debug adapter: breakpoints, variables, stack frames and stepping.
+  - VS Code extension: highlighting, snippets, the language server, running a
+    file.
+  - Zed and JetBrains extensions, Neovim setup, EditorConfig.
+  - A GitHub Action and GitLab CI templates.
+  - An MCP server to identify and inspect files.
 
 ## 6. Stable — v1.0
 
@@ -72,6 +84,10 @@ The current MVP.
 - Cross-platform verification.
 - Security testing.
 - Stable format registry.
+- Windows support.
+- Distribution also through Homebrew, Scoop, a container image on GHCR, and the
+  VS Code Marketplace and Open VSX. A container does not by itself contain
+  hostile input.
 
 ### Before closing
 
@@ -90,6 +106,9 @@ Every part is reviewed again, one round each, and its decisions are recorded in
 | 8 | Specification, examples and documentation | Done: [ADR 0008](adr/0008-specification-examples-and-documentation.md) |
 | 9 | LLVM backend for `--release` | Done: [ADR 0009](adr/0009-llvm-backend-through-clang.md) |
 | 10 | Test infrastructure, format corpus and fuzzing | Done: [ADR 0010](adr/0010-test-infrastructure.md) |
+| 11 | Diagnostics, tracebacks, lint and doctor | Done: [ADR 0011](adr/0011-diagnostics-and-tracebacks.md) |
+| 12 | Language server | Done: [ADR 0012](adr/0012-language-server-names.md) |
+| 13 | Binary releases | Pending |
 
 No shortcut marked in the code (`shortcut:`) outlives Foundation. Each is closed
 in its round, or reviewed there and replaced by a recorded decision. None is
@@ -130,10 +149,14 @@ left.
 - `check` compiles generic code only with the types it is used with.
 - Packages have no registry and no versions: a dependency is a directory or a git
   repository, and two under one name must be the same.
-- The language server finds declarations by name and hover gives a type only for
-  a `let`. After a `.`, when a statement before the cursor does not parse, it
+- While a file does not parse, the language server leaves out the declarations
+  that fail. After a `.`, when a statement before the cursor does not parse, it
   offers the members of every type. It runs on Unix paths only.
-- `fmt` keeps line breaks as written; it does not wrap long lines.
+- `fmt` keeps the line breaks written, and adds its own only past 100 columns.
 - WASM runs `check`, `run` and `inspect`, not `build`.
 - `inspect` memory grows with the number of parsed items (every value is retained): a
   1 GB PNG peaks near 13 MB with 64 KiB chunks and 69 MB with 8 KiB chunks.
+
+---
+
+*Last updated: 2026-12-31*

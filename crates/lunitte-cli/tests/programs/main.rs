@@ -76,20 +76,6 @@ fn built(dir: &Path, target: &str, name: &str) -> Vec<PathBuf> {
         .collect()
 }
 
-/// What the executable `program` must say of what `run` said: all of it, but
-/// that `--release` keeps no trace of the calls above a trap.
-fn as_built(program: &Path, ran: &Outcome) -> Outcome {
-    let mut said = ran.clone();
-    if program.to_string_lossy().ends_with("-release") {
-        said.1 = said
-            .1
-            .split_inclusive('\n')
-            .filter(|line| !line.starts_with("  called from ") && !line.starts_with("  … "))
-            .collect();
-    }
-    said
-}
-
 /// What a program must say, kept in `expected/`. Set `LUNITTE_BLESS` to write
 /// it again after a deliberate change.
 fn expected(name: &str, said: &impl std::fmt::Debug) {

@@ -27,3 +27,6 @@ dist/
 /fuzz/target/
 /fuzz/corpus/
 /fuzz/artifacts/
+
+# Release notes made by `just changelog`
+/RELEASE_NOTES.md

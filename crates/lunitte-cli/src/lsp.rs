@@ -4,20 +4,22 @@
 //! definitions and completion still work in a file that does not parse.
 
 mod completion;
+mod index;
 mod symbols;
+mod workspace;
 use crate::{EXIT_ERROR, Problem, Source, analyse, link, lowers, module_file, project, warned};
-use lunitte_syntax::ast::{Block, Stmt};
-use lunitte_syntax::{Item, Keyword, Program, Span, Token, TokenKind};
-use lunitte_typecheck::{Facts, Member, PRELUDE, PROBE, Type};
+use lunitte_syntax::{Keyword, Span, Token, TokenKind};
+use lunitte_typecheck::{Facts, Member, PRELUDE, PROBE};
 use serde_json::{Value, json};
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{self, BufRead, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::rc::Rc;
-use symbols::{Decl, Frame, Kind, Scan, declarations, let_type, lookup, symbols};
+use symbols::{Decl, Frame, Kind, Scan, declarations, lookup, symbols};
+use workspace::documentation;
 
 /// The largest message read: far above any source file.
 const MAX_MESSAGE: u64 = 64 * 1024 * 1024;
@@ -42,6 +44,8 @@ struct Server {
     published: BTreeMap<PathBuf, BTreeSet<PathBuf>>,
     /// The last check of the program each file starts.
     checked: RefCell<BTreeMap<PathBuf, Rc<Checked>>>,
+    /// The folder the editor opened.
+    root: Option<PathBuf>,
     shut_down: bool,
 }
 
@@ -49,8 +53,22 @@ struct Server {
 struct Checked {
     sources: Vec<Source>,
     analysed: crate::Analysed,
+    /// For a program that does not check, what can still be known of it: made
+    /// when first asked for.
+    lenient: OnceCell<(Vec<Source>, Option<Facts>)>,
     /// Each diagnostic and the file it is in.
     diagnostics: Vec<(PathBuf, Value)>,
+}
+
+impl Checked {
+    /// The files as they can be read by their names, and what is known of them.
+    fn known(&self) -> (&[Source], Option<&Facts>) {
+        match (&self.analysed, self.lenient.get()) {
+            (Ok((_, facts)), _) => (&self.sources, Some(facts)),
+            (Err(_), Some((sources, facts))) => (sources, facts.as_ref()),
+            (Err(_), None) => (&self.sources, None),
+        }
+    }
 }
 
 /// The next message, or `None` when the input ends.
@@ -97,7 +115,8 @@ impl Server {
             }
             if let Some(id) = message.get("id") {
                 let answer = match self.request(method, params) {
-                    Some(result) => json!({"id": id, "result": result}),
+                    Some(Ok(result)) => json!({"id": id, "result": result}),
+                    Some(Err(why)) => json!({"id": id, "error": {"code": -32803, "message": why}}),
                     None => json!({"id": id, "error": {
                         "code": -32601, "message": format!("unknown method `{method}`")
                     }}),
@@ -146,14 +165,28 @@ impl Server {
         true
     }
 
-    fn request(&mut self, method: &str, params: &Value) -> Option<Value> {
+    fn request(&mut self, method: &str, params: &Value) -> Option<Result<Value, String>> {
+        if method == "initialize" {
+            self.root = params["rootUri"].as_str().and_then(path);
+        }
         let file = params["textDocument"]["uri"].as_str().and_then(path);
         let at = || {
             let file = file.as_ref()?;
             let text = self.open.get(file)?;
             Some((file.as_path(), offset(text, &params["position"])))
         };
-        Some(match method {
+        if let "textDocument/rename" | "textDocument/prepareRename" = method {
+            let Some((file, offset)) = at() else {
+                return Some(Err("the file is not open".to_owned()));
+            };
+            return Some(if method == "textDocument/rename" {
+                let new = params["newName"].as_str().unwrap_or_default();
+                self.rename(file, offset, new)
+            } else {
+                self.prepare_rename(file, offset)
+            });
+        }
+        let result = match method {
             "initialize" => json!({
                 "serverInfo": {"name": "lunitte", "version": env!("CARGO_PKG_VERSION")},
                 "capabilities": {
@@ -163,6 +196,10 @@ impl Server {
                     "definitionProvider": true,
                     "hoverProvider": true,
                     "completionProvider": {"triggerCharacters": [".", ":"]},
+                    "referencesProvider": true,
+                    "renameProvider": {"prepareProvider": true},
+                    "workspaceSymbolProvider": true,
+                    "signatureHelpProvider": {"triggerCharacters": ["(", ","]},
                 },
             }),
             "shutdown" => {
@@ -180,8 +217,19 @@ impl Server {
             "textDocument/definition" => at().map_or(Value::Null, |(f, o)| self.definition(f, o)),
             "textDocument/hover" => at().map_or(Value::Null, |(f, o)| self.hover(f, o)),
             "textDocument/completion" => at().map_or(Value::Null, |(f, o)| self.completion(f, o)),
+            "textDocument/references" => {
+                let declared = params["context"]["includeDeclaration"] == true;
+                at().map_or(Value::Null, |(f, o)| self.references(f, o, declared))
+            }
+            "textDocument/signatureHelp" => {
+                at().map_or(Value::Null, |(f, o)| self.signature_help(f, o))
+            }
+            "workspace/symbol" => {
+                self.workspace_symbols(params["query"].as_str().unwrap_or_default())
+            }
             _ => return None,
-        })
+        };
+        Some(Ok(result))
     }
 
     /// What `read` of a file gives: the editor's text when it is open.
@@ -203,13 +251,14 @@ impl Server {
         {
             return Rc::clone(checked);
         }
-        let text = self.open.get(file).cloned().unwrap_or_default();
+        let text = self.read(file).unwrap_or_default();
         let path = file.to_string_lossy();
         let (sources, analysed) = analyse(&path, text, &|f| self.read(f));
         let diagnostics = diagnostics(file, &sources, &analysed);
         let checked = Rc::new(Checked {
             sources,
             analysed,
+            lenient: OnceCell::new(),
             diagnostics,
         });
         let mut kept = self.checked.borrow_mut();
@@ -243,6 +292,15 @@ impl Server {
     }
 
     fn definition(&self, file: &Path, at: usize) -> Value {
+        // By its scope when the file parses, and else by the name alone.
+        let alone = BTreeSet::new();
+        let names = self.names(file, &alone, &alone);
+        if let Some(found) = names.find(file, at).and_then(|n| names.index.definition(n)) {
+            return names
+                .location(&names.index.names[found])
+                .into_iter()
+                .collect();
+        }
         let checked = self.check(file);
         let sources: Vec<&Source> = checked.sources.iter().collect();
         let found = self.narrow(file, at, lookup(&sources, at));
@@ -257,28 +315,68 @@ impl Server {
     }
 
     fn hover(&self, file: &Path, at: usize) -> Value {
-        let checked = self.check(file);
-        let prelude = prelude();
-        let sources: Vec<&Source> = checked.sources.iter().chain([&prelude]).collect();
-        let found = self.narrow(file, at, lookup(&sources, at));
-        let Some((source, decl)) = found.first() else {
-            return Value::Null;
-        };
-        let mut said = source.text[decl.signature.0..decl.signature.1]
-            .trim()
-            .to_owned();
-        // A `let` without a written type gets the one the checker found.
-        if let (Kind::Local, Ok((program, facts))) = (decl.kind, &checked.analysed) {
-            let module = if Path::new(&source.path) == file {
-                String::new()
-            } else {
-                source.module.join("::")
-            };
-            if let Some(ty) = let_type(program, facts, &module, decl.signature.0) {
-                said = format!("let {}: {ty}", decl.name);
-            }
-        }
-        json!({"contents": {"kind": "markdown", "value": format!("```lunitte\n{said}\n```")}})
+        let alone = BTreeSet::new();
+        let names = self.names(file, &alone, &alone);
+        let said = names
+            .find(file, at)
+            .and_then(|n| names.index.definition(n))
+            .and_then(|found| {
+                let name = &names.index.names[found];
+                let text = &names.files[name.file].text;
+                let written = &text[name.span.start..name.span.end];
+                let declared = declarations(text)
+                    .into_iter()
+                    .find(|d| d.name_span == name.span);
+                // The type the checker gave a local, by the last statement or
+                // declaration that starts before its name.
+                let typed = names.checked.iter().find_map(|(program, modules)| {
+                    let facts = program.known().1?;
+                    facts
+                        .bindings
+                        .iter()
+                        .filter(|b| {
+                            modules.get(&b.module) == Some(&name.file)
+                                && b.name == written
+                                && b.span.start <= name.span.start
+                        })
+                        .max_by_key(|b| b.span.start)
+                        .map(|b| b.ty.to_string())
+                });
+                match declared {
+                    Some(d) => {
+                        let signature = text[d.signature.0..d.signature.1].trim();
+                        let said = match typed {
+                            Some(ty) if d.kind == Kind::Local && !signature.contains(':') => {
+                                if signature.starts_with("let") {
+                                    format!("let {written}: {ty}")
+                                } else {
+                                    format!("{written}: {ty}")
+                                }
+                            }
+                            _ => signature.to_owned(),
+                        };
+                        Some((said, documentation(text, d.signature.0)))
+                    }
+                    None => typed.map(|ty| (format!("{written}: {ty}"), String::new())),
+                }
+            });
+        // A file that does not parse: what declares the name, as written.
+        let said = said.or_else(|| {
+            let checked = self.check(file);
+            let prelude = prelude();
+            let sources: Vec<&Source> = checked.sources.iter().chain([&prelude]).collect();
+            let found = self.narrow(file, at, lookup(&sources, at));
+            let (source, decl) = found.first()?;
+            let signature = source.text[decl.signature.0..decl.signature.1].trim();
+            Some((
+                signature.to_owned(),
+                documentation(&source.text, decl.signature.0),
+            ))
+        });
+        said.map_or(Value::Null, |(said, documentation)| {
+            let value = format!("```lunitte\n{said}\n```\n{documentation}");
+            json!({"contents": {"kind": "markdown", "value": value.trim_end()}})
+        })
     }
 }
 

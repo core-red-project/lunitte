@@ -230,6 +230,14 @@ impl<'c> Body<'c> {
                 format!("`{name}` is a capability target and cannot be rebound"),
             );
         }
+        if let Some(span) = self.checker.at {
+            self.checker.facts.bindings.push(crate::facts::Binding {
+                module: self.checker.module.clone(),
+                span,
+                name: name.to_owned(),
+                ty: ty.clone(),
+            });
+        }
         if let Some(top) = self.scopes.last_mut() {
             top.insert(name.to_owned(), (ty, mutable));
             self.declared.push(Declared {
@@ -286,7 +294,7 @@ impl<'c> Body<'c> {
         found
     }
 
-    fn field_type(&mut self, target: &Type, field: &str) -> Type {
+    fn field_type(&mut self, receiver: &Expr, target: &Type, field: &str) -> Type {
         let target = target.peeled();
         if field == PROBE {
             self.probe(target);
@@ -306,6 +314,7 @@ impl<'c> Body<'c> {
                 if let Some((owner, found)) = self.checker.table.field(target, field) {
                     self.visible(&owner, found.visibility, field, None);
                     self.checker.used(&owner, Some(field));
+                    self.checker.named(&owner, field, receiver);
                     return found.ty;
                 }
             }
@@ -376,7 +385,7 @@ impl<'c> Body<'c> {
             ExprKind::Path(path) => self.path(path, expected),
             ExprKind::Field { target, field } => {
                 let owner = self.expr(target, None);
-                self.field_type(&owner, field)
+                self.field_type(target, &owner, field)
             }
             ExprKind::Call {
                 callee,

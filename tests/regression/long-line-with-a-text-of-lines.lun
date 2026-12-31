@@ -1,0 +1,10 @@
+// `fmt` overflowed on a long line that closed after a text of several lines.
+fn pick(text: str, n: u32) -> str { return text; }
+fn main() {
+    let aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa = 1;
+    emit pick(
+        "x
+y",
+        2
+    );
+}

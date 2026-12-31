@@ -1,6 +1,7 @@
 //! Reflection and `inspect`.
 
 use super::{Annotation, BTreeSet, Body, Expr, ExprKind, InspectClause, Rc, Reflect, Type};
+use lunitte_syntax::Span;
 
 /// The names a `format` puts in `meta`.
 pub(super) fn meta_keys(record: &Type) -> Vec<String> {
@@ -99,11 +100,11 @@ impl Body<'_> {
                     kind: ExprKind::Ident(name),
                     ..
                 },
-                Expr {
+                text @ Expr {
                     kind: ExprKind::Str(member),
                     ..
                 },
-            ] if on => (Some((subject, name)), Some(member)),
+            ] if on => (Some((subject, name)), Some((text, member))),
             _ => (None, None),
         };
         let Some((subject, name)) = subject else {
@@ -124,6 +125,9 @@ impl Body<'_> {
         if !self.checker.reflected.contains_key(name) {
             self.report("E0805", format!("`{name}` is not a declaration"));
             return result;
+        }
+        if let Some((text, member)) = member {
+            self.note_reflected(name, member, text.span);
         }
         // Inherited members come first; a redeclared one replaces them.
         let mut members: Vec<(String, Vec<Annotation>)> = Vec::new();
@@ -165,7 +169,7 @@ impl Body<'_> {
                     .filter_map(|(n, list)| Some((n.clone(), arguments(list)?)))
                     .collect(),
             )
-        } else if let Some(member) = member {
+        } else if let Some((_, member)) = member {
             let Some((_, list)) = members.iter().find(|m| &m.0 == member) else {
                 self.report("E0806", format!("`{name}` has no member `{member}`"));
                 return result;
@@ -176,6 +180,31 @@ impl Body<'_> {
         };
         self.checker.facts.reflect(subject, reflected);
         result
+    }
+
+    /// The member that a reflection names in quotes is a use of it, by the
+    /// type that declares it: `of` or one of its bases.
+    fn note_reflected(&mut self, of: &str, member: &str, span: Span) {
+        let mut at = Some(of.to_owned());
+        // Bounded, for a class that extends itself.
+        for _ in 0..=self.checker.reflected.len() {
+            let Some(name) = at.take() else {
+                return;
+            };
+            let Some(found) = self.checker.reflected.get(&name) else {
+                return;
+            };
+            if found.members.iter().any(|m| m.0 == member) {
+                self.checker.facts.uses.push(crate::facts::MemberUse {
+                    module: self.checker.module.clone(),
+                    span,
+                    owner: name,
+                    name: member.to_owned(),
+                });
+                return;
+            }
+            at.clone_from(&found.base);
+        }
     }
 
     /// `ann::of(value)`, answered by the type the value has when it runs.

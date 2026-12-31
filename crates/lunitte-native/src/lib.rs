@@ -51,7 +51,7 @@ const TRACE: usize = MAX_FRAMES + 64;
 /// The stack of the thread the program runs on.
 const STACK: i64 = 64 << 20;
 
-const RUNTIME: [(&str, usize, bool); 37] = [
+const RUNTIME: [(&str, usize, bool); 41] = [
     ("lir_data", 2, false),
     ("lir_start", 0, true),
     ("lir_deep", 1, true),
@@ -85,6 +85,11 @@ const RUNTIME: [(&str, usize, bool); 37] = [
     ("lir_ref_set", 3, false),
     ("lir_io_trap", 2, false),
     ("lir_called", 1, false),
+    // Only `--release` calls these.
+    ("lir_from", 1, false),
+    ("lir_called_at", 2, false),
+    ("lir_throw", 3, false),
+    ("lir_io_throw", 1, false),
     ("lir_no_thread", 0, false),
     ("lir_finish", 0, true),
     ("lir_test", 0, true),

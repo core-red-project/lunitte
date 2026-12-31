@@ -2,6 +2,8 @@
 
 Cases are data: a new one needs no Rust.
 
+---
+
 | Folder | What a case is | What runs it |
 |---|---|---|
 | `compiler/` | A program that `check` accepts or refuses, with its diagnostics | `check` |
@@ -30,3 +32,7 @@ just fuzz source 300                        # coverage-guided, also `formats`
 ```
 
 Read what `LUNITTE_BLESS` changed before committing it.
+
+---
+
+*Last updated: 2026-12-31*

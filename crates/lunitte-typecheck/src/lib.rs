@@ -12,7 +12,8 @@ mod types;
 
 pub use checker::{
     Diagnostic, PRELUDE, PROBE, TypeError, analyze, check_located, check_program, members,
+    partial_facts,
 };
-pub use facts::{Facts, Warning};
+pub use facts::{Binding, Facts, MemberUse, Warning};
 pub use reflect::Reflect;
 pub use types::{Member, Type};

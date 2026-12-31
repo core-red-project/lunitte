@@ -14,6 +14,13 @@ yet is listed in [the roadmap](docs/ROADMAP.md).
 
 ### Added
 
+#### Editor
+
+- The language server finds references, renames, helps with signatures, lists
+  the symbols of a project, and shows the type and the comment of what is under
+  the cursor. A rename reaches a member named in quotes by a reflection, and
+  references are found in a file that has errors.
+
 #### Lists
 
 - `sum()`, `count(value)` and `find(value)` on lists of integers and bytes,
@@ -64,7 +71,7 @@ yet is listed in [the roadmap](docs/ROADMAP.md).
 - `lunitte check`: types, capabilities and formats.
 - Diagnostics with a stable code, the source underlined, a note or a suggestion,
   and every syntax error at once.
-- Runtime errors name the calls they happened under, except in `--release`.
+- Runtime errors name the calls they happened under.
 - `--json` for diagnostics and test results, and `--verbose`.
 - `lunitte lint`: unused variables, functions and imports, `mut` that is never
   needed and statements nothing reaches.

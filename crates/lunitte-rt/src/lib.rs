@@ -12,6 +12,16 @@ macro_rules! export {
     )*};
 }
 
+/// The exports that a trap leaves through: it unwinds the frames of the program.
+macro_rules! export_unwinding {
+    ($($(#[$doc:meta])* fn $name:ident($($arg:ident: $ty:ty),*) $body:block)*) => {$(
+        $(#[$doc])*
+        #[allow(unsafe_code)]
+        #[unsafe(no_mangle)]
+        pub extern "C-unwind" fn $name($($arg: $ty),*) $body
+    )*};
+}
+
 mod ir;
 
 #[cfg(test)]

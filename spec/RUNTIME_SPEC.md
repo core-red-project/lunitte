@@ -1,6 +1,6 @@
 # Lunitte Runtime Specification
 
-> **Purpose:** Define the native abstractions, resource ownership/lifecycle, the error model, and the platform-agnostic `HostAdapter` contract for running Lunitte on Native OS, Web, and Custom Hosts.
+Define the native abstractions, resource ownership/lifecycle, the error model, and the platform-agnostic `HostAdapter` contract for running Lunitte on Native OS, Web, and Custom Hosts.
 
 ---
 
@@ -118,17 +118,21 @@ Whoever runs a program may limit it; the program cannot set its own limits.
 * In `test` each test has the limits to itself. Each codec run by `inspect` has its own memory.
 
 ### 6.2 Executables
-`lunitte build <file|dir> [-o <output>] [--release]` produces a native executable for the host machine. It behaves like `lunitte run`: same permissions, output, messages, exit codes, traps, and `defer`. `--release` optimizes more and takes longer to compile; it changes nothing the program does, and its only difference is that a trap is reported without the calls above it (§6.3).
+`lunitte build <file|dir> [-o <output>] [--release]` produces a native executable for the host machine. It behaves like `lunitte run`: same permissions, output, messages, exit codes, traps, and `defer`. `--release` optimizes more and takes longer to compile; it changes nothing the program does.
 
 * The entire program is compiled to machine code from the same intermediate representation that `run` executes: there is no interpreter inside the executable.
 * The executable embeds the text of its `format` declarations, not the rest of the sources, and does not need `.lun` files at runtime.
 * Linking uses the system C compiler (`cc`, or `CC`) and the runtime library shipped alongside `lunitte` (or `LUNITTE_RT`). With `--release` the program is compiled and linked by `clang` (or `CLANG`), version 15 or later.
 * The program runs on a thread with its own stack so recursion reaches the same depth on every platform.
 
+---
+
+*Last updated: 2026-12-31*
+
 ### 6.3 What Is Reported
 
 * A trap names its place and, under it, the calls it happened under, innermost first, as `  called from file:line:column in `name``. Of a deep recursion only both ends are written.
-* `build --release` writes the first line only: keeping the calls costs every call that goes deeper.
+* The same calls are written by `run`, `build` and `build --release`.
 * `check`, `lint`, `run`, `test` and `build` take `--verbose`, which says on standard error what was done and how long it took, and `--json`. With `--json` each diagnostic is one object on a line of standard error: `severity`, `code`, `message`, `file`, `line`, `column`, `end_line`, `end_column`, `note`, `help`. Lines and columns count from 1 and the end is exclusive; what is unknown is `null`.
 * `test --json` writes on standard output `{"test", "passed", "message"}` for each test and then `{"passed", "failed"}`.
 * `lint` exits with 1 when it reports anything, warnings included. It does not report on dependencies.

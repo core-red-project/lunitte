@@ -1,0 +1,26 @@
+// A method and the one it implements or overrides could only name their type
+// parameters alike.
+interface Id {
+    fn id<T>(&self, x: T) -> T;
+    fn pair<A, B>(&self, a: A, b: B) -> B;
+}
+class P implements Id {
+    pub fn id<U>(&self, x: U) -> U { return x; }
+    pub fn pair<B, A>(&self, a: B, b: A) -> A { return b; }
+}
+open class Base { pub open fn keep<T>(&self, x: T) -> T { return x; } }
+class Child extends Base { @override pub fn keep<V>(&self, x: V) -> V { return x; } }
+
+fn through(it: &Id) {
+    emit it.id(2);
+    emit it.pair("a", 3);
+}
+
+fn base(it: &Base) {
+    emit it.keep("kept");
+}
+
+fn main() {
+    through(&P {});
+    base(&Child {});
+}

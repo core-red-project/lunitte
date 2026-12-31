@@ -15,6 +15,7 @@ use lunitte_ir::wide::WideOp;
 use lunitte_syntax::Item;
 use std::cell::RefCell;
 use std::io::Write as _;
+use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicI64, Ordering};
 
 /// Set to collect before every allocation, to find missing roots.
@@ -71,7 +72,12 @@ struct State {
     stopped: String,
     /// The sites of the calls above a trap, the innermost first.
     calls: Vec<usize>,
+    /// How deep the next call of a trap that unwinds is made from.
+    next: i64,
 }
+
+/// What unwinds the frames of a `--release` program after a trap.
+struct Trapped;
 
 thread_local! {
     static PAYLOAD: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
@@ -224,6 +230,7 @@ export! {
             results: Vec::new(),
             stopped: String::new(),
             calls: Vec::new(),
+            next: -1,
         };
         state.moved();
         let cells = state.cells.as_mut_ptr().addr() as i64;
@@ -443,6 +450,37 @@ export! {
         with(|s| s.results.get(at(n)).copied().unwrap_or_default().cast_signed())
     }
 
+    /// Says how deep the first call above the trap about to happen is made
+    /// from. Only the first trap has its calls kept.
+    fn lir_from(depth: i64) {
+        with(|s| {
+            if s.trap.is_none() {
+                s.next = depth;
+            }
+        });
+    }
+
+    /// A function `depth` deep was left by a trap through its call at `site`.
+    fn lir_called_at(site: i64, depth: i64) {
+        with(|s| {
+            if depth == s.next {
+                s.calls.push(at(site));
+                s.next -= 1;
+            }
+        });
+    }
+
+    /// Runs a `--release` program, and reports the trap that unwound it.
+    fn lir_run(entry: extern "C-unwind" fn()) {
+        if let Err(payload) = std::panic::catch_unwind(AssertUnwindSafe(|| entry())) {
+            if !payload.is::<Trapped>() {
+                stop("error: the runtime failed", 2);
+            }
+            let message = with(|s| s.trap.take().unwrap_or_default());
+            stop(&format!("{message}{}", calls()), 2);
+        }
+    }
+
     fn lir_called(site: i64) {
         with(|s| s.calls.push(at(site)));
     }
@@ -472,7 +510,8 @@ export! {
     }
 
     fn lir_finish() -> i64 {
-        if let Some(trap) = with(|s| s.trap.take()) {
+        if let Some(mut trap) = with(|s| s.trap.take()) {
+            trap.push_str(&calls());
             stop(&trap, 2);
         }
         with(|s| i64::from(s.out.flush().is_err()))
@@ -485,4 +524,25 @@ fn test_index() -> usize {
         .ok()
         .and_then(|i| i.parse().ok())
         .unwrap_or(usize::MAX)
+}
+
+export_unwinding! {
+    /// [`lir_trap`], for the program that records its calls while unwinding.
+    fn lir_throw(site: i64, trap: i64, index: i64) {
+        let message = describe(site, trap, index);
+        throw(message);
+    }
+
+    fn lir_io_throw(site: i64) {
+        let message = with(|s| {
+            let place = s.data.places.get(at(site)).cloned().unwrap_or_default();
+            format!("{place} runtime error: {}{}", s.files.blame(), s.stopped)
+        });
+        throw(message);
+    }
+}
+
+fn throw(message: String) -> ! {
+    with(|s| s.trap = Some(message));
+    std::panic::resume_unwind(Box::new(Trapped))
 }

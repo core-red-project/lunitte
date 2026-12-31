@@ -1,0 +1,7 @@
+--- stderr
+error[E0331]: in `P`: `id` does not match `Id::id`
+  --> generic-method-more-bounds.lun:5:1
+   |
+ 5 | class P implements Id {
+   | ^^^^^
+--- exit 2

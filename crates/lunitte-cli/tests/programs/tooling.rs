@@ -73,20 +73,24 @@ fn a_closed_pipe_ends_run_quietly() {
 /// the stack it has left, and says so instead of crashing.
 #[test]
 fn a_built_program_with_large_frames_stops_cleanly() {
-    let locals: Vec<String> = (0..3000)
-        // A product is kept, not worked out again, so the frame stays large.
-        .map(|i| format!("let v{i} = n * {i};\n"))
-        .collect();
+    // Read from a list that the call writes to, so each value has to be kept
+    // and the frame stays large.
+    let locals: Vec<String> = (0..3000).map(|i| format!("let v{i} = a[{i}];\n")).collect();
     let used: Vec<String> = (0..3000).map(|i| format!("s = s + v{i} % 7;\n")).collect();
     let (locals, used) = (locals.concat(), used.concat());
     let source = format!(
-        "fn r(n: u64) -> u64 {{
+        "fn r(a: &mut []u64, n: u64) -> u64 {{
             if n == 0 {{ return 0; }}
-            {locals}let below = r(n - 1);
+            {locals}a[n as usize % 3000] = n;
+            let below = r(a, n - 1);
             let mut s: u64 = below % 1000;
             {used}return s;
         }}
-        fn main() {{ emit r(9000); }}"
+        fn main() {{
+            let mut a: []u64 = [];
+            for i: u64 in 0..3000 {{ a.push(i); }}
+            emit r(&mut a, 9000);
+        }}"
     );
     let dir = project("frames", &[("p.lun", &source)]);
     for program in built(&dir, "p.lun", "p") {

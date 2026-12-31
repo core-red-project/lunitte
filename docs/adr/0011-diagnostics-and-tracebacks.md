@@ -15,11 +15,13 @@ read by another tool without parsing prose.
   [DIAGNOSTICS](../../spec/DIAGNOSTICS.md), which a test compares with the
   sources.
 - The parser goes on after an error, at the next statement or declaration.
-- A trap lists the calls above it. In a built program each function that makes
-  calls records where it was called from in a fixed array, which is read only
-  after a trap.
-- `build --release` records nothing: on a program that only calls, the record
-  cost about 30% of its time.
+- A trap lists the calls above it, the same with `run` and `build`.
+- With Cranelift each function that makes calls records where it was called from
+  in a fixed array, read only after a trap.
+- With `--release` nothing is recorded while the program runs: a trap unwinds the
+  frames, as an exception does, and each one names its call on the way. The
+  runtime catches it at the entry. A program with `defer` already returns from a
+  trap frame by frame, and records there.
 - `lint` rules live where the knowledge is: variables in the type checker,
   unused names over the tokens, erring towards silence.
 - `doctor` proves the toolchain by building and running a program.
@@ -27,7 +29,10 @@ read by another tool without parsing prose.
 ## Consequences
 
 - A code cannot be reused for another rule, and tools may depend on it.
-- A trap of a `--release` program has to be run again without the flag to see how
-  it was reached.
-- `build` without `--release` is slower on call-heavy programs than before.
+- On a program that only calls, recording costs `build` about 30% of its time;
+  `--release` costs none.
+- The workspace is no longer built with `panic = "abort"`, since the runtime has
+  to unwind: `lunitte` and built programs are about 20% larger.
+- `--release` needs the personality routine of the C compiler's support library,
+  `__gcc_personality_v0`.
 - An unused function whose name is written anywhere else is not reported.

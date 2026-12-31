@@ -20,6 +20,33 @@ pub struct Facts {
     pub warnings: Vec<Warning>,
     /// What `lunitte lint` says on top of the warnings.
     pub lints: Vec<Warning>,
+    /// Each field or method the program names, for tools that follow names.
+    pub uses: Vec<MemberUse>,
+    /// Each local the program declares, with the type it got.
+    pub bindings: Vec<Binding>,
+}
+
+/// A member named somewhere in an expression or statement.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MemberUse {
+    /// Empty for the root file.
+    pub module: String,
+    /// The name is the first such written in here.
+    pub span: lunitte_syntax::Span,
+    /// The type that declares the member.
+    pub owner: String,
+    pub name: String,
+}
+
+/// A local and its type.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Binding {
+    /// Empty for the root file.
+    pub module: String,
+    /// The statement or declaration that introduces it.
+    pub span: lunitte_syntax::Span,
+    pub name: String,
+    pub ty: Type,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

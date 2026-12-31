@@ -1,6 +1,6 @@
 # Lunitte Language Specification
 
-> **Purpose:** Define the base grammar, lexical model, expressions, error system, capabilities, and inspection guarantees of **Lunitte** (a hybrid model: declarative for formats and inspections, imperative for control and mutations).
+Define the base grammar, lexical model, expressions, error system, capabilities, and inspection guarantees of **Lunitte** (a hybrid model: declarative for formats and inspections, imperative for control and mutations).
 
 ---
 
@@ -335,3 +335,7 @@ Annotation arguments are known at compile time. `on` and `members` resolve at co
 | `since::of(value)` | `since?`: the annotation on `value`'s runtime type. |
 
 `User` is a `struct`, `class`, `enum`, `interface`, `format`, or function. Members include fields, variants, function parameters, and methods, including inherited ones (first) and those from `impl`s; a subclass redeclaration replaces the inherited one.
+
+---
+
+*Last updated: 2026-12-31*

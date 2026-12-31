@@ -60,6 +60,15 @@ impl Body<'_> {
                 .zip(types)
                 .map(|(a, t)| self.pattern(a, t))
                 .collect();
+            // Which enum a bare `Variant` is of, only the type says.
+            if let Type::Named(owner, _) = ty.peeled() {
+                self.checker.facts.uses.push(crate::facts::MemberUse {
+                    module: self.checker.module.clone(),
+                    span: pattern.span,
+                    owner: owner.clone(),
+                    name: name.to_owned(),
+                });
+            }
             return Pat::Ctor(name.to_owned(), sub);
         }
         if let ExprKind::Ident(n) = &pattern.kind {

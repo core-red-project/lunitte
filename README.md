@@ -78,6 +78,20 @@ Part of the Core Red Project realm within the Sxnnyside Project ecosystem.
 - A system C compiler, for `lunitte build`
 - `clang` 15 or later, for `lunitte build --release`
 
+### Prebuilt Binaries
+
+[GitHub Releases](https://github.com/core-red-project/lunitte/releases) has an
+archive for each of these targets, with their checksums in `SHA256SUMS`:
+
+| Target | System |
+|---|---|
+| `x86_64-unknown-linux-gnu` | Linux x86-64, glibc 2.39 or later |
+| `aarch64-unknown-linux-gnu` | Linux arm64, glibc 2.39 or later |
+| `aarch64-apple-darwin` | macOS on Apple silicon |
+
+Keep `lunitte` and `liblunitte_rt.a` in the same folder: `build` links the
+second.
+
 ### From Source
 
 ```bash
@@ -90,8 +104,7 @@ just release
 
 The binary is left in `target/release/lunitte`, next to the runtime library that
 `build` links. `just release` is a profile-guided build and needs the
-`llvm-tools` component, which `just install` adds. It has been tried on macOS
-only.
+`llvm-tools` component, which `just install` adds.
 
 ## Usage
 
@@ -164,7 +177,9 @@ programs: [audit PNGs](examples/audit_pngs.lun) and
 ### Editor
 
 `lunitte lsp` speaks the Language Server Protocol on stdin and stdout; point your
-editor's LSP client at it for `.lun` files.
+editor's LSP client at it for `.lun` files. It gives diagnostics, completion,
+hover, signature help, definition, references, rename, document and workspace
+symbols, and formatting.
 
 ### Dependencies
 

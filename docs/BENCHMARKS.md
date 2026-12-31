@@ -4,6 +4,8 @@ Lunitte against languages that compile to machine code. `Lunitte build` is the
 executable of `lunitte build`, `Lunitte release` that of `build --release`, and
 `Lunitte run` is the VM.
 
+---
+
 ```bash
 just release
 python3 bench/compare/run.py
@@ -85,3 +87,7 @@ Same machine, best of three runs (one for `Lunitte run`), file in the page cache
 | Map, filter, fold, memory | The collector copies the live heap into new space, so both exist at once. |
 | Deep recursion | A fixed limit of 10,000 frames. |
 | Maps | The language has none. |
+
+---
+
+*Last updated: 2026-12-31*

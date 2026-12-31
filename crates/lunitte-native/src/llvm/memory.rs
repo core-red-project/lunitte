@@ -81,12 +81,13 @@ impl Code<'_> {
     pub(super) fn stop(&mut self, site: &str, trap: i64, index: Option<&str>) {
         let index = index.map_or_else(|| trap.to_string(), str::to_owned);
         let args = [site.to_owned(), trap.to_string(), index];
+        self.rt("lir_from", &[self.above.to_owned()]);
         if self.program.unwinds {
             self.rt("lir_raise", &args);
             self.escape();
         } else {
             // The runtime does not return from it.
-            self.rt("lir_trap", &args);
+            self.rt("lir_throw", &args);
             self.dead();
         }
     }

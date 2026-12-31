@@ -1,8 +1,8 @@
 //! Expressions.
 
 use super::{
-    BinaryOp, Expr, ExprKind, InspectClause, Keyword, MatchArm, ParseSyntaxError, Parser, Stmt,
-    TokenKind, UnaryOp, Within,
+    BinaryOp, Expr, ExprKind, Frame, InspectClause, Keyword, MatchArm, ParseSyntaxError, Parser,
+    Role, Stmt, TokenKind, UnaryOp, Within,
 };
 
 impl Parser<'_> {
@@ -20,6 +20,7 @@ impl Parser<'_> {
         self.expect(&TokenKind::LBrace, "`{`")?;
         let mut arms = Vec::new();
         while !self.check(&TokenKind::RBrace) && !self.check(&TokenKind::Eof) {
+            self.open(Frame::Block);
             self.within = Within::Pattern;
             let pattern = self.parse_expr();
             self.within = Within::Code;
@@ -58,6 +59,7 @@ impl Parser<'_> {
                 }
             };
             let _ = self.eat(&TokenKind::Comma);
+            self.close();
             arms.push(MatchArm {
                 pattern,
                 guard,
@@ -201,7 +203,7 @@ impl Parser<'_> {
     pub(super) fn parse_inspect(&mut self, start: usize) -> Result<Expr, ParseSyntaxError> {
         let target = Box::new(self.with_head(true, Self::parse_postfix)?);
         if self.eat_kw(Keyword::Using) {
-            let format = self.expect_ident()?;
+            let format = self.name(Role::Use)?;
             return Ok(self.node(start, ExprKind::InspectAs { target, format }));
         }
         self.expect(&TokenKind::LBrace, "`{`")?;
@@ -211,7 +213,7 @@ impl Parser<'_> {
             let mut using_format = None;
             let mut nested = Vec::new();
             if self.eat_kw(Keyword::Using) {
-                using_format = Some(self.expect_ident()?);
+                using_format = Some(self.name(Role::Use)?);
             } else if self.eat(&TokenKind::LBrace) {
                 while !self.check(&TokenKind::RBrace) && !self.check(&TokenKind::Eof) {
                     nested.push(self.expect_ident()?);
@@ -238,7 +240,7 @@ impl Parser<'_> {
         loop {
             self.nest()?;
             if self.eat(&TokenKind::Dot) {
-                let field = self.expect_ident()?;
+                let field = self.name(Role::Member)?;
                 let kind = ExprKind::Field {
                     target: Box::new(expr),
                     field,
@@ -350,17 +352,19 @@ impl Parser<'_> {
                 Ok(self.node(start, ExprKind::Bool(false)))
             }
             _ if self.current_name().is_some() => {
+                let role = self.reference();
                 let name = self.expect_ident()?;
                 if name == "_" {
                     return Ok(self.node(start, ExprKind::Wildcard));
                 }
+                self.mark(role);
                 if self.check(&TokenKind::ColonColon) && self.peek_kind(1) != Some(&TokenKind::Lt) {
                     let mut segments = vec![name];
                     while self.check(&TokenKind::ColonColon)
                         && self.peek_kind(1) != Some(&TokenKind::Lt)
                     {
                         self.advance();
-                        segments.push(self.expect_ident()?);
+                        segments.push(self.name(Role::Segment)?);
                     }
                     // `shapes::Point {`: a module's struct.
                     if self.check(&TokenKind::LBrace) && !self.head {
@@ -421,7 +425,8 @@ impl Parser<'_> {
         self.expect(&TokenKind::LBrace, "`{`")?;
         let mut fields = Vec::new();
         while !self.check(&TokenKind::RBrace) && !self.check(&TokenKind::Eof) {
-            let field_name = self.expect_ident()?;
+            let owner = name.clone().unwrap_or_default();
+            let field_name = self.name(Role::Initialize(owner))?;
             let val = if self.eat(&TokenKind::Colon) {
                 Some(self.with_head(false, Self::parse_expr)?)
             } else {

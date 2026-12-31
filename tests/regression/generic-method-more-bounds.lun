@@ -1,0 +1,11 @@
+// An implementation may not ask of a type more than its interface does.
+interface Id {
+    fn id<T>(&self, x: T) -> T;
+}
+class P implements Id {
+    pub fn id<U: Ord>(&self, x: U) -> U { return x; }
+}
+
+fn main() {
+    emit (P {}).id(2);
+}

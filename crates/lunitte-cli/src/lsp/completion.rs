@@ -1,7 +1,7 @@
 //! What may follow a `.`, also in a file that does not parse.
 
 use super::{
-    BTreeMap, Decl, KEYWORDS, Kind, Member, PROBE, Path, Server, Source, TokenKind, Value,
+    BTreeMap, Decl, Facts, KEYWORDS, Kind, Member, PROBE, Path, Server, Source, TokenKind, Value,
     declarations, json, link, parses, prelude, project, word,
 };
 
@@ -109,6 +109,24 @@ impl Server {
                 lunitte_typecheck::members(&program)
             })
         })
+    }
+
+    /// The program at `file` without the declarations that do not parse, and
+    /// what checking it says, wrong as it may be.
+    pub(super) fn lenient(&self, file: &Path) -> (Vec<Source>, Option<Facts>) {
+        let path = file.to_string_lossy();
+        let (root, name) = project(&path);
+        let text = self.read(file).unwrap_or_default();
+        let mut sources = vec![Source {
+            module: name.clone(),
+            path: path.clone().into_owned(),
+            text: mended(&text, None),
+        }];
+        let read = |f: &Path| self.read(f).map(|text| mended(&text, None));
+        let facts = link(&root, &name, &read, &mut sources)
+            .ok()
+            .and_then(|program| lunitte_typecheck::partial_facts(&program));
+        (sources, facts)
     }
 
     /// Leaves, of the declarations of a name after a `.`, those of the type of

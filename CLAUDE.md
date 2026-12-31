@@ -1,6 +1,8 @@
 # Lunitte
 
-**Lunitte** is a File-Oriented Programming Language with a hybrid execution model (declarative format schemas & inspections, imperative resource & binary pipelines) and a platform-agnostic runtime (`HostAdapter`).
+## Purpose
+
+**Lunitte** is a File-Oriented Programming Language with a hybrid execution model (declarative format schemas and inspections, imperative resource and binary pipelines) and a platform-agnostic runtime (`HostAdapter`).
 
 ## Topology
 
@@ -51,13 +53,13 @@ Cargo workspace (`edition = "2024"`, `rust-version = "1.93"`, `unsafe_code = "fo
 | A new diagnostic code | where it is reported, and `spec/DIAGNOSTICS.md` |
 | Roadmap and benchmarks | `docs/` |
 
+## Conventions
+
+- Core crates (`lunitte-core`, `lunitte-syntax`) must remain free of OS-specific filesystem/network calls (`std::fs`, `std::net`). All external I/O goes through `HostAdapter`.
+- Preserve separation of **File identity**, **File structure**, and **File content**.
+
 ## Do not
 
 - Write `unsafe`, or call the filesystem or network from a core crate.
 - Change behaviour of `run` without `build` doing the same.
 - Fix a fault without leaving a case in `tests/regression/`.
-
-## Architectural Rules
-
-- Core crates (`lunitte-core`, `lunitte-syntax`) must remain free of OS-specific filesystem/network calls (`std::fs`, `std::net`). All external I/O goes through `HostAdapter`.
-- Preserve separation of **File identity**, **File structure**, and **File content**.

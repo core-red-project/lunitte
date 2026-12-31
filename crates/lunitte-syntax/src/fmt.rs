@@ -127,7 +127,8 @@ fn breaks_of(pieces: &[Piece], line: std::ops::Range<usize>, ends: &[usize]) -> 
                 if at == start + 1 || separators.is_empty() && !block {
                     continue;
                 }
-                let width = ends[at] - ends[start];
+                // A text of several lines starts the columns again.
+                let width = ends[at].saturating_sub(ends[start]);
                 if best.as_ref().is_none_or(|(widest, _)| width > *widest) {
                     let after = separators.iter().map(|s| s + 1);
                     let mut all: Vec<usize> = std::iter::once(start + 1)
@@ -394,6 +395,16 @@ w: a,
             &format!("    let x = g({long}, {long}, {long}); // why\n"),
             &format!("let x = g(\n    {long},\n    {long},\n    {long}\n); // why\n"),
         );
+    }
+
+    /// Columns start again inside a text of several lines, so what closes after
+    /// it may end before where it opened.
+    #[test]
+    fn a_long_line_with_a_text_of_several_lines() {
+        let long = "a".repeat(110);
+        let source = format!("fn f() {{ {long}(\"x\ny\", 2); }}\n");
+        let once = format(&source).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(format(&once).unwrap_or_else(|e| panic!("{e}")), once);
     }
 
     #[test]

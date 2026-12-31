@@ -4,14 +4,45 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    open-pull-requests-limit: 2
+    commit-message:
+      prefix: "chore(deps)"
     groups:
-      actions:
+      github-actions-major:
+        patterns: ["*"]
+        update-types: ["major"]
+      github-actions-minor:
+        patterns: ["*"]
+        update-types: ["minor"]
+      github-actions-patch:
+        patterns: ["*"]
+        update-types: ["patch"]
+      github-actions-security:
+        applies-to: security-updates
         patterns: ["*"]
 
   - package-ecosystem: cargo
     directory: /
     schedule:
       interval: weekly
+    open-pull-requests-limit: 2
+    commit-message:
+      prefix: "chore(deps)"
+    # `object` must be the version `cranelift-object` builds with: it moves when
+    # Cranelift does. Security updates still arrive.
+    ignore:
+      - dependency-name: object
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
     groups:
-      dependencies:
+      cargo-major:
+        patterns: ["*"]
+        update-types: ["major"]
+      cargo-minor:
+        patterns: ["*"]
+        update-types: ["minor"]
+      cargo-patch:
+        patterns: ["*"]
+        update-types: ["patch"]
+      cargo-security:
+        applies-to: security-updates
         patterns: ["*"]

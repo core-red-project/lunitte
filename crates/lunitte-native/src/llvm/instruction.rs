@@ -63,10 +63,10 @@ impl Code<'_> {
             } => {
                 let values = self.arguments(args, *site);
                 self.save(roots);
-                let results = self.invoke(*function, &values);
+                let results = self.invoke(*function, &values, *site);
                 self.restore(roots);
                 self.moved();
-                self.check_raised();
+                self.check_raised(*site);
                 for (d, v) in dsts.iter().zip(results) {
                     self.set(*d, &v);
                 }
@@ -276,8 +276,9 @@ impl Code<'_> {
         values.join(", ")
     }
 
-    /// After a call: goes on unless the callee was left by a trap.
-    fn check_raised(&mut self) {
+    /// After a call made at `site`: goes on unless the callee was left by a
+    /// trap.
+    fn check_raised(&mut self, site: u32) {
         if !self.program.unwinds {
             return;
         }
@@ -286,6 +287,7 @@ impl Code<'_> {
         let (failed, good) = (self.label(), self.label());
         self.branch(&bad, &failed, &good);
         self.place(&failed);
+        self.rt("lir_called_at", &[site.to_string(), "%depth".to_owned()]);
         self.escape();
         self.place(&good);
     }
@@ -324,11 +326,12 @@ impl Code<'_> {
         let (failed, good) = (self.label(), self.label());
         self.branch(&bad, &failed, &good);
         self.place(&failed);
-        let unwinds = u8::from(self.program.unwinds).to_string();
-        self.rt("lir_io_trap", &[site.to_string(), unwinds]);
+        self.rt("lir_from", &[self.above.to_owned()]);
         if self.program.unwinds {
+            self.rt("lir_io_trap", &[site.to_string(), "1".to_owned()]);
             self.escape();
         } else {
+            self.rt("lir_io_throw", &[site.to_string()]);
             self.dead();
         }
         self.place(&good);
@@ -375,7 +378,7 @@ impl Code<'_> {
         let mut arrived = vec![Vec::new(); dsts.len()];
         for ((_, function), arm) in targets.iter().zip(arms) {
             self.place(&arm);
-            let results = self.invoke(*function, &values);
+            let results = self.invoke(*function, &values, site);
             for (from, v) in arrived.iter_mut().zip(results) {
                 from.push(format!("[ {v}, %{} ]", self.at));
             }
@@ -390,7 +393,7 @@ impl Code<'_> {
             .collect();
         self.restore(roots);
         self.moved();
-        self.check_raised();
+        self.check_raised(site);
         for (d, v) in dsts.iter().zip(results) {
             self.set(*d, &v);
         }

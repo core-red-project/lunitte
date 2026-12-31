@@ -1,6 +1,6 @@
 # Lunitte Binary Model Specification
 
-> **Purpose:** Define binary types, length/offset primitives, `ByteView`, `Cursor`, `format`/`chunk`/`repeat`/`verify` semantics, and show how **PNG**, **ELF**, and **ZIP** are expressed with them.
+Define binary types, length/offset primitives, `ByteView`, `Cursor`, `format`/`chunk`/`repeat`/`verify` semantics, and show how **PNG**, **ELF**, and **ZIP** are expressed with them.
 
 ---
 
@@ -221,3 +221,7 @@ try edit.commit();
 ```
 
 Both writing and editing use a temporary file and `rename`: either the complete result is written or the original remains intact.
+
+---
+
+*Last updated: 2026-12-31*

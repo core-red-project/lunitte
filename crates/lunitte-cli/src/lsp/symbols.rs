@@ -1,9 +1,6 @@
 //! Declarations of a file and what a name refers to.
 
-use super::{
-    Block, Facts, Item, Keyword, Path, Program, Source, Span, Stmt, Token, TokenKind, Type, Value,
-    json, range, uri,
-};
+use super::{Keyword, Path, Source, Span, Token, TokenKind, Value, json, range, uri};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Kind {
@@ -146,75 +143,6 @@ pub(super) fn lookup<'a>(sources: &[&'a Source], at: usize) -> Vec<(&'a Source, 
         return vec![(here, local)];
     }
     all(&|d| !matches!(d.kind, Kind::Local | Kind::Field | Kind::Method))
-}
-
-/// The type of the value of the `let` that starts at `start`.
-pub(super) fn let_type(
-    program: &Program,
-    facts: &Facts,
-    module: &str,
-    start: usize,
-) -> Option<String> {
-    fn find(block: &Block, start: usize) -> Option<&Stmt> {
-        block
-            .stmts
-            .iter()
-            .zip(&block.spans)
-            .find_map(|(stmt, span)| {
-                if span.start == start && matches!(stmt, Stmt::Let { .. }) {
-                    Some(stmt)
-                } else {
-                    nested(stmt, start)
-                }
-            })
-    }
-    fn nested(stmt: &Stmt, start: usize) -> Option<&Stmt> {
-        match stmt {
-            Stmt::For { body, .. } | Stmt::While { body, .. } | Stmt::Block(body) => {
-                find(body, start)
-            }
-            Stmt::If {
-                then_branch,
-                else_branch,
-                ..
-            } => find(then_branch, start)
-                .or_else(|| else_branch.as_ref().and_then(|b| find(b, start))),
-            Stmt::Match { arms, .. }
-            | Stmt::Let {
-                value:
-                    lunitte_syntax::ast::Expr {
-                        kind: lunitte_syntax::ast::ExprKind::Match { arms, .. },
-                        ..
-                    },
-                ..
-            }
-            | Stmt::Return(Some(lunitte_syntax::ast::Expr {
-                kind: lunitte_syntax::ast::ExprKind::Match { arms, .. },
-                ..
-            })) => arms.iter().find_map(|a| nested(&a.body, start)),
-            _ => None,
-        }
-    }
-    let stmt = program
-        .items
-        .iter()
-        .zip(&program.modules)
-        .filter(|(_, m)| *m == module)
-        .flat_map(|(item, _)| match item {
-            Item::Fn(f) => std::slice::from_ref(f),
-            Item::Class(c) => &c.methods,
-            Item::Interface(i) => &i.methods,
-            Item::Impl(i) => &i.methods,
-            _ => &[],
-        })
-        .filter_map(|f| f.body.as_ref())
-        .find_map(|body| find(body, start))?;
-    let Stmt::Let { value, .. } = stmt else {
-        return None;
-    };
-    Some(facts.ty(value))
-        .filter(|ty| **ty != Type::Unknown)
-        .map(ToString::to_string)
 }
 
 pub(super) fn symbols(file: &Path, text: &str) -> Value {

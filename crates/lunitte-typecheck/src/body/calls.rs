@@ -480,6 +480,7 @@ impl Body<'_> {
         };
         if let Some(sig) = &found {
             self.checker.used(&sig.owner, Some(method));
+            self.checker.named(&sig.owner, method, target);
         }
         // The table's signature already says which type `Self` is, so ask the
         // one as written.

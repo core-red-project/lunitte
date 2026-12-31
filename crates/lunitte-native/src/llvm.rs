@@ -26,6 +26,7 @@ pub fn llvm(program: &Program, data: &[u8]) -> String {
             "declare {{i64, i1}} @llvm.{op}.with.overflow.i64(i64, i64)"
         );
     }
+    out.push_str("declare void @lir_run(ptr)\ndeclare i32 @__gcc_personality_v0(...)\n");
     out.push_str("declare i1 @llvm.expect.i1(i1, i1)\n");
     out.push_str("declare double @llvm.trunc.f64(double)\n");
     out.push_str("declare ptr @llvm.frameaddress.p0(i32 immarg)\n");
@@ -49,6 +50,14 @@ pub fn llvm(program: &Program, data: &[u8]) -> String {
 /// What the program does, and `main`, which runs it on a thread with a stack of
 /// a known size, so that deep recursion stops the same way on every system.
 fn start(program: &Program, data: &[u8], out: &mut String) {
+    let main = program.main;
+    let returns = ret_type(program.functions[main as usize].returns);
+    // Every frame has unwind tables: a trap goes up through them.
+    let _ = write!(
+        out,
+        "\ndefine internal void @lun_entry() uwtable {{\n  \
+         call {returns} @lun_{main}(i64 0, i64 0)\n  ret void\n}}\n"
+    );
     out.push_str("\ndefine internal ptr @lun_start(ptr %unused) {\n");
     for chunk in data.chunks(8) {
         let mut word = [0; 8];
@@ -60,14 +69,12 @@ fn start(program: &Program, data: &[u8], out: &mut String) {
             chunk.len()
         );
     }
-    let main = program.main;
-    let returns = ret_type(program.functions[main as usize].returns);
     let _ = write!(
         out,
         "  %table = call i64 @lir_start()
   %cells = inttoptr i64 %table to ptr
   store ptr %cells, ptr @lun_cells
-  call {returns} @lun_{main}(i64 0, i64 0)
+  call void @lir_run(ptr @lun_entry)
   %status = call i64 @lir_finish()
   %ended = inttoptr i64 %status to ptr
   ret ptr %ended
@@ -115,6 +122,8 @@ struct Code<'a> {
     labels: u32,
     /// The label of the block being written.
     at: String,
+    /// The depth of the first call above a trap made here.
+    above: &'static str,
     /// Where a trap in the current block goes.
     pad: Option<u32>,
 }
@@ -129,6 +138,7 @@ impl<'a> Code<'a> {
             temps: 0,
             labels: 0,
             at: String::new(),
+            above: "%caller",
             pad: None,
         }
     }
@@ -183,23 +193,41 @@ impl<'a> Code<'a> {
         }
     }
 
-    /// Calls function `function` of the program, returning its values.
-    fn invoke(&mut self, function: u32, values: &str) -> Vec<String> {
+    /// Calls function `function` of the program from `site`, returning its
+    /// values. A trap that unwinds through the call records it, which costs
+    /// nothing while there is no trap.
+    fn invoke(&mut self, function: u32, values: &str, site: u32) -> Vec<String> {
         let returns = self.program.functions[function as usize].returns;
         let ty = ret_type(returns);
-        let call = format!("call {ty} @lun_{function}({values})");
+        // A program with `defer` returns from a trap instead: `check_raised`.
+        let pads = (!self.program.unwinds).then(|| (self.label(), self.label()));
+        let call = match &pads {
+            Some((good, pad)) => {
+                format!(
+                    "invoke {ty} @lun_{function}({values}) to label %{good} unwind label %{pad}"
+                )
+            }
+            None => format!("call {ty} @lun_{function}({values})"),
+        };
+        let all = if returns == 0 {
+            self.line(&call);
+            String::new()
+        } else {
+            self.v(&call)
+        };
+        if let Some((good, pad)) = pads {
+            self.place(&pad);
+            let caught = self.v("landingpad { ptr, i32 } cleanup");
+            self.rt("lir_called_at", &[site.to_string(), "%depth".to_owned()]);
+            self.line(&format!("resume {{ ptr, i32 }} {caught}"));
+            self.place(&good);
+        }
         match returns {
-            0 => {
-                self.line(&call);
-                Vec::new()
-            }
-            1 => vec![self.v(&call)],
-            n => {
-                let all = self.v(&call);
-                (0..n)
-                    .map(|i| self.v(&format!("extractvalue {ty} {all}, {i}")))
-                    .collect()
-            }
+            0 => Vec::new(),
+            1 => vec![all],
+            n => (0..n)
+                .map(|i| self.v(&format!("extractvalue {ty} {all}, {i}")))
+                .collect(),
         }
     }
 
@@ -211,7 +239,7 @@ impl<'a> Code<'a> {
             .collect();
         let _ = writeln!(
             self.out,
-            "define internal {} @lun_{at}({}) {{",
+            "define internal {} @lun_{at}({}) uwtable personality ptr @__gcc_personality_v0 {{",
             ret_type(f.returns),
             params.join(", ")
         );
@@ -247,6 +275,11 @@ impl<'a> Code<'a> {
 
     /// Stops a program whose calls nest too deeply.
     fn depth(&mut self) {
+        self.line("%caller = add i64 %depth, -1");
+        // Too deep a call is the trap of its caller, so the calls above start
+        // one higher.
+        self.line("%higher = add i64 %depth, -2");
+        self.above = "%higher";
         let deep = self.v(&format!("icmp sge i64 %depth, {MAX_FRAMES}"));
         let (failed, good) = (self.label(), self.label());
         self.branch(&deep, &failed, &good);
@@ -277,6 +310,7 @@ impl<'a> Code<'a> {
             self.stop("%site", DEPTH, None);
             self.place(&good);
         }
+        self.above = "%caller";
     }
 
     fn end(&mut self, end: &Term) {

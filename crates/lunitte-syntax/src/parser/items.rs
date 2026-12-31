@@ -1,9 +1,9 @@
 //! Items: imports, annotations, types and functions.
 
 use super::{
-    Annotation, AnnotationDecl, ClassDecl, EnumDecl, Expr, ExprKind, FieldDecl, FnDecl,
-    GenericParam, ImplDecl, InterfaceDecl, Item, Keyword, Param, ParseSyntaxError, Parser, Program,
-    Receiver, Span, StructDecl, TokenKind, TypeExpr, Visibility, Within,
+    Annotation, AnnotationDecl, ClassDecl, Declared, EnumDecl, Expr, ExprKind, FieldDecl, FnDecl,
+    Frame, GenericParam, ImplDecl, InterfaceDecl, Item, Keyword, Mark, Param, ParseSyntaxError,
+    Parser, Program, Receiver, Role, Span, StructDecl, TokenKind, TypeExpr, Visibility, Within,
 };
 
 impl Parser<'_> {
@@ -90,7 +90,8 @@ impl Parser<'_> {
             decl.annotations = annotations;
             items.push(Item::Format(decl));
         } else if self.eat_kw(Keyword::Struct) {
-            let name = self.expect_ident()?;
+            let name = self.name(Role::Declaration(Declared::Struct))?;
+            self.open(Frame::Type(name.clone()));
             let generics = self.parse_generics()?;
             self.expect(&TokenKind::LBrace, "`{`")?;
             let mut fields = Vec::new();
@@ -105,6 +106,7 @@ impl Parser<'_> {
                     break;
                 }
             }
+            self.close();
             items.push(Item::Struct(StructDecl {
                 name,
                 generics,
@@ -114,7 +116,8 @@ impl Parser<'_> {
         } else if self.eat_word("enum") {
             items.push(Item::Enum(self.parse_enum(annotations)?));
         } else if self.eat_word("interface") {
-            let name = self.expect_ident()?;
+            let name = self.name(Role::Declaration(Declared::Interface))?;
+            self.open(Frame::Type(name.clone()));
             let generics = self.parse_generics()?;
             let extends = if self.eat_word("extends") {
                 self.parse_type_list()?
@@ -122,6 +125,7 @@ impl Parser<'_> {
                 Vec::new()
             };
             let methods = self.parse_methods()?;
+            self.close();
             items.push(Item::Interface(InterfaceDecl {
                 name,
                 generics,
@@ -132,6 +136,7 @@ impl Parser<'_> {
         } else if !annotations.is_empty() && !self.is_word("annotation") {
             return Err(self.error_here("E0115", "an annotation needs a declaration".to_owned()));
         } else if self.eat_word("impl") {
+            self.open(Frame::Block);
             let generics = self.parse_generics()?;
             let first = self.parse_type_expr()?;
             let (interface, target) = if self.eat_kw(Keyword::For) {
@@ -139,7 +144,14 @@ impl Parser<'_> {
             } else {
                 (None, first)
             };
+            let owner = match &target {
+                TypeExpr::Path(path) | TypeExpr::Generic { path, .. } => path.join("::"),
+                _ => String::new(),
+            };
+            self.open(Frame::Type(owner));
             let methods = self.parse_methods()?;
+            self.close();
+            self.close();
             items.push(Item::Impl(ImplDecl {
                 generics,
                 interface,
@@ -149,7 +161,7 @@ impl Parser<'_> {
         } else if self.eat_word("use") {
             self.parse_use(items)?;
         } else if self.eat_word("annotation") {
-            let name = self.expect_ident()?;
+            let name = self.name(Role::Declaration(Declared::Annotation))?;
             let (mut params, mut defaults) = (Vec::new(), Vec::new());
             if self.eat(&TokenKind::LParen) {
                 while !self.eat(&TokenKind::RParen) {
@@ -191,12 +203,14 @@ impl Parser<'_> {
     /// `use a::b::C;` or `use a::{B, C};`, one item per imported name.
     pub(super) fn parse_use(&mut self, items: &mut Vec<Item>) -> Result<(), ParseSyntaxError> {
         let mut path = vec![self.expect_ident()?];
+        let mut at = self.taken();
         while self.eat(&TokenKind::ColonColon) {
             if self.eat(&TokenKind::LBrace) {
                 while !self.eat(&TokenKind::RBrace) {
                     let mut full = path.clone();
                     full.push(self.expect_ident()?);
-                    let alias = self.parse_alias()?;
+                    self.mark(Role::Import(full.clone()));
+                    let alias = self.parse_alias(&full)?;
                     items.push(Item::Use(full, alias));
                     if !self.eat(&TokenKind::Comma) {
                         self.expect(&TokenKind::RBrace, "`}`")?;
@@ -207,16 +221,21 @@ impl Parser<'_> {
                 return Ok(());
             }
             path.push(self.expect_ident()?);
+            at = self.taken();
         }
-        let alias = self.parse_alias()?;
+        self.marks.push(Mark::Name(at, Role::Import(path.clone())));
+        let alias = self.parse_alias(&path)?;
         self.expect(&TokenKind::Semi, "`;`")?;
         items.push(Item::Use(path, alias));
         Ok(())
     }
 
-    pub(super) fn parse_alias(&mut self) -> Result<Option<String>, ParseSyntaxError> {
+    pub(super) fn parse_alias(
+        &mut self,
+        of: &[String],
+    ) -> Result<Option<String>, ParseSyntaxError> {
         if self.eat_kw(Keyword::As) {
-            return self.expect_ident().map(Some);
+            return self.name(Role::Alias(of.to_vec())).map(Some);
         }
         Ok(None)
     }
@@ -239,7 +258,7 @@ impl Parser<'_> {
 
     /// What follows `@`.
     pub(super) fn parse_annotation(&mut self) -> Result<Annotation, ParseSyntaxError> {
-        let name = self.expect_ident()?;
+        let name = self.name(Role::Use)?;
         let (mut args, mut names) = (Vec::new(), Vec::new());
         if self.eat(&TokenKind::LParen) {
             while !self.eat(&TokenKind::RParen) {
@@ -288,7 +307,7 @@ impl Parser<'_> {
             return Ok(out);
         }
         while !self.eat(&TokenKind::Gt) {
-            let name = self.expect_ident()?;
+            let name = self.name(Role::Bind)?;
             let mut bounds = Vec::new();
             if self.eat(&TokenKind::Colon) {
                 loop {
@@ -320,7 +339,7 @@ impl Parser<'_> {
         visibility: Visibility,
         mutable: bool,
     ) -> Result<FieldDecl, ParseSyntaxError> {
-        let name = self.expect_ident()?;
+        let name = self.name(Role::Declaration(Declared::Field))?;
         self.expect(&TokenKind::Colon, "`:`")?;
         let ty = self.parse_type_expr()?;
         Ok(FieldDecl {
@@ -352,7 +371,8 @@ impl Parser<'_> {
         open: bool,
         is_abstract: bool,
     ) -> Result<ClassDecl, ParseSyntaxError> {
-        let name = self.expect_ident()?;
+        let name = self.name(Role::Declaration(Declared::Class))?;
+        self.open(Frame::Type(name.clone()));
         let generics = self.parse_generics()?;
         let extends = if self.eat_word("extends") {
             Some(self.parse_type_expr()?)
@@ -395,6 +415,7 @@ impl Parser<'_> {
             decl.is_abstract = is_abstract;
             methods.push(decl);
         }
+        self.close();
         Ok(ClassDecl {
             name,
             generics,
@@ -412,14 +433,15 @@ impl Parser<'_> {
         &mut self,
         annotations: Vec<Annotation>,
     ) -> Result<EnumDecl, ParseSyntaxError> {
-        let name = self.expect_ident()?;
+        let name = self.name(Role::Declaration(Declared::Enum))?;
+        self.open(Frame::Type(name.clone()));
         let generics = self.parse_generics()?;
         self.expect(&TokenKind::LBrace, "`{`")?;
         let mut variants = Vec::new();
         let mut variant_annotations = Vec::new();
         while !self.eat(&TokenKind::RBrace) {
             variant_annotations.push(self.parse_annotations()?);
-            let variant = self.expect_ident()?;
+            let variant = self.name(Role::Declaration(Declared::Variant))?;
             let mut payload = Vec::new();
             if self.eat(&TokenKind::LParen) {
                 payload = self.parse_type_list()?;
@@ -431,6 +453,7 @@ impl Parser<'_> {
                 break;
             }
         }
+        self.close();
         Ok(EnumDecl {
             name,
             generics,
@@ -442,7 +465,8 @@ impl Parser<'_> {
 
     pub(super) fn parse_fn_decl(&mut self) -> Result<FnDecl, ParseSyntaxError> {
         let start = self.expect_kw(Keyword::Fn, "fn")?.span.start;
-        let name = self.expect_ident()?;
+        let name = self.name(Role::Declaration(Declared::Function))?;
+        self.open(Frame::Function);
         let generics = self.parse_generics()?;
         self.expect(&TokenKind::LParen, "`(`")?;
 
@@ -454,8 +478,10 @@ impl Parser<'_> {
         while !self.check(&TokenKind::RParen) && !self.check(&TokenKind::Eof) {
             let annotations = self.parse_annotations()?;
             let param_name = self.expect_ident()?;
+            let at = self.taken();
             self.expect(&TokenKind::Colon, "`:`")?;
             let ty = self.parse_type_expr()?;
+            self.marks.push(Mark::Name(at, Role::Bind));
             params.push(Param {
                 name: param_name,
                 ty,
@@ -492,6 +518,7 @@ impl Parser<'_> {
         } else {
             Some(self.parse_block()?)
         };
+        self.close();
         let end = self.tokens[self.pos - 1].span.end;
         Ok(FnDecl {
             name,

@@ -12,10 +12,10 @@ rm -rf "$profiles"
 RUSTFLAGS="-Cprofile-generate=$profiles" cargo build --release -p lunitte-cli -p lunitte-rt
 "$target/release/lunitte" run bench/train.lun >/dev/null
 for file in bench/compare/lunitte/{fib,loop,hof,update,trees}.lun; do
-    "$target/release/lunitte" run "$file" >/dev/null
+  "$target/release/lunitte" run "$file" >/dev/null
 done
 for file in formats/*.lun examples/*.lun; do
-    "$target/release/lunitte" check "$file" >/dev/null
+  "$target/release/lunitte" check "$file" >/dev/null
 done
 "$tools/llvm-profdata" merge -o "$profiles/all.profdata" "$profiles"
 RUSTFLAGS="-Cprofile-use=$profiles/all.profdata" cargo build --release -p lunitte-cli -p lunitte-rt

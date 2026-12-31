@@ -3,6 +3,8 @@
 A code names one rule. It is written at the place that reports it, and it keeps
 its meaning between versions: a rule that goes away leaves its code unused.
 
+---
+
 ```text
 error[E1004]: undefined identifier `nope`
   --> main.lun:4:10
@@ -257,3 +259,7 @@ Those of `W01..` are only written by `lunitte lint`.
 | `W0103` | nothing reaches this statement |
 | `W0104` | function `…` is never used |
 | `W0105` | `…` is imported and never used |
+
+---
+
+*Last updated: 2026-12-31*

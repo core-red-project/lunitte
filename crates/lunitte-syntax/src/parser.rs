@@ -12,6 +12,7 @@ use crate::ast::{
     LayoutBlock, LayoutField, MatchArm, Param, Program, Receiver, SigBlock, Stmt, StructDecl,
     TypeExpr, UnaryOp, VerifyClause, Visibility,
 };
+use crate::marks::{Declared, Frame, Mark, Role};
 use crate::token::{Keyword, Span, Token, TokenKind};
 use lunitte_core::PrimitiveType;
 use std::fmt;
@@ -43,16 +44,20 @@ pub fn parse(tokens: &[Token]) -> Result<Program, ParseSyntaxError> {
 /// Like [`parse`], returning every error: after one, parsing goes on at the
 /// next statement or declaration.
 pub fn parse_all(tokens: &[Token]) -> Result<Program, Vec<ParseSyntaxError>> {
-    let mut parser = Parser {
-        tokens,
-        pos: 0,
-        depth: 0,
-        exported: false,
-        head: false,
-        within: Within::Code,
-        errors: Vec::new(),
-    };
-    parser.parse_program()
+    Parser::new(tokens).parse_program()
+}
+
+/// Every name of a file that parses, and the scopes around them.
+///
+/// # Errors
+///
+/// The first error of a file that does not parse.
+pub fn outline(tokens: &[Token]) -> Result<Vec<Mark>, ParseSyntaxError> {
+    let mut parser = Parser::new(tokens);
+    match parser.parse_program() {
+        Ok(_) => Ok(parser.marks),
+        Err(mut errors) => Err(errors.remove(0)),
+    }
 }
 
 /// What the expression being parsed is part of.
@@ -78,6 +83,8 @@ struct Parser<'a> {
     within: Within,
     /// What was wrong so far, in the order it was found.
     errors: Vec<ParseSyntaxError>,
+    /// The names met, for [`outline`].
+    marks: Vec<Mark>,
 }
 
 /// Past this many, what follows is noise.
@@ -86,7 +93,54 @@ const MAX_ERRORS: usize = 20;
 /// Deeper than this would overflow the stack of a pass over the tree.
 const MAX_DEPTH: usize = 256;
 
-impl Parser<'_> {
+impl<'a> Parser<'a> {
+    fn new(tokens: &'a [Token]) -> Self {
+        Self {
+            tokens,
+            pos: 0,
+            depth: 0,
+            exported: false,
+            head: false,
+            within: Within::Code,
+            errors: Vec::new(),
+            marks: Vec::new(),
+        }
+    }
+
+    /// Where the last token taken is.
+    fn taken(&self) -> Span {
+        self.tokens[self.pos.saturating_sub(1)].span
+    }
+
+    /// Notes the part the name just taken plays.
+    fn mark(&mut self, role: Role) {
+        self.marks.push(Mark::Name(self.taken(), role));
+    }
+
+    /// A name that declares or refers, taken and noted.
+    fn name(&mut self, role: Role) -> Result<String, ParseSyntaxError> {
+        let name = self.expect_ident()?;
+        self.mark(role);
+        Ok(name)
+    }
+
+    /// What a name in an expression is: a reference, or part of a pattern.
+    fn reference(&self) -> Role {
+        if self.within == Within::Pattern {
+            Role::Pattern
+        } else {
+            Role::Use
+        }
+    }
+
+    fn open(&mut self, frame: Frame) {
+        self.marks.push(Mark::Open(frame));
+    }
+
+    fn close(&mut self) {
+        self.marks.push(Mark::Close);
+    }
+
     fn current(&self) -> &Token {
         self.tokens
             .get(self.pos)
@@ -275,9 +329,9 @@ impl Parser<'_> {
         } else if self.eat_kw(Keyword::Void) {
             TypeExpr::Void
         } else {
-            let mut path = vec![self.expect_ident()?];
+            let mut path = vec![self.name(Role::Use)?];
             while self.eat(&TokenKind::ColonColon) {
-                path.push(self.expect_ident()?);
+                path.push(self.name(Role::Segment)?);
             }
             if path == ["fixed"] && self.eat(&TokenKind::Lt) {
                 return self.parse_fixed_type();
@@ -299,6 +353,7 @@ impl Parser<'_> {
 
     fn parse_block(&mut self) -> Result<Block, ParseSyntaxError> {
         self.expect(&TokenKind::LBrace, "`{`")?;
+        self.open(Frame::Block);
         let mut stmts = Vec::new();
         let mut spans = Vec::new();
         while !self.check(&TokenKind::RBrace) && !self.check(&TokenKind::Eof) {
@@ -317,6 +372,7 @@ impl Parser<'_> {
             }
         }
         self.expect(&TokenKind::RBrace, "`}`")?;
+        self.close();
         Ok(Block { stmts, spans })
     }
 
@@ -444,6 +500,7 @@ impl Parser<'_> {
         if self.eat_kw(Keyword::Let) {
             let mutable = self.eat_kw(Keyword::Mut);
             let name = self.expect_ident()?;
+            let at = self.taken();
             let ty = if self.eat(&TokenKind::Colon) {
                 Some(self.parse_type_expr()?)
             } else {
@@ -451,6 +508,8 @@ impl Parser<'_> {
             };
             self.expect(&TokenKind::Eq, "`=`")?;
             let value = self.parse_expr()?;
+            // Visible once it has its value: `let x = x + 1;` reads the older.
+            self.marks.push(Mark::Name(at, Role::Bind));
             self.expect(&TokenKind::Semi, "`;`")?;
             return Ok(Stmt::Let {
                 mutable,
@@ -484,6 +543,7 @@ impl Parser<'_> {
 
         if self.eat_kw(Keyword::For) {
             let binding = self.expect_ident()?;
+            let at = self.taken();
             let ty = if self.eat(&TokenKind::Colon) {
                 Some(self.parse_type_expr()?)
             } else {
@@ -491,7 +551,10 @@ impl Parser<'_> {
             };
             self.expect_kw(Keyword::In, "in")?;
             let iter = self.with_head(true, Self::parse_expr)?;
+            self.open(Frame::Block);
+            self.marks.push(Mark::Name(at, Role::Bind));
             let body = self.parse_block()?;
+            self.close();
             return Ok(Stmt::For {
                 binding,
                 ty,

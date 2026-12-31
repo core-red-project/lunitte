@@ -59,7 +59,7 @@ fn main(args: []Path) -> void ! IoError with cap::read(args[0]) {
     expected("modules", &said);
     assert_eq!(said.2, Some(0), "{said:?}");
     for program in built(&dir, "p.lun", "p") {
-        let native = env(Command::new(&program).current_dir(&dir).arg("data"));
-        assert_eq!(native, as_built(&program, &said));
+        let native = env(Command::new(program).current_dir(&dir).arg("data"));
+        assert_eq!(native, said);
     }
 }

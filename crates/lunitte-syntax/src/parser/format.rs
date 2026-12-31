@@ -1,8 +1,9 @@
 //! `format` declarations.
 
 use super::{
-    Annotation, Expr, ExprKind, FieldSpec, FormatDecl, Keyword, LayoutBlock, LayoutField,
-    ParseSyntaxError, Parser, PrimitiveType, SigBlock, Span, TokenKind, TypeExpr, VerifyClause,
+    Annotation, Declared, Expr, ExprKind, FieldSpec, FormatDecl, Frame, Keyword, LayoutBlock,
+    LayoutField, ParseSyntaxError, Parser, PrimitiveType, Role, SigBlock, Span, TokenKind,
+    TypeExpr, VerifyClause,
 };
 
 /// `@endian` gives unsuffixed multi-byte types in a format their byte order.
@@ -74,9 +75,10 @@ impl Parser<'_> {
 
     pub(super) fn parse_format_decl(&mut self) -> Result<FormatDecl, ParseSyntaxError> {
         let start = self.expect_kw(Keyword::Format, "format")?.span.start;
-        let name = self.expect_ident()?;
+        let name = self.name(Role::Declaration(Declared::Format))?;
+        self.open(Frame::Format);
         let extends = if self.eat_word("extends") {
-            Some(self.expect_ident()?)
+            Some(self.name(Role::Use)?)
         } else {
             None
         };
@@ -131,6 +133,7 @@ impl Parser<'_> {
         }
 
         let end = self.expect(&TokenKind::RBrace, "`}`")?.span.end;
+        self.close();
         Ok(FormatDecl {
             name,
             mime,
@@ -185,7 +188,7 @@ impl Parser<'_> {
             if open {
                 self.advance();
             }
-            let name = self.expect_ident()?;
+            let name = self.name(Role::Bind)?;
             let offset = if self.eat(&TokenKind::At) {
                 Some(self.parse_expr()?)
             } else {
@@ -233,7 +236,7 @@ impl Parser<'_> {
         }
         Ok(FieldSpec::Via {
             input: Box::new(spec),
-            codec: self.expect_ident()?,
+            codec: self.name(Role::Use)?,
         })
     }
 
@@ -245,7 +248,7 @@ impl Parser<'_> {
         self.expect(&TokenKind::LBrace, "`{`")?;
         let mut fields = Vec::new();
         while !self.eat(&TokenKind::RBrace) {
-            let name = self.expect_ident()?;
+            let name = self.name(Role::Bind)?;
             self.expect(&TokenKind::Colon, "`:`")?;
             let ty = self.expect_ident()?;
             let width = ty
@@ -315,7 +318,7 @@ impl Parser<'_> {
                 None
             };
             let binding = if self.eat_kw(Keyword::As) {
-                Some(self.expect_ident()?)
+                Some(self.name(Role::Bind)?)
             } else {
                 None
             };
@@ -331,7 +334,7 @@ impl Parser<'_> {
         } else if self.eat_kw(Keyword::Repeat) {
             let inner = Box::new(self.parse_field_spec()?);
             let binding = if self.eat_kw(Keyword::As) {
-                Some(self.expect_ident()?)
+                Some(self.name(Role::Bind)?)
             } else {
                 None
             };

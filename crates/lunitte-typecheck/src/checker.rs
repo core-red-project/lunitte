@@ -17,6 +17,7 @@ use lunitte_syntax::ast::{
     LayoutField, Program, TypeExpr, UnaryOp, Visibility,
 };
 use lunitte_syntax::{Span, lex, parse};
+use std::collections::BTreeMap;
 use std::collections::{BTreeSet, HashMap};
 use std::fmt;
 
@@ -175,6 +176,12 @@ pub fn analyze(program: &Program) -> Result<Facts, Vec<Diagnostic>> {
         .collect())
 }
 
+/// What checking learned, whether or not the program is right, for tools.
+#[must_use]
+pub fn partial_facts(program: &Program) -> Option<Facts> {
+    run(program).ok().map(|checker| checker.facts)
+}
+
 /// The field or method name that stands for what is being typed after a `.`.
 pub const PROBE: &str = "lunitte_probe";
 
@@ -331,6 +338,23 @@ impl Checker {
 
     /// Warns when a declaration, or a member of one, is marked `@deprecated`,
     /// unless what uses it is deprecated too.
+    /// Notes, for tools, that the first `member` written from the end of
+    /// `receiver` on is that of `owner`.
+    pub fn named(&mut self, owner: &str, member: &str, receiver: &Expr) {
+        if let Some(at) = self.at {
+            let start = receiver.span.end;
+            self.facts.uses.push(crate::facts::MemberUse {
+                module: self.module.clone(),
+                span: Span {
+                    start,
+                    end: at.end.max(start),
+                },
+                owner: owner.to_owned(),
+                name: member.to_owned(),
+            });
+        }
+    }
+
     pub fn used(&mut self, name: &str, member: Option<&str>) {
         let Some(found) = self.reflected.get(name) else {
             return;
@@ -617,11 +641,26 @@ fn layouts(program: &Program) -> formats::Formats<'_> {
         .collect()
 }
 
+/// Whether `a` can stand where `b` is declared. Type parameters are matched by
+/// position, whatever each calls them.
 fn same_signature(a: &Sig, b: &Sig) -> bool {
+    let names: BTreeMap<String, Type> = b
+        .generics
+        .iter()
+        .zip(&a.generics)
+        .map(|(theirs, ours)| (theirs.0.clone(), Type::Param(ours.0.clone())))
+        .collect();
+    let same = |x: &Type, y: &Type| *x == y.substitute(&names);
     a.receiver == b.receiver
-        && a.ret == b.ret
+        && a.generics.len() == b.generics.len()
+        // What `a` asks of a type, callers of `b` must already give.
+        && a.generics.iter().zip(&b.generics).all(|(x, y)| {
+            x.1.iter()
+                .all(|bound| y.1.iter().any(|other| same(bound, other)))
+        })
+        && same(&a.ret, &b.ret)
         && a.params.len() == b.params.len()
-        && a.params.iter().zip(&b.params).all(|(x, y)| x.1 == y.1)
+        && a.params.iter().zip(&b.params).all(|(x, y)| same(&x.1, &y.1))
         && a.errors.iter().all(|e| b.errors.contains(e))
         // Callers only see `b`, so `a` may not demand capabilities `b` does not.
         && a.caps.iter().all(|cap| {
