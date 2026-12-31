@@ -17,7 +17,7 @@ jump somewhere, and not to rename: two things called the same were one.
 - Also refused: names of the language or of a dependency, names declared in a
   `format`, which `inspect` shows, and `main`.
 - References and rename read the project: every `.lun` file under the folder of
-  `lunitte.toml`, or those beside the file when there is none. A file that does
+  `Cosmos.toml`, or those beside the file when there is none. A file that does
   not check stops a rename only when it writes the name and reaches the files
   being changed.
 

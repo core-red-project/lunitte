@@ -1,4 +1,4 @@
-//! Every code the sources write is listed in `spec/DIAGNOSTICS.md`, and only
+//! Every code the sources write is listed in `docs/reference/diagnostics.md`, and only
 //! those.
 
 use std::collections::BTreeSet;
@@ -32,8 +32,8 @@ fn every_code_is_listed() {
     for name in ["syntax", "typecheck", "ir", "cli"] {
         sources(&repo.join(format!("crates/lunitte-{name}/src")), &mut used);
     }
-    let listed =
-        std::fs::read_to_string(repo.join("spec/DIAGNOSTICS.md")).unwrap_or_else(|e| panic!("{e}"));
+    let listed = std::fs::read_to_string(repo.join("docs/reference/diagnostics.md"))
+        .unwrap_or_else(|e| panic!("{e}"));
     let listed: BTreeSet<String> = codes(&listed, '`').collect();
     let missing: Vec<_> = used.difference(&listed).collect();
     let stale: Vec<_> = listed.difference(&used).collect();

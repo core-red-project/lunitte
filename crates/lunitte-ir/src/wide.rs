@@ -5,23 +5,31 @@ use crate::ir::{BinOp, CmpOp, IntTy};
 use lunitte_formats::{quad_from_f64, quad_from_int, quad_to_f64};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// An operation on 128-bit values.
 pub enum WideOp {
     /// Two words and two words, to two. The `bool` says whether it is signed.
     Bin(BinOp, bool),
+    /// A comparison.
     Cmp(CmpOp, bool),
     /// Between integers; a side of 64 bits or less is one word.
     Cast {
+        /// The type converted from.
         from: IntTy,
+        /// The type converted to.
         to: IntTy,
     },
     /// From an `f64` word to a 128-bit integer.
     FromFloat(IntTy),
+    /// To a float.
     ToFloat {
+        /// Whether the integer has a sign.
         signed: bool,
     },
     /// Into an `f128`.
     QuadFromInt(IntTy),
+    /// To a quadruple precision float.
     QuadFromFloat,
+    /// From a quadruple precision float.
     QuadToFloat,
 }
 
@@ -86,6 +94,7 @@ impl WideOp {
     }
 
     #[must_use]
+    /// The operation that `n` stands for in compiled code.
     pub fn numbered(n: u64) -> Self {
         let (a, b) = ((n >> 8) & 0xFFFF, n >> 24);
         let op = (a & 0xFF) as usize;

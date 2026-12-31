@@ -61,6 +61,7 @@ impl Heap {
         list
     }
 
+    /// A copy of an object and all it holds.
     pub fn deep_clone(&mut self, object: u64) -> u64 {
         if !self.is_list(object) {
             return object;

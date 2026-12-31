@@ -1,0 +1,24 @@
+// The size and SHA-256 of a file: `lunitte run examples/digest.lun file`.
+use std::{Digest, File};
+
+fn report(path: Path) -> void ! IoError
+    with cap::read(path)
+{
+    let file = try File::open(path, OpenMode::ReadOnly);
+    defer file.close();
+
+    let mut size: usize = 0;
+    let mut hasher = Digest::sha256();
+    for chunk in try file.stream(64 * 1024) {
+        size = size + chunk.len();
+        hasher.update(chunk);
+    }
+    let digest = hasher.finalize();
+    emit (path, size, digest.encode(Encoding::Hex));
+}
+
+fn main(args: []Path) -> void ! IoError
+    with cap::read(args[0])
+{
+    try report(args[0]);
+}

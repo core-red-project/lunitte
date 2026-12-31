@@ -6,16 +6,22 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+/// The variable that limits memory.
 pub const MEMORY_VARIABLE: &str = "LUNITTE_MAX_MEMORY";
+/// The variable that limits time.
 pub const TIME_VARIABLE: &str = "LUNITTE_TIMEOUT";
 
+/// What is said when memory runs out.
 pub const MEMORY_EXCEEDED: &str = "memory limit exceeded";
+/// What is said when time runs out.
 pub const TIME_EXCEEDED: &str = "time limit exceeded";
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+/// The limits whoever runs a program puts on it.
 pub struct Limits {
     /// Bytes the values of the program may take.
     pub memory: Option<u64>,
+    /// How long it may run.
     pub time: Option<Duration>,
 }
 

@@ -1,6 +1,32 @@
 # Lunitte Language Specification
 
-Define the base grammar, lexical model, expressions, error system, capabilities, and inspection guarantees of **Lunitte** (a hybrid model: declarative for formats and inspections, imperative for control and mutations).
+The formal definition of **Lunitte**: a hybrid language, declarative for formats
+and inspections, imperative for control and mutations.
+
+## 0. Status and Conventions
+
+The specification is three documents, all normative:
+
+| Document | Defines |
+|---|---|
+| This one | Lexical structure, grammar, types, static and execution semantics |
+| [Binary model](../binary-formats/README.md) | `format`, cursors, endianness, codecs |
+| [Runtime](../../runtime/README.md) | Resources, hosts, capabilities, traps, limits, executables |
+
+[Diagnostic codes](../../reference/diagnostics.md) and the
+[standard library](../../reference/standard-library.md) are reference material:
+they list what the three documents require.
+
+* **Conformance.** A program is *valid* when `check` accepts it under these
+  documents. A compiler conforms when it rejects every other program and when
+  `run` and `build` give a valid program the behaviour described here. The cases
+  in [`tests/`](../../../tests/README.md) state expected behaviour; where a case
+  and this text disagree, one of them is a bug.
+* **What is not specified** (the wording of messages, speed, memory use below
+  the limits, and the IR) may change in any version.
+* **Versions** of the specification follow the compiler's: see
+  [compatibility](../../reference/compatibility.md).
+* A source file is UTF-8 and its name ends in `.lun`.
 
 ---
 
@@ -138,7 +164,45 @@ fn_decl        := "fn" IDENT generics? "(" (receiver ","?)? params? ")" ("->" ty
 receiver       := "self" | "&" "self" | "&" "mut" "self"
 error_spec     := "!" type_expr ("," type_expr)*
 cap_spec       := "with" cap_expr ("," cap_expr)*
+cap_expr       := "cap" "::" ("read" | "write") "(" expr ")"
+
+block          := "{" stmt* "}"
+stmt           := block
+                | "let" "mut"? IDENT (":" type_expr)? "=" expr ";"
+                | expr "=" expr ";"
+                | expr ";"
+                | "if" expr block ("else" (block | if_stmt))?
+                | "while" expr block
+                | "for" IDENT (":" type_expr)? "in" expr block
+                | "match" expr "{" arm* "}"
+                | "break" ";" | "continue" ";"
+                | "return" expr? ";"
+                | "emit" expr ";"
+                | "defer" expr ";"
+
+expr           := binary            (* precedence in section 6.3 *)
+binary         := cast (binary_op cast)*
+cast           := prefix ("as" type_expr)*
+prefix         := ("try" | "!" | "-" | "~" | "&" "mut"?) prefix
+                | "inspect" postfix ("using" IDENT | "{" clause ("," clause)* ","? "}")
+                | postfix
+postfix        := primary ( "." IDENT
+                          | ("::" "<" types ">")? "(" (expr ("," expr)* ","?)? ")"
+                          | "[" expr "]" )*
+primary        := INT | FLOAT | STRING | BYTES | "true" | "false" | "_"
+                | path struct_body?
+                | "(" (expr ("," expr)* ","?)? ")"
+                | "[" (expr ("," expr)* ","?)? "]"
+                | "match" expr "{" arm* "}"
+struct_body    := "{" (IDENT (":" expr)? ("," IDENT (":" expr)?)* ","?)? "}"
+arm            := expr ("if" expr)? "->" (block | simple_stmt | expr) ","?
+simple_stmt    := "return" expr? | "emit" expr | "defer" expr
+                | "break" | "continue" | expr "=" expr
+clause         := IDENT ("using" IDENT | "{" IDENT ("," IDENT)* ","? "}")?
 ```
+
+The right side of an arm's `pattern` uses the expression grammar; section 6.4
+says which expressions are patterns.
 
 ---
 
@@ -171,7 +235,7 @@ cap_spec       := "with" cap_expr ("," cap_expr)*
 * Modules: one file is one module. See §6.1.
 
 ### 6.1 Modules and Visibility
-* **Project root:** the nearest ancestor directory containing a `lunitte.toml` file; without one, the directory of the executed file.
+* **Project root:** the nearest ancestor directory containing a `Cosmos.toml` file; without one, the directory of the executed file.
 * The manifest may name the project and its entry file; a directory with a manifest can be passed wherever a file is expected (`lunitte run .`):
 
   ```toml
@@ -179,7 +243,7 @@ cap_spec       := "with" cap_expr ("," cap_expr)*
   name = "audio"          # defaults to the directory name
   entry = "src/main.lun"  # defaults to main.lun
   ```
-* **Dependencies:** other projects with their own `lunitte.toml`, in a local folder or a git repository (at most one of `rev`, `tag`, or `branch`):
+* **Dependencies:** other projects with their own `Cosmos.toml`, in a local folder or a git repository (at most one of `rev`, `tag`, or `branch`):
 
   ```toml
   [dependencies]
@@ -188,7 +252,7 @@ cap_spec       := "with" cap_expr ("," cap_expr)*
   ```
 
   The dependency name is the first segment of its modules and is unique across the program: `use audio::Wave;` loads its entry file and `use audio::wav::Wave;` loads its `wav.lun`. Inside a package, `use` is relative to that package and only sees the dependencies it declares. A module and a dependency cannot share the same name.
-* `lunitte fetch` downloads missing dependencies and pins each commit in `lunitte.lock`; `lunitte update` advances them. No other command uses the network. Downloaded packages live in `LUNITTE_HOME` (default `~/.lunitte`), without running hooks or creating symlinks, and a downloaded package cannot depend on a local path outside itself.
+* `lunitte fetch` downloads missing dependencies and pins each commit in `Cosmos.lock`; `lunitte update` advances them. No other command uses the network. Downloaded packages live in `LUNITTE_HOME` (default `~/.lunitte`), without running hooks or creating symlinks, and a downloaded package cannot depend on a local path outside itself.
 * `use audio::wav::Wave;` loads `audio/wav.lun` from the root and brings `Wave` into scope. `use audio::wav::{Wave, Riff};` imports multiple items.
 * `use audio::wav;` imports the module: accessed as `wav::parse()`, `wav::Wave`, or `wav::Wave { … }`, and also loads its `impl`s. `use audio::wav as w;` aliases it. Its formats in `using`, `extends`, and `via` are imported by name. `use std::…` is the standard library. Modules may import one another.
 * Each module has its own namespace: two files may declare the same name. A name from another module is usable only if imported, and `use a::Header as AliasedHeader;` imports it under a different name.
@@ -274,7 +338,7 @@ Ranges that together cover an entire integer type of up to 64 bits are sufficien
 * Code types do not carry byte order (`u16`). Only `format` types and `cursor.read::<u16be>()` / `peek` carry endianness.
 * `cursor.read` and `peek` accept a primitive, a `format`, or `[n]T` of either, with `n` computed at runtime (`read::<[count]u16le>()`). Offsets declared by a `format` read this way are relative to the cursor's position.
 
-[`examples/audit.lun`](../examples/audit.lun) shows these together, and [`examples/tour.lun`](../examples/tour.lun) the rest of the language.
+[`examples/audit.lun`](../../../examples/audit.lun) shows these together, and [`examples/tour.lun`](../../../examples/tour.lun) the rest of the language.
 
 ## 7. Annotations and `@`
 
@@ -335,6 +399,23 @@ Annotation arguments are known at compile time. `on` and `members` resolve at co
 | `since::of(value)` | `since?`: the annotation on `value`'s runtime type. |
 
 `User` is a `struct`, `class`, `enum`, `interface`, `format`, or function. Members include fields, variants, function parameters, and methods, including inherited ones (first) and those from `impl`s; a subclass redeclaration replaces the inherited one.
+
+---
+
+## 8. Execution Semantics
+
+* **Entry.** A program starts at `main` of the file given (or the project's
+  `entry`). See [the runtime](../../runtime/README.md) §6.
+* **Order of evaluation.** Operands, arguments, and the elements of a literal
+  are evaluated left to right, in the order written, a `struct` literal's fields
+  included. In an assignment the value is evaluated before the place it is
+  stored in. `&&` and `||` evaluate their right operand only when it decides the
+  result.
+* **Statements** run in order. `emit` writes one value and a newline to standard
+  output.
+* **Leaving a scope** runs its `defer`s, last registered first (§3.2).
+* **Ending.** A program ends when `main` returns (exit code 0), when an error
+  escapes `main` (1), or on a trap or a limit (2).
 
 ---
 

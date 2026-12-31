@@ -6,30 +6,44 @@ use std::fmt;
 /// Errors raised by host I/O operations.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IoError {
+    /// There is no such file or folder.
     NotFound(String),
+    /// The program or the system does not allow it.
     PermissionDenied(String),
+    /// The file ended before what was asked for.
     UnexpectedEof,
+    /// The file changed while it was being read.
     ConcurrentModification,
+    /// The file was already closed.
     ClosedResource,
+    /// Any other failure of the system, with its description.
     Other(String),
 }
 
 /// Errors raised when accessing out-of-bounds binary ranges.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BoundsError {
+    /// Where the access started.
     pub offset: Offset,
+    /// How many bytes were asked for.
     pub requested: Length,
+    /// How many bytes there are.
     pub available: ByteCount,
 }
 
 /// Errors raised while decoding or validating binary layouts.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ParseError {
+    /// A chunk's tag is not the one declared.
     UnexpectedTag {
+        /// The tag declared.
         expected: Vec<u8>,
+        /// The tag found.
         actual: Vec<u8>,
     },
+    /// A length does not fit what it measures.
     InvalidLength(Length),
+    /// The data ends inside a structure.
     TruncatedStructure,
     /// A `== value` constraint did not hold.
     ConstraintFailed,
@@ -44,25 +58,35 @@ pub enum ParseError {
 /// Errors raised by checksum or structural integrity verification.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IntegrityError {
+    /// The checksum's name.
     pub algorithm: &'static str,
+    /// The value stored in the file.
     pub expected: u64,
+    /// The value computed.
     pub actual: u64,
 }
 
 /// Errors raised when a function lacks required read or write capabilities.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CapabilityError {
+    /// The capability to read is missing.
     MissingRead(String),
+    /// The capability to write is missing.
     MissingWrite(String),
 }
 
 /// Unified error envelope for runtime operations.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LunitteError {
+    /// A failed access to a resource.
     Io(IoError),
+    /// An access out of range.
     Bounds(BoundsError),
+    /// Data that does not have the declared form.
     Parse(ParseError),
+    /// A checksum that does not match.
     Integrity(IntegrityError),
+    /// A capability the caller does not hold.
     Capability(CapabilityError),
     /// The format declaration itself is wrong; says nothing about the file.
     Spec(String),

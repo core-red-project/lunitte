@@ -13,21 +13,28 @@ const MAX_ENTRY: u64 = 256 * 1024 * 1024;
 /// Where an entry is in its archive, and what it takes to read it.
 #[derive(Debug, Clone, Copy)]
 pub struct Entry {
+    /// The compression method of the archive format.
     pub method: u16,
+    /// Whether it is encrypted.
     pub encrypted: bool,
     /// Offset of its bytes in the archive.
     pub position: u64,
+    /// The size stored.
     pub packed: u64,
+    /// The size once decompressed.
     pub size: u64,
     /// CRC32 of the uncompressed bytes.
     pub crc: u32,
 }
 
 #[derive(Debug)]
+/// What a file turned out to hold.
 pub enum Listing {
+    /// A ZIP, with these entries.
     Entries(Vec<(String, Entry)>),
     /// It has the ZIP signature and does not parse.
     Broken,
+    /// Not a ZIP.
     NotZip,
 }
 

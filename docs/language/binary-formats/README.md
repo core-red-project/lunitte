@@ -110,10 +110,10 @@ For formats with cross-referenced tables or complex conditional logic:
 No format needs a special case in the language.
 
 ### 4.1 PNG (Sequential Chunks + CRC)
-[`formats/png.lun`](../formats/png.lun): `sig @0`, `layout @8`, `chunk b"IHDR"`, `repeat chunk as current … until current.kind == b"IEND"`, `verify CRC32`.
+[`formats/png.lun`](../../../formats/png.lun): `sig @0`, `layout @8`, `chunk b"IHDR"`, `repeat chunk as current … until current.kind == b"IEND"`, `verify CRC32`.
 
 ### 4.2 ELF64 (Absolute Offsets + Referenced Tables)
-[`formats/elf.lun`](../formats/elf.lun) reads the header and jumps to its tables with the same `@` mechanism:
+[`formats/elf.lun`](../../../formats/elf.lun) reads the header and jumps to its tables with the same `@` mechanism:
 
 ```lunitte
 sections @(header.e_shoff as Offset): [header.e_shnum]struct { ... },
@@ -127,13 +127,13 @@ directory @eocd.cd_offset: [eocd.count]struct {
     local @offset: struct { ... },
 },
 ```
-The full declaration is in [`formats/zip.lun`](../formats/zip.lun): `find_last` locates the end, and `@` offsets jump to the directory and each local header.
+The full declaration is in [`formats/zip.lun`](../../../formats/zip.lun): `find_last` locates the end, and `@` offsets jump to the directory and each local header.
 
 ---
 
 ## 5. Bidirectional `format`
 
-A single declaration describes both directions. **Reading is implemented; writing (§5.1, §5.2 and `write` and `edit` in §5.4) is not yet**: `check` refuses `Png::write` and `File::edit`, and `Codec::encode` is checked but never called. See stage 3 of the [roadmap](../docs/ROADMAP.md). The rules below are what writing will obey.
+A single declaration describes both directions. **Reading is implemented; writing (§5.1, §5.2 and `write` and `edit` in §5.4) is not yet**: `check` refuses `Png::write` and `File::edit`, and `Codec::encode` is checked but never called. See stage 3 of the [roadmap](../../ROADMAP.md). The rules below are what writing will obey.
 
 ### 5.1 Laws
 1. `decode(encode(v)) == v` for every value `encode` accepts.
@@ -210,7 +210,7 @@ Values returned by `inspect` and a cursor belong to the program with all their b
 
 | Operation | Effect | Capability |
 | :--- | :--- | :--- |
-| `inspect file using Png` | Typed value, read-only (guarantees in LANGUAGE_SPEC §4) | `cap::read` |
+| `inspect file using Png` | Typed value, read-only (guarantees in [language specification](../specification/README.md) §4) | `cap::read` |
 | `Png::write(path, value)` | New file, canonical form | `cap::write` |
 | `File::edit(path, Png)` … `commit()` | Updates fields and preserves the rest, including gaps and trailing bytes | `cap::read`, `cap::write` |
 

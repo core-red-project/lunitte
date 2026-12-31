@@ -12,7 +12,9 @@ pub enum Form {
     Word,
     /// A 128-bit number: two words.
     Wide,
+    /// Text.
     Str,
+    /// Bytes.
     Bytes,
     /// A list of this layout.
     List(u32, Box<Form>),
@@ -125,7 +127,9 @@ fn text(len: usize) -> usize {
 /// of the arrays of it, outermost first. `None` is given at run time.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Wire {
+    /// Its name.
     pub name: String,
+    /// The length of each `[n]`, outermost first; `None` when computed at run time.
     pub lengths: Vec<Option<u64>>,
 }
 

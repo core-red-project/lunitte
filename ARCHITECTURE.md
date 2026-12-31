@@ -25,7 +25,8 @@ read by a separate engine that both ways share.
 
 `wasm/` holds the JavaScript host of the WebAssembly build, `formats/` the
 bundled declarations, `examples/` programs that must pass
-`check`, `spec/` the language, binary model and runtime, `docs/` the roadmap and
+`check`, `docs/` the
+specification, reference, guides, decisions, roadmap and
 benchmarks, `bench/` and `scripts/` the profile-guided build and measurements.
 
 The command line also holds the language server and the packages; `fmt` works

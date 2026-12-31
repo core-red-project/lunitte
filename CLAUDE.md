@@ -13,7 +13,7 @@ Cargo workspace (`edition = "2024"`, `rust-version = "1.93"`, `unsafe_code = "fo
 - `crates/lunitte-formats`: Declarative Format Registry and 3-layer `inspect` evaluator (`identity`, `structure`, `meta`).
 - `crates/lunitte-host-memory`: In-memory `HostAdapter` for deterministic tests and embedded sandboxes.
 - `crates/lunitte-host-native`: Native OS `HostAdapter` backed by `std::fs`.
-- `crates/lunitte-syntax`: Lexer, tokens, spans, AST, parser, and module resolution (one namespace per file, `pub` exports, `lunitte.toml` marks the root).
+- `crates/lunitte-syntax`: Lexer, tokens, spans, AST, parser, and module resolution (one namespace per file, `pub` exports, `Cosmos.toml` marks the root).
 - `crates/lunitte-typecheck`: Static type, capability (`cap::read`/`cap::write`), and `!` error-propagation checker.
 - `crates/lunitte-ir`: Typed IR with monomorphization, flat heap with a copying collector, the VM of `run` and the file operations both ways of running share.
 - `crates/lunitte-native`: The backends of `lunitte build` (Cranelift, and LLVM IR text for `--release`): the whole IR becomes machine code. A new instruction goes in both.
@@ -25,7 +25,7 @@ Cargo workspace (`edition = "2024"`, `rust-version = "1.93"`, `unsafe_code = "fo
 - `fuzz/`: libFuzzer targets, apart from the workspace.
 - `examples/`: Programs that must pass `lunitte check`; `audit`, `audit_pngs`, `list_zip`, `patch_header` and `tour` also run.
 - `formats/`: Bundled `.lun` format declarations (PNG, ZIP, ELF64).
-- `spec/`: Language, binary model, and runtime specifications.
+- `docs/language/`, `docs/runtime/`: The specification (language, binary model, runtime). `docs/reference/`: standard library, diagnostics, compatibility and API stability.
 - `docs/ROADMAP.md`: stages up to v1.0 and MVP acceptance criteria.
 
 ## Commands
@@ -46,11 +46,13 @@ Cargo workspace (`edition = "2024"`, `rust-version = "1.93"`, `unsafe_code = "fo
 | Tests of one crate's interface | `crates/<crate>/tests` |
 | A language case | `tests/{compiler,runtime,security,conformance,regression}` |
 | A file a format is judged against | `tests/formats/<format>/`, through `scripts/corpus.py` |
+| A page of documentation | `docs/`, linked from `docs/README.md` |
 | A bundled format | `formats/<name>.lun` |
 | The WASM host | `wasm/` |
 | An example program | `examples/<name>.lun` |
-| Language, binary model and runtime rules | `spec/` |
-| A new diagnostic code | where it is reported, and `spec/DIAGNOSTICS.md` |
+| Language, binary model and runtime rules | `docs/language/`, `docs/runtime/` |
+| A standard library member | `crates/lunitte-typecheck/src/std.lun` and `docs/reference/standard-library.md` |
+| A new diagnostic code | where it is reported, and `docs/reference/diagnostics.md` |
 | Roadmap and benchmarks | `docs/` |
 
 ## Conventions

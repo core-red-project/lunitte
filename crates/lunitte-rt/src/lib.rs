@@ -1,6 +1,8 @@
 //! The runtime of a compiled program. The generated code owns the control flow
 //! and calls in here; nothing here calls back, so integers are all that cross
 //! the boundary and no `unsafe` block is needed.
+//!
+//! **Stability: Private** (see `docs/reference/api-stability.md`). Only programs built by `lunitte build` link it; its symbols have no stable form.
 
 macro_rules! export {
     ($($(#[$doc:meta])* fn $name:ident($($arg:ident: $ty:ty),*) $(-> $ret:ty)? $body:block)*) => {$(

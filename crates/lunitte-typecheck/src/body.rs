@@ -268,7 +268,15 @@ impl<'c> Body<'c> {
                 if !matches!(found, Type::Int(_) | Type::Unknown) {
                     self.report("E0505", format!("a length is an integer, not `{found}`"));
                 }
-                return Type::Array(Box::new(self.wire_type(elem)));
+                let item = self.wire_type(elem);
+                // `[n]utf8` is one text of `n` bytes, as in a `format`.
+                if matches!(&**elem, TypeExpr::Path(p)
+                    if matches!(p.last().and_then(|n| PrimitiveType::from_name(n)),
+                        Some(PrimitiveType::Text(_, false))))
+                {
+                    return item;
+                }
+                return Type::Array(Box::new(item));
             }
             TypeExpr::Path(path) => path,
             _ => {

@@ -1,4 +1,6 @@
 //! Platform-agnostic Format Registry and declarative `format`/`inspect` evaluator.
+//!
+//! **Stability: Internal** (see `docs/reference/api-stability.md`). The engine behind `inspect` and `format`. Entry points: [`FormatRegistry`] and [`inspect_format`].
 
 pub mod eval;
 pub mod registry;

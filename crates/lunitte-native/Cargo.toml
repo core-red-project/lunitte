@@ -3,6 +3,7 @@ name = "lunitte-native"
 description = "Compiles the Lunitte IR with Cranelift, or to LLVM IR"
 version.workspace = true
 edition.workspace = true
+publish.workspace = true
 rust-version.workspace = true
 license.workspace = true
 authors.workspace = true

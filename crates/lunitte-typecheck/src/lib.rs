@@ -1,4 +1,6 @@
 //! Static semantic and type checker for Lunitte.
+//!
+//! **Stability: Internal** (see `docs/reference/api-stability.md`). Entry point: [`analyze`].
 
 mod advice;
 mod body;

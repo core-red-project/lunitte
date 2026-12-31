@@ -6,19 +6,31 @@ use std::fmt;
 use std::rc::Rc;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+/// The type of a value.
 pub enum Type {
+    /// No value.
     Void,
+    /// `bool`.
     Bool,
+    /// `str`.
     Str,
     /// `None` is an integer literal that has not picked a width.
     Int(Option<&'static str>),
+    /// A float, of a width once it is known.
     Float(Option<&'static str>),
+    /// A declared type and its type arguments.
     Named(String, Vec<Type>),
+    /// A type parameter.
     Param(String),
+    /// A fixed array.
     Array(Box<Type>),
+    /// A list.
     Slice(Box<Type>),
+    /// `T?`.
     Optional(Box<Type>),
+    /// A reference, mutable or not.
     Ref(bool, Box<Type>),
+    /// A tuple.
     Tuple(Vec<Type>),
     /// A struct produced by a `format` layout.
     Record(Rc<Record>),
@@ -64,6 +76,7 @@ pub const FLOATS: [&str; 3] = ["f32", "f64", "f128"];
 
 impl Type {
     #[must_use]
+    /// The declared type of this name, without arguments.
     pub fn named(name: &str) -> Self {
         Self::Named(name.to_owned(), Vec::new())
     }
@@ -92,6 +105,7 @@ impl Type {
     }
 
     #[must_use]
+    /// Whether arithmetic applies to it.
     pub fn is_numeric(&self) -> bool {
         matches!(self.peeled(), Self::Int(_) | Self::Float(_))
     }
@@ -272,6 +286,7 @@ impl Def {
 /// Something a value has, as an editor shows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Member {
+    /// Whether it is a method rather than a field.
     pub method: bool,
     /// The type that declares it, empty for what the language has built in.
     pub owner: String,

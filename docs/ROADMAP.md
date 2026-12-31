@@ -21,7 +21,7 @@ The current MVP.
 | Diagnostics with codes, the source underlined, tracebacks and JSON | Done |
 | Linter: `lunitte lint`; environment check: `lunitte doctor` | Done |
 | Format registry and binary layouts, validated on PNG, ZIP and ELF | Done |
-| `format` design: [language](../spec/LANGUAGE_SPEC.md) §4–7, [binary model](../spec/BINARY_MODEL.md) §2–5, [runtime](../spec/RUNTIME_SPEC.md) §5 | Done |
+| `format` design: [language](language/specification/README.md) §4–7, [binary model](language/binary-formats/README.md) §2–5, [runtime](runtime/README.md) §5 | Done |
 | File I/O, streams and cursors | Done |
 | First bundled formats | Done |
 | Security model: capabilities, bounded input, no `unsafe` blocks | Done |
@@ -30,6 +30,7 @@ The current MVP.
 | WASM host: WASI runtimes and the browser | Done |
 | Package system: directory and git dependencies with a lock file | Done |
 | Language server: references, rename, signature help, workspace symbols, and hover for every declaration | Done |
+| Documentation: specification, library reference, compatibility policy, API stability, guides, tutorials and examples | Done |
 | Binaries on GitHub Releases: `lunitte` and its runtime library | Pending |
 
 ## 2. File Intelligence — v0.2–0.3
@@ -76,6 +77,9 @@ The current MVP.
   - Zed and JetBrains extensions, Neovim setup, EditorConfig.
   - A GitHub Action and GitLab CI templates.
   - An MCP server to identify and inspect files.
+- Cosmos, the package manager, as a tool of its own: registry, versions and
+  resolution. Today `fetch` and `update` are part of `lunitte`; the manifest is
+  already `Cosmos.toml`.
 
 ## 6. Stable — v1.0
 
@@ -108,7 +112,8 @@ Every part is reviewed again, one round each, and its decisions are recorded in
 | 10 | Test infrastructure, format corpus and fuzzing | Done: [ADR 0010](adr/0010-test-infrastructure.md) |
 | 11 | Diagnostics, tracebacks, lint and doctor | Done: [ADR 0011](adr/0011-diagnostics-and-tracebacks.md) |
 | 12 | Language server | Done: [ADR 0012](adr/0012-language-server-names.md) |
-| 13 | Binary releases | Pending |
+| 13 | Documentation and language resources | Done: [ADR 0013](adr/0013-documentation-and-stability.md) |
+| 14 | Binary releases | Pending |
 
 No shortcut marked in the code (`shortcut:`) outlives Foundation. Each is closed
 in its round, or reviewed there and replaced by a recorded decision. None is

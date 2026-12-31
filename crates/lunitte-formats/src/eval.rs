@@ -31,10 +31,13 @@ const MAX_DECOMPRESSED: usize = 256 * 1024 * 1024;
 /// Runtime value produced while evaluating `layout` and `meta`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Value {
+    /// An integer.
     Int(i128),
     /// The bytes of a `@lazy` field, which stay in the file.
     Range {
+        /// Where the bytes left in the file start.
         offset: u64,
+        /// How many there are.
         len: u64,
     },
     /// A `u128` too large for `Int`.
@@ -43,15 +46,22 @@ pub enum Value {
     Float(u64),
     /// IEEE-754 bits of a binary128. Holds `f80` and `f128` without loss.
     Quad(u128),
+    /// Bytes read.
     Bytes(Arc<Vec<u8>>),
     /// A large byte region that was not loaded.
     Blob {
+        /// Where they start in the file.
         offset: u64,
+        /// How many there are.
         len: u64,
     },
+    /// Text.
     Str(Arc<String>),
+    /// A boolean.
     Bool(bool),
+    /// A record of named values.
     Struct(Vec<(Arc<str>, Self)>),
+    /// A list of values.
     List(Vec<Self>),
 }
 
@@ -69,16 +79,22 @@ impl Value {
 /// Result of the `identity` layer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IdentityReport {
+    /// The format asked about.
     pub format_name: String,
+    /// Whether the file starts as the format does.
     pub matched: bool,
+    /// The bytes that were looked at.
     pub signature: Vec<u8>,
 }
 
 /// Result of the `structure` layer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StructureReport {
+    /// Whether the whole `layout` could be read and verified.
     pub ok: bool,
+    /// What was read, by name.
     pub fields: BTreeMap<String, Value>,
+    /// The first thing found wrong.
     pub error: Option<LunitteError>,
     /// Dotted path of the field that failed.
     pub failed_at: Option<String>,
@@ -87,9 +103,13 @@ pub struct StructureReport {
 /// Combined `inspect` report keeping identity, structure, and metadata independent.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InspectReport {
+    /// Its size in bytes.
     pub size: ByteCount,
+    /// What the file looks like.
     pub identity: IdentityReport,
+    /// Whether its bytes have the format's layout.
     pub structure: StructureReport,
+    /// What `meta` computed.
     pub meta: BTreeMap<String, Value>,
     /// Keys of `meta` that could not be computed. The other layers stand.
     pub meta_errors: BTreeMap<String, LunitteError>,
@@ -110,6 +130,7 @@ pub fn inspect_format(
 
 /// Decoders written by the user, for `[n]u8 via Name`.
 pub trait Codecs {
+    /// Whether a format of this name is registered.
     fn has(&self, name: &str) -> bool;
     /// Must consume all of `input`.
     fn decode(&self, name: &str, input: &[u8]) -> Result<Value, LunitteError>;

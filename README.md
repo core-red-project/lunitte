@@ -20,6 +20,7 @@
   <a href="#features">Features</a> ✦
   <a href="#installation">Installation</a> ✦
   <a href="#usage">Usage</a> ✦
+  <a href="#documentation">Documentation</a> ✦
   <a href="#architecture">Architecture</a> ✦
   <a href="#contributing">Contributing</a>
 </p>
@@ -146,7 +147,7 @@ error[E1004]: undefined identifier `x`
    |                  ^
 ```
 
-Every one has a [code](spec/DIAGNOSTICS.md). `run` and `build` name the calls a
+Every one has a [code](docs/reference/diagnostics.md). `run` and `build` name the calls a
 runtime error happened under. `--json` writes diagnostics and test results one
 object per line, for other tools and CI; `--verbose` says what was done and how
 long it took. `lunitte lint` reports likely mistakes, and `lunitte doctor` checks
@@ -172,7 +173,7 @@ runs the `@test` functions, on the files they name. See [examples/audit.lun](exa
 [examples/tour.lun](examples/tour.lun) walks through the whole language. More
 programs: [audit PNGs](examples/audit_pngs.lun) and
 [patch a header](examples/patch_header.lun). The language is specified in
-[spec/](spec/).
+[the specification](docs/language/specification/README.md).
 
 ### Editor
 
@@ -184,19 +185,28 @@ symbols, and formatting.
 ### Dependencies
 
 ```toml
-# lunitte.toml
+# Cosmos.toml
 [dependencies]
 shapes = { path = "../shapes" }
 riff = { git = "https://example.com/riff.git", tag = "v1" }
 ```
 
 `use riff::Chunk;` reads from the dependency. `lunitte fetch` downloads what is
-missing and writes `lunitte.lock`; only it and `update` use the network.
+missing and writes `Cosmos.lock`; only it and `update` use the network.
 
 ### WebAssembly
 
 `just wasm` builds `lunitte.wasm` for `wasm32-wasip1` and tests
 [its JavaScript host](wasm/lunitte.mjs). It needs Node.
+
+## Documentation
+
+[`docs/`](docs/README.md) has [tutorials](docs/tutorials/README.md),
+[guides](docs/guides/README.md), the
+[language specification](docs/language/specification/README.md), the
+[standard library](docs/reference/standard-library.md), and the
+[compatibility policy](docs/reference/compatibility.md). Complete programs are in
+[`examples/`](examples/README.md).
 
 ## Architecture
 

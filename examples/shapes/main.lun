@@ -1,0 +1,19 @@
+// A project of two files: `lunitte run examples/shapes`,
+// `lunitte test examples/shapes`.
+use geometry::{Rectangle, Shape, Square, total};
+
+fn sample() -> []Shape {
+    return [Square { side: 3 }, Rectangle { width: 2, height: 5 }];
+}
+
+fn main() {
+    for shape in sample() {
+        emit (shape.describe(), shape.area());
+    }
+    emit total(sample());
+}
+
+@test
+fn adds_the_areas() {
+    assert(total(sample()) == 19);
+}

@@ -63,6 +63,7 @@ fn every_bundled_format_has_a_corpus() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let bundled: Vec<String> = files(&root.join("formats"))
         .iter()
+        .filter(|p| p.extension().is_some_and(|x| x == "lun"))
         .map(|p| p.file_stem().unwrap_or_default().to_string_lossy().into())
         .collect();
     assert_eq!(bundled, FORMATS.map(|(folder, _)| folder.to_owned()));

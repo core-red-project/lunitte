@@ -66,7 +66,7 @@ error[E1004]: undefined identifier `nope`
 | `E0204` | a `use` names something that is missing, private or already taken |
 | `E0205` | a name of a module cannot be resolved |
 | `E0206` | `…` is private and part of a `pub` signature |
-| `E0207` | the project cannot be opened: `lunitte.toml` or a dependency |
+| `E0207` | the project cannot be opened: `Cosmos.toml` or a dependency |
 
 ## Declarations
 

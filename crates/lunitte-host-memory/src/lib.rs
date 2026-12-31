@@ -1,4 +1,6 @@
 //! In-memory `HostAdapter` implementation for deterministic testing and embedded sandboxes.
+//!
+//! **Stability: Internal** (see `docs/reference/api-stability.md`). Used by tests and by the fuzz targets.
 
 use lunitte_core::{
     ByteCount, CapSet, DirEntry, HostAdapter, IoError, Offset, OpenMode, ResourceId, ResourceStat,

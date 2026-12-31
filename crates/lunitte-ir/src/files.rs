@@ -39,9 +39,13 @@ fn field_spec(wire: &TypeExpr) -> FieldSpec {
 /// What the compiler tells the runtime about the program.
 #[derive(Debug, Clone, Default)]
 pub struct Tables {
+    /// The errors an operation can raise.
     pub errors: Vec<Raisable>,
+    /// The capabilities `main` declares.
     pub grants: Vec<Grant>,
+    /// The types a cursor reads.
     pub wires: Vec<Wire>,
+    /// The shapes of the values the engine hands back.
     pub forms: Vec<Form>,
     /// The codecs of the program, in the order `CodecWanted` counts them.
     pub codecs: Vec<String>,
@@ -52,7 +56,9 @@ pub struct Tables {
 pub struct Raisable {
     /// As `IoError::NotFound`.
     pub name: String,
+    /// The layout of the error object.
     pub layout: u32,
+    /// The word that says which variant it is.
     pub tag: u64,
 }
 
@@ -384,6 +390,7 @@ pub enum Outcome {
     Reported(Option<Raisable>, Form, Value),
     /// An error, then as many zeros as the value would take.
     Raise(Raisable, usize),
+    /// A stop that the program cannot catch.
     Trap(String),
 }
 

@@ -6,8 +6,11 @@ use std::fmt;
 /// Error returned when lexing invalid input.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LexError {
+    /// The diagnostic code.
     pub code: &'static str,
+    /// What went wrong, for a person to read.
     pub message: String,
+    /// Where it is written, in bytes of the source.
     pub span: Span,
 }
 

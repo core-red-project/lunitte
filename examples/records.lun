@@ -1,0 +1,33 @@
+// A codec and a cursor over a file of length-prefixed names:
+// `lunitte run examples/records.lun names.bin`.
+use std::{BoundsError, File};
+
+// One byte of length, then that many bytes of text.
+class Name implements Codec<str> {
+    pub fn decode(&self, input: &mut Cursor) -> str ! ParseError {
+        match read_name(input) {
+            Ok(name) -> return name,
+            Err(_) -> return Err(ParseError::Truncated),
+        }
+    }
+
+    pub fn encode(&self, value: str, out: &mut Writer) -> void ! IoError {}
+}
+
+fn read_name(input: &mut Cursor) -> str ! ParseError, BoundsError {
+    let length = try input.read::<u8>();
+    return try input.read::<[length]ascii>();
+}
+
+fn main(args: []Path) -> void ! IoError, ParseError, BoundsError
+    with cap::read(args[0])
+{
+    let file = try File::open(args[0], OpenMode::ReadOnly);
+    defer file.close();
+
+    let bytes = file.binary();
+    let mut cursor = bytes.cursor();
+    while cursor.remaining() > 0 as ByteCount {
+        emit try read_name(&mut cursor);
+    }
+}

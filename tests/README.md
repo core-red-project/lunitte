@@ -9,7 +9,7 @@ Cases are data: a new one needs no Rust.
 | `compiler/` | A program that `check` accepts or refuses, with its diagnostics | `check` |
 | `security/` | The same, about what a program may touch | `check` |
 | `runtime/` | A program and what it does | `check`, then `run`, `build` and `build --release` |
-| `conformance/` | One statement of [the specification](../spec/), in the folder of its section | As `runtime/` |
+| `conformance/` | One statement of [the specification](../docs/language/specification/README.md), in the folder of its section | As `runtime/` |
 | `regression/` | A fixed fault | As `runtime/` |
 | `formats/` | Files that `inspect` must accept or refuse | `inspect` |
 
@@ -23,6 +23,9 @@ and says in its first line what was wrong.
 In `formats/<format>/`, `valid/` files pass, `corrupted/` ones are valid files
 damaged afterwards and `malformed/` ones were written wrong. Each has a
 `.report`. [`scripts/corpus.py`](../scripts/corpus.py) writes them all.
+
+`crates/lunitte-cli/tests/docs.rs` keeps the documentation true: its links, the
+whole programs written in it, the examples and the library reference.
 
 ```bash
 just test

@@ -7,14 +7,19 @@ use crate::heap::{Layout, Shape};
 use crate::ir::IntTy;
 
 #[derive(Debug, Default)]
+/// What a built executable carries besides its code.
 pub struct Data {
+    /// The layout of each kind of heap object.
     pub layouts: Vec<Layout>,
+    /// How each kind of value is shown and compared.
     pub shapes: Vec<Shape>,
+    /// The bytes.
     pub bytes: Vec<Vec<u8>>,
     /// `file:line:column` of each site.
     pub places: Vec<String>,
     /// The line a traceback has for a call made at each site.
     pub callers: Vec<String>,
+    /// The tables native operations look things up in.
     pub tables: Tables,
     /// The `format` declarations, as written: the runtime parses them.
     pub formats: String,
@@ -136,6 +141,7 @@ fn grants(out: &mut Vec<u8>, list: &[Grant]) {
 
 impl Data {
     #[must_use]
+    /// The bytes that are embedded in the executable.
     pub fn encode(&self) -> Vec<u8> {
         let mut out = Vec::new();
         number(&mut out, self.layouts.len());

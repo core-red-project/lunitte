@@ -140,7 +140,7 @@ fn seeds(repo: &Path, dir: &Path) -> Vec<Vec<Seed>> {
         data: b"[project]\nname = \"p\"\nentry = \"main.lun\"\n[dependencies]\n\
                 a = { path = \"../a\" }\nb = { git = \"https://example.invalid/b\", tag = \"v1\" }\n"
             .to_vec(),
-        file: "lunitte.toml",
+        file: "Cosmos.toml",
         args: vec!["check".into(), "main.lun".into()],
     };
     write(&dir.join("main.lun"), b"fn main() {}\n");
@@ -180,6 +180,6 @@ fn damaged_input_is_refused_not_crashed_on() {
             done.status,
         );
         // The manifest of one case is not that of the next.
-        let _ = std::fs::remove_file(dir.join("lunitte.toml"));
+        let _ = std::fs::remove_file(dir.join("Cosmos.toml"));
     }
 }

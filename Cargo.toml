@@ -6,6 +6,8 @@ members = ["crates/*"]
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.93"
+# Released as binaries; no crate goes to a registry.
+publish = false
 license = "MIT"
 authors = ["Core Red Project"]
 repository = "https://github.com/core-red-project/lunitte"
@@ -38,6 +40,8 @@ lunitte-typecheck = { path = "crates/lunitte-typecheck", version = "0.1.0" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
+# Every public item says what it is.
+missing_docs = "warn"
 
 [workspace.lints.clippy]
 all = { level = "deny", priority = -1 }

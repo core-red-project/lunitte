@@ -31,9 +31,13 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 /// Something that cannot be compiled.
 #[derive(Debug, Clone)]
 pub struct LowerError {
+    /// The diagnostic code.
     pub code: &'static str,
+    /// The module it is in, empty for the root file.
     pub module: String,
+    /// Where it is, if a place is known.
     pub span: Option<Span>,
+    /// What went wrong, for a person to read.
     pub message: String,
 }
 
@@ -384,8 +388,11 @@ pub fn lower_tests(program: &ast::Program, facts: &Facts) -> Result<(Program, Ve
     lower_as(program, facts, Roots::Tests)
 }
 
+/// A `@test` function.
 pub struct Test {
+    /// Its name.
     pub name: String,
+    /// Its number in the program.
     pub function: u32,
     /// The module that declares it, empty for the root file.
     pub module: String,

@@ -15,7 +15,9 @@ pub const MAX_FRAMES: usize = 10_000;
 /// Why a program stopped, and the site it happened at.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Trap {
+    /// What went wrong, for a person to read.
     pub message: String,
+    /// The place in the source a trap here reports.
     pub site: u32,
     /// The sites of the calls it happened under, the innermost first.
     pub calls: Vec<u32>,
@@ -186,6 +188,7 @@ fn exceeded(message: &str) -> Trap {
     }
 }
 
+/// The interpreter of `run` and `test`.
 pub struct Vm<'a> {
     program: &'a Program,
     code: Rc<[Code]>,
@@ -203,6 +206,7 @@ pub struct Vm<'a> {
 }
 
 impl<'a> Vm<'a> {
+    /// A machine ready to run `program`.
     pub fn new(program: &'a Program, out: &'a mut dyn Write) -> Self {
         Self {
             program,
@@ -279,6 +283,7 @@ impl<'a> Vm<'a> {
         Ok(())
     }
 
+    /// Runs `main` until it returns or stops.
     pub fn run(&mut self) -> Result<(), Trap> {
         self.call(self.program.main)
     }

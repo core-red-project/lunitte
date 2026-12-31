@@ -1,6 +1,8 @@
 //! The typed form of a checked program: every value is a run of 64-bit words
 //! whose kinds are known before it runs. `lower` builds it, `vm` runs it, and
 //! `lunitte build` turns it into machine code.
+//!
+//! **Stability: Internal** (see `docs/reference/api-stability.md`). The IR it defines is private: it has no stable form.
 
 // Registers, offsets and layouts are `u32` and heap words hold narrower values:
 // the casts cut what is known to be zero. The large matches over the syntax and

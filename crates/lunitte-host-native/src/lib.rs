@@ -1,4 +1,6 @@
 //! Native OS `HostAdapter` implementation backed by `std::fs`.
+//!
+//! **Stability: Internal** (see `docs/reference/api-stability.md`). What the command line and built programs run over.
 
 use lunitte_core::{
     ByteCount, CapSet, DirEntry, HostAdapter, IoError, Offset, OpenMode, ResourceId, ResourceStat,

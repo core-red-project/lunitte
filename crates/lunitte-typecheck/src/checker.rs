@@ -27,32 +27,52 @@ pub const PRELUDE: &str = include_str!("std.lun");
 /// Static semantic or type error reported by `lunitte-typecheck`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TypeError {
+    /// Two formats have one name.
     DuplicateFormat(String),
+    /// Two functions have one name.
     DuplicateFunction(String),
+    /// A `format` that does not exist.
     UnknownFormat(String),
+    /// A name that nothing declares.
     UndefinedIdent(String),
+    /// A change to something not `mut`.
     ImmutableMutation(String),
+    /// A capability the function does not hold.
     MissingCapability {
+        /// The function it is about.
         function: String,
+        /// The capability it needs.
         required: String,
     },
+    /// `try` in a function that declares no error.
     TryWithoutErrorSpec {
+        /// The function it is about.
         function: String,
     },
+    /// A checksum that is not known.
     InvalidVerifyAlgorithm(String),
+    /// A type that does not exist.
     UnknownType(String),
     /// What a `via` names is no codec.
     NotACodec(String),
+    /// A field the format does not have.
     UnknownField {
+        /// The number of the format.
         format: String,
+        /// Its name.
         name: String,
     },
+    /// A signature that is not constant.
     NonConstantSignature(String),
+    /// A call of something that cannot be called.
     UnsupportedCall(String),
+    /// Every other error, told apart by its code.
     Invalid {
         /// Which rule it breaks.
         code: &'static str,
+        /// The declaration it is in.
         context: String,
+        /// What went wrong, for a person to read.
         message: String,
     },
 }
@@ -130,6 +150,7 @@ pub struct Diagnostic {
     pub module: String,
     /// The statement, or else the declaration, that the error is in.
     pub span: Option<Span>,
+    /// The error found.
     pub error: TypeError,
     /// A fact that explains it.
     pub note: Option<String>,

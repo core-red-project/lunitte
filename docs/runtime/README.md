@@ -21,7 +21,7 @@ Define the native abstractions, resource ownership/lifecycle, the error model, a
 | `Signature` | Detected structural identity | Independent value. |
 | `Encoding` | `Hex`, `Utf8` or `Base64` | Value. |
 
-Their members are declared in [`std.lun`](../crates/lunitte-typecheck/src/std.lun).
+Their members are declared in [`std.lun`](../../crates/lunitte-typecheck/src/std.lun).
 
 ---
 
@@ -72,7 +72,7 @@ pub trait HostAdapter {
 
 ## 4. Typed Error Taxonomy
 
-The errors a program names, as [`std.lun`](../crates/lunitte-typecheck/src/std.lun) declares them. Their variants carry no data.
+The errors a program names, as [`std.lun`](../../crates/lunitte-typecheck/src/std.lun) declares them. Their variants carry no data.
 
 * **`IoError`:** `NotFound`, `PermissionDenied`, `UnexpectedEof`, `ConcurrentModification`, `ClosedResource`, `Corrupted` (an archive entry or compressed file does not match its size or CRC32), `Other`.
 * **`BoundsError`:** `OutOfRange`.

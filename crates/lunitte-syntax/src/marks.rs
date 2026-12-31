@@ -4,14 +4,18 @@
 use crate::token::Span;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+/// One event of an outline: a scope opening or closing, or a name.
 pub enum Mark {
     /// What follows is inside, until the matching [`Mark::Close`].
     Open(Frame),
+    /// The innermost open scope ends.
     Close,
+    /// A name, with what it does where it stands.
     Name(Span, Role),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+/// The kind of scope opened.
 pub enum Frame {
     /// Where local names end.
     Block,
@@ -24,20 +28,32 @@ pub enum Frame {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// What a declaration declares.
 pub enum Declared {
+    /// A function or method.
     Function,
+    /// A `struct`.
     Struct,
+    /// A `class`.
     Class,
+    /// An `enum`.
     Enum,
+    /// An `interface`.
     Interface,
+    /// A `format`.
     Format,
+    /// An `annotation`.
     Annotation,
+    /// A field.
     Field,
+    /// A variant.
     Variant,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+/// What a name does where it is written.
 pub enum Role {
+    /// It declares something.
     Declaration(Declared),
     /// A local name that is visible from here on.
     Bind,

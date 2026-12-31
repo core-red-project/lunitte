@@ -53,6 +53,7 @@ pub struct UserCodecs<'p> {
 
 impl<'p> UserCodecs<'p> {
     #[must_use]
+    /// Ready to run the codecs of `program`.
     pub fn new(program: &'p Program) -> Self {
         Self {
             program,

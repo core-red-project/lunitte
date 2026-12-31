@@ -1,0 +1,17 @@
+// A cursor's `[n]utf8` was typed as a list of texts, and read as garbage.
+use std::{BoundsError, File};
+
+fn main(args: []Path) -> void ! IoError, ParseError, BoundsError
+    with cap::read(args[0])
+{
+    let file = try File::open(args[0], OpenMode::ReadOnly);
+    defer file.close();
+
+    let bytes = file.binary();
+    let mut cursor = bytes.cursor();
+    let length = try cursor.read::<u8>();
+    let name = try cursor.peek::<[length]ascii>();
+    emit (name, name.len());
+    emit try cursor.read::<[3]utf8>();
+    emit try cursor.read::<[2][2]ascii>();
+}

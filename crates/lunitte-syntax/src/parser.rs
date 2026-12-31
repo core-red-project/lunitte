@@ -20,8 +20,11 @@ use std::fmt;
 /// Error returned when parsing invalid Lunitte syntax.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParseSyntaxError {
+    /// The diagnostic code.
     pub code: &'static str,
+    /// What went wrong, for a person to read.
     pub message: String,
+    /// Where it is written, in bytes of the source.
     pub span: Span,
 }
 

@@ -12,7 +12,7 @@ read by another tool without parsing prose.
 
 - Every expression keeps its own position.
 - Every diagnostic has a stable code, written where it is reported and listed in
-  [DIAGNOSTICS](../../spec/DIAGNOSTICS.md), which a test compares with the
+  [DIAGNOSTICS](../reference/diagnostics.md), which a test compares with the
   sources.
 - The parser goes on after an error, at the next statement or declaration.
 - A trap lists the calls above it, the same with `run` and `build`.

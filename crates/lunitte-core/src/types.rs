@@ -38,16 +38,22 @@ impl From<ByteCount> for Length {
 /// Byte order for multi-byte primitives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Endianness {
+    /// Least significant byte first.
     Little,
+    /// Most significant byte first.
     Big,
 }
 
 /// Text encodings usable in a layout.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TextEncoding {
+    /// UTF-8.
     Utf8,
+    /// UTF-16.
     Utf16(Endianness),
+    /// ASCII.
     Ascii,
+    /// Latin-1.
     Latin1,
 }
 
@@ -56,32 +62,51 @@ pub enum TextEncoding {
 pub enum PrimitiveType {
     /// Unsigned integer of 1, 2, 3, 4, 5, 6, 8, or 16 bytes.
     Uint(u8, Endianness),
+    /// A signed integer of a width in bytes.
     Sint(u8, Endianness),
+    /// Half precision float.
     F16(Endianness),
+    /// `bfloat16`.
     Bf16(Endianness),
+    /// Single precision float.
     F32(Endianness),
+    /// Double precision float.
     F64(Endianness),
+    /// x87 extended float.
     F80(Endianness),
+    /// Quadruple precision float.
     F128(Endianness),
     /// Signed fixed point with `integer.fraction` bits.
     Fixed(u8, u8, Endianness),
+    /// Unsigned LEB128.
     Uleb128,
+    /// Signed LEB128.
     Sleb128,
     /// MIDI variable-length quantity.
     Vlq,
+    /// `ZigZag` variable-length integer.
     Zigzag,
     /// ID3 integer using 7 bits of each of 4 bytes.
     Synchsafe,
+    /// A byte that is 0 or 1.
     Bool,
+    /// Binary-coded decimal.
     Bcd,
+    /// Four characters naming a kind.
     Fourcc,
+    /// A UUID in network order.
     Uuid,
     /// Microsoft mixed-endian UUID.
     Guid,
+    /// 32-bit seconds since 1970.
     Unix32(Endianness),
+    /// 64-bit seconds since 1970.
     Unix64(Endianness),
+    /// MS-DOS date and time.
     DosDatetime,
+    /// Windows `FILETIME`.
     Filetime,
+    /// HFS+ time.
     HfsTime,
     /// `terminated` text ends at a NUL; otherwise an array gives its byte length.
     Text(TextEncoding, bool),

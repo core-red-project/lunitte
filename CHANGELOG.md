@@ -7,12 +7,24 @@ and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
-## [Unreleased]
+## [0.1.0] - 2026-12-31
 
-First development version; nothing has been released yet. What it does not do
-yet is listed in [the roadmap](docs/ROADMAP.md).
+The first release. What it does not do yet is listed in
+[the roadmap](docs/ROADMAP.md), and what a later version may change in the
+[compatibility policy](docs/reference/compatibility.md).
 
 ### Added
+
+#### Documentation
+
+- The specification, a standard library reference, a compatibility policy, the
+  stability level of every surface, guides, tutorials and complete examples, in
+  [`docs/`](docs/README.md).
+
+#### Releases
+
+- Binaries for Linux x86-64 and arm64 and macOS on Apple silicon, with their
+  checksums.
 
 #### Editor
 
@@ -58,7 +70,7 @@ yet is listed in [the roadmap](docs/ROADMAP.md).
 - `@deprecated`, which warns where the declaration is used.
 - `lunitte test`, which runs each `@test` function on its own, in the virtual
   machine or built (`--native`), with the files it names.
-- Projects of several files with `use` and `pub`, rooted at `lunitte.toml`.
+- Projects of several files with `use` and `pub`, rooted at `Cosmos.toml`.
 
 #### Files
 
@@ -87,7 +99,7 @@ yet is listed in [the roadmap](docs/ROADMAP.md).
   of more than 100 columns.
 - `lunitte lsp`: diagnostics, formatting, symbols, go to definition, hover and
   completion.
-- Packages: directory and git dependencies, `lunitte.lock`, `lunitte fetch` and
+- Packages: directory and git dependencies, `Cosmos.lock`, `lunitte fetch` and
   `lunitte update`.
 - A WebAssembly build that runs under WASI and, through a JavaScript host, in the
   browser over `File` and OPFS.
@@ -102,3 +114,5 @@ yet is listed in [the roadmap](docs/ROADMAP.md).
 - `lunitte fmt` never writes through a link or over an existing temporary file.
 - Limits of time and memory for whoever runs a program: `--timeout` and
   `--max-memory`, or `LUNITTE_TIMEOUT` and `LUNITTE_MAX_MEMORY`.
+
+[0.1.0]: https://github.com/core-red-project/lunitte/releases/tag/v0.1.0

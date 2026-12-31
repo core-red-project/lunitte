@@ -1,8 +1,8 @@
-//! `lunitte.toml`, its dependencies and `lunitte.lock`.
+//! `Cosmos.toml`, its dependencies and `Cosmos.lock`.
 //!
 //! A dependency is a directory or a git repository with its own manifest. Its
 //! name is the first segment of its modules, one for the whole program. Only
-//! `fetch` and `update` reach the network; `lunitte.lock` keeps the commits.
+//! `fetch` and `update` reach the network; `Cosmos.lock` keeps the commits.
 
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -11,8 +11,8 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
-pub const MANIFEST: &str = "lunitte.toml";
-const LOCK: &str = "lunitte.lock";
+pub const MANIFEST: &str = "Cosmos.toml";
+const LOCK: &str = "Cosmos.lock";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Source {
@@ -483,15 +483,15 @@ mod tests {
     fn packages_see_only_what_they_declare() {
         let dir = scratch("paths");
         write(
-            &dir.join("app/lunitte.toml"),
+            &dir.join("app/Cosmos.toml"),
             "[dependencies]\na = { path = \"../a\" }\n",
         );
         write(
-            &dir.join("a/lunitte.toml"),
+            &dir.join("a/Cosmos.toml"),
             "[dependencies]\nb = { path = \"../b\" }\n",
         );
         write(
-            &dir.join("b/lunitte.toml"),
+            &dir.join("b/Cosmos.toml"),
             "[project]\nentry = \"src/lib.lun\"\n",
         );
         let project = resolve(&dir, Mode::Offline).unwrap_or_else(|e| panic!("{e}"));
@@ -516,7 +516,7 @@ mod tests {
     fn a_repository_stays_at_its_commit_until_update() {
         let dir = scratch("git");
         let remote = dir.join("remote");
-        write(&remote.join("lunitte.toml"), "");
+        write(&remote.join("Cosmos.toml"), "");
         write(
             &remote.join("main.lun"),
             "pub fn one() -> u8 { return 1; }\n",
@@ -541,7 +541,7 @@ mod tests {
         commit("one");
         let url = format!("file://{}", remote.display());
         write(
-            &dir.join("app/lunitte.toml"),
+            &dir.join("app/Cosmos.toml"),
             &format!("[dependencies]\nr = {{ git = \"{url}\" }}\n"),
         );
         assert!(said(resolve(&dir, Mode::Offline)).contains("lunitte fetch"));
@@ -574,7 +574,7 @@ mod tests {
         let dir = scratch("reach");
         let remote = dir.join("remote");
         write(
-            &remote.join("lunitte.toml"),
+            &remote.join("Cosmos.toml"),
             "[dependencies]\np = { git = \"file:///anywhere\" }\n",
         );
         let who = "-c user.name=t -c user.email=t@t -c commit.gpgsign=false commit -qm a";
@@ -584,7 +584,7 @@ mod tests {
             git(&remote, &args).unwrap_or_else(|e| panic!("{e}"));
         }
         write(
-            &dir.join("app/lunitte.toml"),
+            &dir.join("app/Cosmos.toml"),
             &format!(
                 "[dependencies]\nr = {{ git = \"file://{}\" }}\n",
                 remote.display()
@@ -603,7 +603,7 @@ mod tests {
             "r = { path = \".\", git = \"x\" }",
         ] {
             write(
-                &dir.join("lunitte.toml"),
+                &dir.join("Cosmos.toml"),
                 &format!("[dependencies]\n{bad}\n"),
             );
             assert!(manifest(&dir).is_err(), "{bad}");

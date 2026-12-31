@@ -10,11 +10,15 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+/// Why the files of a program could not be joined.
 pub struct LinkError {
+    /// The diagnostic code.
     pub code: &'static str,
     /// The module the error is in, empty for the root file.
     pub module: String,
+    /// Where it is written, in bytes of the source.
     pub span: Option<Span>,
+    /// What went wrong, for a person to read.
     pub message: String,
 }
 

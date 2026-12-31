@@ -3,41 +3,72 @@
 /// Byte span in source input (`start..end`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Span {
+    /// The first byte.
     pub start: usize,
+    /// The byte after the last.
     pub end: usize,
 }
 
 /// Reserved keywords in Lunitte v0.1.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Keyword {
+    /// `format`
     Format,
+    /// `sig`
     Sig,
+    /// `layout`
     Layout,
+    /// `meta`
     Meta,
+    /// `struct`
     Struct,
+    /// `chunk`
     Chunk,
+    /// `repeat`
     Repeat,
+    /// `as`
     As,
+    /// `until`
     Until,
+    /// `verify`
     Verify,
+    /// `covers`
     Covers,
+    /// `inspect`
     Inspect,
+    /// `using`
     Using,
+    /// `fn`
     Fn,
+    /// `let`
     Let,
+    /// `mut`
     Mut,
+    /// `return`
     Return,
+    /// `match`
     Match,
+    /// `if`
     If,
+    /// `else`
     Else,
+    /// `for`
     For,
+    /// `in`
     In,
+    /// `try`
     Try,
+    /// `defer`
     Defer,
+    /// `with`
     With,
+    /// `emit`
     Emit,
+    /// `true`
     True,
+    /// `false`
     False,
+    /// `void`
     Void,
 }
 
@@ -90,57 +121,102 @@ impl Keyword {
 /// Lexical token kinds.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TokenKind {
+    /// A reserved word.
     Keyword(Keyword),
+    /// A name.
     Ident(String),
+    /// An integer literal.
     Int(u64),
+    /// A text literal.
     Str(String),
+    /// A `b"…"` literal.
     Bytes(Vec<u8>),
     // Multi-char operators
+    /// `::`
     ColonColon,
+    /// `..=`
     DotDotEq,
+    /// `..`
     DotDot,
+    /// `->`
     Arrow,
+    /// `==`
     EqEq,
+    /// `!=`
     BangEq,
+    /// `===`
     EqEqEq,
+    /// `<=`
     LtEq,
+    /// `>=`
     GtEq,
+    /// `&&`
     AndAnd,
+    /// `||`
     OrOr,
+    /// `/`
     Slash,
+    /// `%`
     Percent,
+    /// A float literal, as written.
     Float(String),
     // Single-char symbols
+    /// `@`
     At,
+    /// `!`
     Bang,
+    /// `&`
     Amp,
+    /// `|`
     Pipe,
+    /// `^`
     Caret,
+    /// `~`
     Tilde,
+    /// `*`
     Star,
+    /// `+`
     Plus,
+    /// `-`
     Minus,
+    /// `<`
     Lt,
+    /// `>`
     Gt,
+    /// `=`
     Eq,
+    /// `?`
     Question,
+    /// `.`
     Dot,
+    /// `,`
     Comma,
+    /// `:`
     Colon,
+    /// `;`
     Semi,
+    /// `(`
     LParen,
+    /// `)`
     RParen,
+    /// `{`
     LBrace,
+    /// `}`
     RBrace,
+    /// `[`
     LBracket,
+    /// `]`
     RBracket,
+    /// The end of the input.
     Eof,
 }
 
 /// A token paired with its byte span.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Token {
+    /// What it is.
     pub kind: TokenKind,
+    /// Where it is written, in bytes of the source.
     pub span: Span,
 }
 

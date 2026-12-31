@@ -1,4 +1,7 @@
 //! Command-line entry point for the Lunitte language toolchain.
+//!
+//! **Stability:** the command, its flags, output codes and files are public; this
+//! code is private (see `docs/reference/api-stability.md`).
 
 /// `println!` that keeps quiet when nothing reads any more, as under `head`.
 macro_rules! say {

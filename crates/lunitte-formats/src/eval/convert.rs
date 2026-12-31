@@ -40,6 +40,7 @@ pub fn quad_from_int(negative: bool, magnitude: u128) -> u128 {
 }
 
 #[must_use]
+/// The quadruple precision bits of a double.
 pub fn quad_from_f64(v: f64) -> u128 {
     let bits = v.to_bits();
     let sign = u128::from(bits >> 63) << 127;

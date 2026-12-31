@@ -16,11 +16,24 @@ use std::fmt::Write as _;
 pub enum Layout {
     /// A `class` instance, or anything with a fixed number of words: which are
     /// references, and how it is shown.
-    Fixed { refs: Vec<bool>, shape: u32 },
+    Fixed {
+        /// Which fields of an element are references.
+        refs: Vec<bool>,
+        /// How it is shown.
+        shape: u32,
+    },
     /// A list: its length, then a reference to its `Data`.
-    List { data: u32, stride: u32 },
+    List {
+        /// The register of its bytes.
+        data: u32,
+        /// The words of one element.
+        stride: u32,
+    },
     /// The elements of a list; the count of the header is its capacity.
-    Data { refs: Vec<bool> },
+    Data {
+        /// Which fields of an element are references.
+        refs: Vec<bool>,
+    },
     /// The bytes of a list, eight to a word.
     Bytes,
 }
@@ -28,19 +41,28 @@ pub enum Layout {
 /// What a handle numbers, in the runtime.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
+    /// An open file.
     File,
+    /// A cursor.
     Cursor,
+    /// A stream.
     Stream,
+    /// A SHA-256 being computed.
     Digest,
+    /// An open folder.
     Directory,
+    /// An open archive.
     Archive,
 }
 
 /// How `emit` writes a value, and how many words it spans.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Shape {
+    /// An integer of this width and sign.
     Int(IntTy),
+    /// A boolean.
     Bool,
+    /// A float.
     Float,
     /// An `f128`.
     Quad,
@@ -54,15 +76,21 @@ pub enum Shape {
     Behind(Box<Shape>),
     /// A number of the runtime, shown as the path it has.
     File,
+    /// A folder.
     Directory,
     /// A number of the runtime that only says what it is.
     Handle(String),
+    /// Text.
     Str,
+    /// A list of bytes.
     Bytes,
+    /// A list.
     List(Box<Shape>),
     /// `true` when a reference of 0 is `None`.
     Option(Box<Shape>, bool),
+    /// A tuple.
     Tuple(Vec<Shape>),
+    /// A `struct` or `class`.
     Struct(String, Vec<(String, Shape)>),
     /// A class or an `enum`: the object says which.
     Object,
@@ -72,6 +100,7 @@ pub enum Shape {
 
 impl Shape {
     #[must_use]
+    /// How many words a value of this shape takes.
     pub fn words(&self) -> usize {
         match self {
             Self::Int(t) if t.bits == 128 => 2,
@@ -164,10 +193,13 @@ struct Pending<'s> {
     seen: HashSet<[u64; 4]>,
 }
 
+/// The values of a running program, collected by copying.
 pub struct Heap {
+    /// Every object, one after another.
     pub words: Vec<u64>,
     /// The first free word. Word 0 is never used, so no object is at 0.
     next: usize,
+    /// The layout of each kind of heap object.
     pub layouts: Vec<Layout>,
     /// Collects before every allocation, to find missing roots.
     pub stress: bool,
@@ -186,6 +218,7 @@ pub struct Heap {
 
 impl Heap {
     #[must_use]
+    /// An empty heap for these layouts.
     pub fn new(mut layouts: Vec<Layout>) -> Self {
         let boxed = layouts.len() as u32;
         layouts.push(Layout::Fixed {
@@ -239,6 +272,7 @@ impl Heap {
         at as u64
     }
 
+    /// A new object of a layout of fixed size.
     pub fn new_fixed(&mut self, layout: u32) -> u64 {
         let Layout::Fixed { refs, .. } = &self.layouts[layout as usize] else {
             return 0;
@@ -276,10 +310,12 @@ impl Heap {
     /// Words a new, empty list takes.
     pub const NEW_LIST: usize = 3;
 
+    /// A new list of `len` elements.
     pub fn new_list(&mut self, layout: u32) -> u64 {
         self.take(layout, 0, 2)
     }
 
+    /// A list holding these bytes.
     pub fn new_bytes(&mut self, list: u32, content: &[u8]) -> u64 {
         let Layout::List { data, .. } = self.layouts[list as usize] else {
             return 0;
@@ -303,6 +339,7 @@ impl Heap {
     }
 
     #[must_use]
+    /// How many elements a list has.
     pub fn len(&self, list: u64) -> usize {
         index(self.words[index(list) + 1])
     }
@@ -555,6 +592,7 @@ impl Heap {
         }
     }
 
+    /// Makes a field of an object refer to another.
     pub fn ref_set(&mut self, object: u64, at: usize, value: u64) {
         if matches!(
             self.layouts[self.layout(object) as usize],
@@ -567,6 +605,7 @@ impl Heap {
         }
     }
 
+    /// Stores the words of one element.
     pub fn set(&mut self, list: u64, at: usize, word: usize, value: u64) {
         let data = self.words[index(list) + 2];
         if matches!(self.layouts[self.layout(data) as usize], Layout::Bytes) {

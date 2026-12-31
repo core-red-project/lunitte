@@ -11,21 +11,27 @@ pub struct ResourceId(pub u64);
 /// Access mode requested when opening a resource.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum OpenMode {
+    /// Reading only.
     ReadOnly,
+    /// Reading and writing.
     ReadWrite,
 }
 
 /// Snapshot metadata used to detect concurrent modifications during `inspect`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ResourceStat {
+    /// Its size in bytes.
     pub size: ByteCount,
+    /// A number that changes when the file does.
     pub generation: u64,
 }
 
 /// Entry returned when listing a directory resource.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DirEntry {
+    /// The path, as it can be opened.
     pub path: String,
+    /// Whether it is a folder.
     pub is_dir: bool,
 }
 
@@ -68,8 +74,10 @@ impl CapSet {
 
 /// Contract implemented by Native OS, Web/WASM, or custom hosts.
 pub trait HostAdapter {
+    /// Opens `path`, if `caps` allows it.
     fn open(&mut self, path: &str, mode: OpenMode, caps: &CapSet) -> Result<ResourceId, IoError>;
 
+    /// Reads into `buf` from `offset`, returning how many bytes there were.
     fn read_at(
         &mut self,
         id: ResourceId,
@@ -77,14 +85,19 @@ pub trait HostAdapter {
         buf: &mut [u8],
     ) -> Result<ByteCount, IoError>;
 
+    /// Overwrites the bytes at `offset`; a file never grows.
     fn write_all_at(&mut self, id: ResourceId, offset: Offset, data: &[u8]) -> Result<(), IoError>;
 
+    /// Makes what was written durable.
     fn flush(&mut self, id: ResourceId) -> Result<(), IoError>;
 
+    /// Releases the resource; its id is no longer valid.
     fn close(&mut self, id: ResourceId) -> Result<(), IoError>;
 
+    /// The size and generation of an open resource.
     fn stat(&self, id: ResourceId) -> Result<ResourceStat, IoError>;
 
+    /// The entries of a folder, if `caps` allows reading it.
     fn list_dir(&self, path: &str, caps: &CapSet) -> Result<Vec<DirEntry>, IoError>;
 }
 

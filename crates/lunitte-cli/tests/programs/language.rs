@@ -7,7 +7,7 @@ fn modules() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("ir-modules");
     std::fs::create_dir_all(dir.join("shapes")).unwrap_or_else(|e| panic!("{e}"));
     for (path, source) in [
-        ("lunitte.toml", ""),
+        ("Cosmos.toml", ""),
         (
             "shapes/base.lun",
             r#"pub interface Named { fn name(&self) -> str; fn hello(&self) -> str { return self.name(); } }

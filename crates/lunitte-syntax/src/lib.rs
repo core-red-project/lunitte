@@ -1,4 +1,6 @@
 //! Lexer, token definitions, AST, and parser for Lunitte v0.1 syntax.
+//!
+//! **Stability: Internal** (see `docs/reference/api-stability.md`). Entry points: [`lex`], [`parse`], [`format()`] and [`link()`].
 
 pub mod ast;
 mod fmt;

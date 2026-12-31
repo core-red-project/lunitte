@@ -1,7 +1,9 @@
 //! Compiles a program for this machine: every function of the typed IR becomes
-//! machine code, through Cranelift ([`object`]) or through LLVM ([`llvm`]). Objects are read and written where they are;
+//! machine code, through Cranelift ([`mod@object`]) or through LLVM ([`llvm`]). Objects are read and written where they are;
 //! the runtime allocates, collects, shows and traps. The object defines `main`
 //! and the runtime never calls into it, so linking the two needs no `unsafe`.
+//!
+//! **Stability: Internal** (see `docs/reference/api-stability.md`). A new instruction goes in both backends and in the interpreter.
 
 // Small indices become machine immediates; one arm per instruction.
 #![allow(
@@ -34,7 +36,9 @@ use std::collections::{BTreeSet, HashMap};
 
 pub use llvm::llvm;
 
+/// An object file made by the Cranelift backend.
 pub struct Object {
+    /// The bytes.
     pub bytes: Vec<u8>,
 }
 

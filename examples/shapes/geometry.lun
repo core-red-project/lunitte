@@ -1,0 +1,26 @@
+// Shapes behind one interface.
+pub interface Shape {
+    fn area(&self) -> u64;
+    fn describe(&self) -> str;
+}
+
+pub class Square implements Shape {
+    pub let side: u64;
+    pub fn area(&self) -> u64 { return self.side * self.side; }
+    pub fn describe(&self) -> str { return "square"; }
+}
+
+pub class Rectangle implements Shape {
+    pub let width: u64;
+    pub let height: u64;
+    pub fn area(&self) -> u64 { return self.width * self.height; }
+    pub fn describe(&self) -> str { return "rectangle"; }
+}
+
+pub fn total(shapes: []Shape) -> u64 {
+    let mut sum: u64 = 0;
+    for shape in shapes {
+        sum = sum + shape.area();
+    }
+    return sum;
+}

@@ -18,7 +18,7 @@ fn a_trap_in_a_project_is_placed_in_its_own_file() {
     let dir = project(
         "place",
         &[
-            ("proj/lunitte.toml", ""),
+            ("proj/Cosmos.toml", ""),
             (
                 "proj/main.lun",
                 "use m;\nfn main() {\n    emit m::half(0);\n}\n",
@@ -120,14 +120,14 @@ fn packages_build_and_run() {
         std::fs::write(file, text).unwrap_or_else(|e| panic!("{e}"));
     };
     write(
-        "app/lunitte.toml",
+        "app/Cosmos.toml",
         "[project]\nentry = \"main.lun\"\n[dependencies]\nshapes = { path = \"../shapes\" }\n",
     );
     write(
         "app/main.lun",
         "use shapes::area;\nuse shapes::square::Square;\nfn main() { emit area(Square { side: 3 }); }\n",
     );
-    write("shapes/lunitte.toml", "");
+    write("shapes/Cosmos.toml", "");
     write(
         "shapes/main.lun",
         "use square::Square;\npub fn area(s: Square) -> u64 { return s.side * s.side; }\n",
@@ -556,11 +556,8 @@ fn doctor_says_what_is_missing() {
     let said = outcome(&mut command);
     assert_eq!(said.2, Some(0), "{}{}", said.0, said.1);
 
-    std::fs::write(
-        dir.join("lunitte.toml"),
-        "[project]\nentry = \"gone.lun\"\n",
-    )
-    .unwrap_or_else(|e| panic!("{e}"));
+    std::fs::write(dir.join("Cosmos.toml"), "[project]\nentry = \"gone.lun\"\n")
+        .unwrap_or_else(|e| panic!("{e}"));
     let said = outcome(command.env("CC", "no-such-compiler"));
     assert_eq!(said.2, Some(1), "{}", said.0);
     for check in ["toolchain", "configuration", "environment"] {

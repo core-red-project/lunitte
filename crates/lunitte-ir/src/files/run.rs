@@ -33,6 +33,7 @@ impl Files {
         Outcome::Words(vec![0])
     }
 
+    /// Carries out a native operation on the files, leaving the results in order.
     pub fn run(&mut self, op: Native, heap: &mut Heap, args: &[u64]) -> Outcome {
         self.sweep(heap);
         let arg = |n: usize| args.get(n).copied().unwrap_or_default();

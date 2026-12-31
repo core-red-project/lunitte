@@ -6,6 +6,7 @@ use lunitte_syntax::ast::Expr;
 use std::collections::{HashMap, HashSet};
 
 #[derive(Debug, Default)]
+/// What checking learned about a program, for lowering and for tools.
 pub struct Facts {
     types: HashMap<usize, Type>,
     wraps: HashMap<usize, u8>,
@@ -35,6 +36,7 @@ pub struct MemberUse {
     pub span: lunitte_syntax::Span,
     /// The type that declares the member.
     pub owner: String,
+    /// Its name.
     pub name: String,
 }
 
@@ -45,16 +47,22 @@ pub struct Binding {
     pub module: String,
     /// The statement or declaration that introduces it.
     pub span: lunitte_syntax::Span,
+    /// Its name.
     pub name: String,
+    /// Its type.
     pub ty: Type,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+/// Something allowed but probably not meant.
 pub struct Warning {
+    /// The diagnostic code.
     pub code: &'static str,
     /// Empty for the root file.
     pub module: String,
+    /// Where it is written, in bytes of the source.
     pub span: Option<lunitte_syntax::Span>,
+    /// What went wrong, for a person to read.
     pub message: String,
 }
 
