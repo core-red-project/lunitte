@@ -31,7 +31,7 @@ The current MVP.
 | Package system: directory and git dependencies with a lock file | Done |
 | Language server: references, rename, signature help, workspace symbols, and hover for every declaration | Done |
 | Documentation: specification, library reference, compatibility policy, API stability, guides, tutorials and examples | Done |
-| Binaries on GitHub Releases: `lunitte` and its runtime library | Pending |
+| Binaries on GitHub Releases: `lunitte` and its runtime library | Done |
 
 ## 2. File Intelligence — v0.2–0.3
 
@@ -113,7 +113,7 @@ Every part is reviewed again, one round each, and its decisions are recorded in
 | 11 | Diagnostics, tracebacks, lint and doctor | Done: [ADR 0011](adr/0011-diagnostics-and-tracebacks.md) |
 | 12 | Language server | Done: [ADR 0012](adr/0012-language-server-names.md) |
 | 13 | Documentation and language resources | Done: [ADR 0013](adr/0013-documentation-and-stability.md) |
-| 14 | Binary releases | Pending |
+| 14 | Binary releases | Done: [v0.1.0](https://github.com/core-red-project/lunitte/releases/tag/v0.1.0) |
 
 No shortcut marked in the code (`shortcut:`) outlives Foundation. Each is closed
 in its round, or reviewed there and replaced by a recorded decision. None is
